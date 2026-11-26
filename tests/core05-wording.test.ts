@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -19,11 +19,17 @@ import {
   withholdingScopeFailures,
   workspacePackages,
 } from "../scripts/core05-wording.ts";
-import { livingCoreDraftPath } from "../scripts/latest-draft.ts";
+import { core00FamilyPaths, livingCoreDraftPath } from "../scripts/latest-draft.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const core = readFileSync(livingCoreDraftPath(root), "utf8");
-const checkpoint = readFileSync(join(root, "spec", "draft-dogru-cedulon-checkpoint-01.md"), "utf8");
+const checkpointPath = core00FamilyPaths(root).find((p) =>
+  basename(p).startsWith("draft-dogru-cedulon-checkpoint-"),
+);
+if (checkpointPath === undefined) {
+  throw new Error("no living checkpoint draft");
+}
+const checkpoint = readFileSync(checkpointPath, "utf8");
 const specPage = readFileSync(join(root, "site", "spec.html"), "utf8");
 const wordingRed = (...parts: string[]) =>
   readFileSync(join(root, "tests", "fixtures", "wording-red", ...parts), "utf8");

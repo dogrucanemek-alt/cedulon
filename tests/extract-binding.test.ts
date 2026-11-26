@@ -1,16 +1,17 @@
 import { strict as assert } from "node:assert";
-import { createPublicKey } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { audit, formatAudit, toFindingObject } from "@cedulon/audit";
 import { receiptHash } from "@cedulon/receipts";
-import { PolicyEngine } from "@cedulon/core";
+import { PolicyEngine, canonical } from "@cedulon/core";
 import { fixtureEd25519Pems } from "@cedulon/cose";
 import {
   RailLedger,
   gatedSettleWithLedger,
   generateExtractKeys,
   signRailExtract,
+  verifyRailExtract,
   type AdapterKeys,
 } from "@cedulon/x402-adapter";
 
@@ -290,6 +291,45 @@ describe("rail extract binding", () => {
     );
     assert.match(green, /^guarantee\tunconditional$/m);
     assert.equal(/warning\t(?!counterparty-unbound)/.test(green), false);
+  });
+
+  it("RED then GREEN: an Ed448 rail signature does not verify under the pin", () => {
+    const ed448 = generateKeyPairSync("ed448");
+    const priv = ed448.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const pub = ed448.publicKey.export({ type: "spki", format: "pem" }).toString();
+    const body = {
+      accountId: "mock-account",
+      railId: "mock-rail",
+      windowStartMs: NOW,
+      windowEndMs: WINDOW_END,
+      settlements: [] as [],
+    };
+    const payload = Buffer.from(canonical(body), "utf8");
+    const signature = Buffer.from(sign(null, payload, priv)).toString("base64");
+    assert.equal(verifyRailExtract({ body, signature, publicKeyPem: pub }, pub), false);
+  });
+
+  it("RED then GREEN: clockSkewMs 0 does not defer a row at windowEndMs", () => {
+    const rail = generateExtractKeys();
+    const extract = signRailExtract(
+      {
+        accountId: "mock-account",
+        railId: "mock-rail",
+        windowStartMs: NOW,
+        windowEndMs: WINDOW_END,
+        clockSkewMs: 0,
+        settlements: [{ ref: "at-end", amount: "1", currency: "USD", timestampMs: WINDOW_END }],
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+    const report = audit({ receipts: [], checkpoints: [], extract, trust: pin(rail) });
+    assert.equal(report.findings.some((f) => f.code === "boundary-deferred"), false);
+    assert.equal(report.findings.some((f) => f.code === "extract-scope-mismatch" && f.id === "at-end"), true);
+    assert.equal(
+      report.findings.some((f) => f.code === "settlement-without-receipt" && f.id === "at-end"),
+      true,
+    );
   });
 
   it("26 RED then GREEN: the same rail key in another encoding still matches the pin", () => {

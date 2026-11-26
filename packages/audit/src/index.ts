@@ -964,8 +964,11 @@ function classifySettlementMatches(
   const upperCut = boundary ? boundary.windowEndMs - boundary.clockSkewMs : null;
   // The window is half-open, so "within clockSkewMs" is a distance below clockSkewMs from the nearest instant inside it:
   // t < start + skew at the opening edge, t >= end - skew at the closing edge, and a zero allowance defers nothing.
-  const nearOpen = (ts: number) => lowerCut !== null && ts < lowerCut;
-  const nearClose = (ts: number) => upperCut !== null && ts >= upperCut;
+  // A zero allowance defers nothing. `t >= end - 0` is every timestamp at
+  // or past the excluded end, which is outside the window, not inside a band.
+  const skew = boundary?.clockSkewMs ?? 0;
+  const nearOpen = (ts: number) => skew > 0 && lowerCut !== null && ts < lowerCut;
+  const nearClose = (ts: number) => skew > 0 && upperCut !== null && ts >= upperCut;
 
   for (const [ref, s] of settlementsByRef) {
     const r = receiptsByRef.get(ref);
@@ -1497,6 +1500,48 @@ function findCountersignFindings(input: {
   const approved = new Set<SignedReceipt>();
   for (const r of countersigned) {
     const pinned = input.payeeTrust?.[r.claims.payee];
+    const pinReadable = pinned !== undefined && toSpkiDer(pinned) !== null;
+    if (pinReadable) {
+      // The pin is the payee. The carried PEM is unsigned, so rewriting it
+      // must not turn a real approval into countersign-bad and then
+      // countersign-missing. A signature that fails the pin and verifies
+      // under the carried key is some other key.
+      const underPin = verifiesOrRefusal(() => verifyCounterSignature(r, pinned), r.counterCoseHex);
+      if (underPin.ok) {
+        const carried = r.payeePublicKeyPem;
+        if (carried === undefined || !sameSpkiKey(carried, pinned)) {
+          warnings.push({
+            code: "carried-key-mismatch",
+            id: r.claims.nonce,
+            severity: "warn",
+            detail: `countersignature on nonce=${r.claims.nonce} verifies under the pinned payee key but the key carried beside it differs; the unsigned surface was rewritten and the approval stands`,
+          });
+        }
+        approved.add(r);
+        continue;
+      }
+      const underCarried = verifiesOrRefusal(() => verifyCounterSignature(r), r.counterCoseHex);
+      if (underCarried.ok) {
+        warnings.push({
+          code: "countersign-key-mismatch",
+          id: r.claims.nonce,
+          severity: "warn",
+          detail: `the countersignature on nonce=${r.claims.nonce} is by a key other than the one pinned for payee ${r.claims.payee}, so it is not that payee approving the payment; unattributable, discarded`,
+        });
+        continue;
+      }
+      const refusal = underPin.refusal ?? underCarried.refusal;
+      warnings.push({
+        code: "countersign-bad",
+        id: r.claims.nonce,
+        severity: "warn",
+        detail:
+          refusal !== null
+            ? `payee countersignature on nonce=${r.claims.nonce} refused: ${refusal} - a named refusal of the presented object, not a signature verdict; unattributable, discarded`
+            : `payee countersignature on nonce=${r.claims.nonce} failed verify; unattributable, discarded`,
+      });
+      continue;
+    }
     const v = verifiesOrRefusal(() => verifyCounterSignature(r), r.counterCoseHex);
     if (!v.ok) {
       warnings.push({

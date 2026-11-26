@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -407,6 +407,14 @@ describe("COSE_Sign1 profile checks", () => {
     const signature = new Uint8Array(sign(null, Buffer.from(sigStructure(protectedHeader, payload)), priv));
     const msg = encodeCoseSign1({ protectedHeader, unprotected: {}, payload, signature });
     assert.equal(verifyCoseSign1(msg, pub, CTY_RECEIPT), false);
+  });
+
+  it("RED then GREEN: bare base64 SPKI verifies the same object as PEM", () => {
+    const k = fixtureEd25519Pems();
+    const msg = signCoseSign1(encodeCbor(1), k.privateKeyPem, CTY_RECEIPT);
+    const bare = createPublicKey(k.publicKeyPem).export({ type: "spki", format: "der" }).toString("base64");
+    assert.equal(verifyCoseSign1(msg, k.publicKeyPem, CTY_RECEIPT), true);
+    assert.equal(verifyCoseSign1(msg, bare, CTY_RECEIPT), true);
   });
 
   it("RED then GREEN: a protected header that names a critical parameter is refused, even when validly signed", () => {

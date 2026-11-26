@@ -3,7 +3,10 @@ function hasLoneSurrogate(s: string): boolean {
     const c = s.charCodeAt(i);
     if (c >= 0xd800 && c <= 0xdbff) {
       const n = s.charCodeAt(i + 1);
-      if (n < 0xdc00 || n > 0xdfff) return true;
+      // Past the end, charCodeAt is NaN, and every comparison with NaN is
+      // false, so `n < 0xdc00 || n > 0xdfff` used to accept a high surrogate
+      // that is the last code unit. A low surrogate is the only continuation.
+      if (!(n >= 0xdc00 && n <= 0xdfff)) return true;
       i += 1;
     } else if (c >= 0xdc00 && c <= 0xdfff) {
       return true;

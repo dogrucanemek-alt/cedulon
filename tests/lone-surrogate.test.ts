@@ -35,7 +35,7 @@ function hasLoneSurrogate(s: string): boolean {
     const c = s.charCodeAt(i);
     if (c >= 0xd800 && c <= 0xdbff) {
       const n = s.charCodeAt(i + 1);
-      if (n < 0xdc00 || n > 0xdfff) return true;
+      if (!(n >= 0xdc00 && n <= 0xdfff)) return true;
       i += 1;
     } else if (c >= 0xdc00 && c <= 0xdfff) {
       return true;
@@ -80,6 +80,15 @@ describe("lone surrogate (RFC 8785 §3.2.2.2 / Tiago 561)", () => {
       }
     }
     assert.deepEqual(hits, [], "a lone surrogate in existing bytes needs a protocol question before this encoder changes");
+  });
+
+  it("RED then GREEN: a trailing high surrogate is a lone surrogate", () => {
+    const tail = "a\uD800";
+    assert.throws(() => canonical(tail), /lone-surrogate/);
+    assert.throws(() => canonical({ k: tail }), /lone-surrogate/);
+    assert.throws(() => canonical({ [tail]: "x" }), /lone-surrogate/);
+    assert.equal(jcsEncodeRefusal(tail), "lone-surrogate");
+    assert.equal(jcsEncodeRefusal({ k: tail }), "lone-surrogate");
   });
 
   it("RED then GREEN: canonical refuses a lone surrogate by name", () => {

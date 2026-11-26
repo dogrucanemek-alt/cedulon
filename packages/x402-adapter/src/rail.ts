@@ -1,5 +1,5 @@
-import { generateKeyPairSync, verify } from "node:crypto";
-import { pemSigner, sameSpkiKey } from "@cedulon/cose";
+import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { pemSigner, sameSpkiKey, toSpkiDer } from "@cedulon/cose";
 import { canonical, isValidAmountText, jcsEncodeRefusal, jsonDuplicateMemberName, parseIJson } from "@cedulon/core";
 
 /**
@@ -182,7 +182,19 @@ export function verifyRailExtract(signed: SignedRailExtract, expectedRailKeyPem?
     // producer side is the opposite: signRailExtract must refuse to sign
     // what it cannot encode, and it still does.
     const payload = Buffer.from(canonical(signed.body), "utf8");
-    return verify(null, payload, signed.publicKeyPem, Buffer.from(signed.signature, "base64"));
+    // The profile signs Ed25519. crypto.verify follows the key, so an Ed448
+    // key and an Ed448 signature used to verify here. PEM and bare base64
+    // SPKI are the same key; the carried spelling is what this call checks,
+    // after the pin comparison above.
+    const der = toSpkiDer(signed.publicKeyPem);
+    if (der === null) {
+      return false;
+    }
+    const key = createPublicKey({ key: der, format: "der", type: "spki" });
+    if (key.asymmetricKeyType !== "ed25519") {
+      return false;
+    }
+    return verify(null, payload, key, Buffer.from(signed.signature, "base64"));
   } catch {
     return false;
   }

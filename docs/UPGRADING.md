@@ -83,6 +83,35 @@ them as decoder refusals rather than as signature failures.
 take the new name; `railExtractEncodeRefusal` and the audit's named-refusal
 path already surface it that way.
 
+`canonical` refuses a lone surrogate that is the last code unit of a string
+(`lone-surrogate`). A high surrogate with no following low surrogate used to
+pass, because `charCodeAt` past the end is `NaN` and every comparison with
+`NaN` is false. A document that encoded `"...\uD800"` no longer canonicalizes.
+
+`verifyRailExtract` returns false when the carried key is not Ed25519. An
+Ed448 key and an Ed448 signature used to verify, because `crypto.verify`
+follows the key and the profile's text says Ed25519. `signRailExtract`
+already refused a non-Ed25519 private key.
+
+`verifyCoseSign1` accepts a bare base64 SPKI spelling of an Ed25519 key, the
+same key `toSpkiDer` already compared equal to PEM. A pin written that way
+used to count as readable and then fail the signature check.
+
+A countersignature that verifies under the pinned payee key stays approval
+when the unsigned carried PEM is rewritten. The rewrite is the warning
+`carried-key-mismatch`. The guarantee is conditional because of that warning,
+and `countersign-missing` does not open, so the receipt stays in the approved
+set and delivery comparison still runs. 0.18.0 and the previous tree reported
+`countersign-bad` and `countersign-missing` for that rewrite and left the
+receipt out of the approved set. A signature that fails the pin and verifies
+under the carried key is still `countersign-key-mismatch` and is still not
+approval.
+
+`clockSkewMs: 0` defers nothing. A settlement timestamp exactly at
+`windowEndMs` is outside the half-open window: `extract-scope-mismatch` and,
+when unmatched, `settlement-without-receipt`. It is not `boundary-deferred`.
+A positive allowance is unchanged.
+
 A settled receipt with a null rail ref is reported as
 `receipt-without-settlement` as well as `settled-without-ref`, identified by
 the receipt's nonce (MUST-T10-3: a ref that is null is not on the extract).
