@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+  <BkToCstmrStmt>
+    <GrpHdr>
+      <MsgId>STMT-SYN-BALANCED</MsgId>
+      <CreDtTm>2026-11-26T08:00:00Z</CreDtTm>
+    </GrpHdr>
+    <Stmt>
+      <Id>STMT-SYN-BALANCED</Id>
+      <FrToDt>
+        <FrDtTm>2026-11-25T00:00:00Z</FrDtTm>
+        <ToDtTm>2026-11-26T00:00:00Z</ToDtTm>
+      </FrToDt>
+      <Acct>
+        <Id>
+          <IBAN>DE89370400440532013000</IBAN>
+        </Id>
+        <Ccy>EUR</Ccy>
+      </Acct>
+      <Ntry>
+        <Amt Ccy="EUR">10.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><DtTm>2026-11-25T09:00:00Z</DtTm></BookgDt>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>E2E-DAY-1</EndToEndId></Refs>
+            <Amt Ccy="EUR">10.00</Amt>
+            <CdtDbtInd>DBIT</CdtDbtInd>
+            <RltdDts><TxDtTm>2026-11-25T09:00:00Z</TxDtTm></RltdDts>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+      <Ntry>
+        <Amt Ccy="EUR">2.50</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><DtTm>2026-11-25T11:00:00Z</DtTm></BookgDt>
+        <NtryDtls>
+          <TxDtls>
+            <Amt Ccy="EUR">2.50</Amt>
+            <CdtDbtInd>DBIT</CdtDbtInd>
+            <RltdDts><TxDtTm>2026-11-25T11:00:00Z</TxDtTm></RltdDts>
+            <CardTx>
+              <Tx>
+                <Indv>
+                  <TxId>
+                    <TxDtTm>2026-11-25T11:00:00Z</TxDtTm>
+                    <TxRef>CARD-DAY-1</TxRef>
+                  </TxId>
+                </Indv>
+              </Tx>
+            </CardTx>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>
