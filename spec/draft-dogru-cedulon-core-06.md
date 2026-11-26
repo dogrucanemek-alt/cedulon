@@ -2521,18 +2521,19 @@ Coverage:
   case it describes. A separate function reports, before an audit,
   each place a presented bundle departs from {{presented-form}}.
 
-: Continuous integration runs the pre-release suite - the post-release
+: Continuous integration of the pre-release suite - the post-release
   registry checks are a separate job, deliberately excluded, so "the
-  suite" names exactly what was measured - on three hosted runners.
+  suite" names exactly what was measured - is not claimed here:
+  no hosted-runner count is stated for the commit this revision describes.
   The Linux and macOS workflows refuse to run as root. The Windows
   workflow does not make that check, so this sentence does not claim
   the Windows runner was a non-root user. The count of 1086 cases is
   the figure -05 described and entered with commit 068861e; this
-  revision does not cite a hosted job log for that figure. At the
-  commit this revision describes, all three assert every case, 1182
-  of 1182, with none skipped. A local Windows run without symbolic-link
-  privilege skips four POSIX-mode cases with a stated reason rather
-  than passing silently.
+  revision does not cite a hosted job log for that figure.
+  A local Windows run without symbolic-link privilege measures
+  1186 cases, 4 skipped with a stated reason rather than passing
+  silently. A count of three hosted runners, none skipped, is written
+  here only when that commit's Linux, macOS and Windows records exist.
 
 Licensing:
 : Apache-2.0.
@@ -2556,8 +2557,9 @@ ought to announce.
 Note on distribution: the posted series {{CEDULON-DT}} is not all in
 the packages at version 0.9.0. That series itself places the extended
 `MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
-and the nine workspace packages
-are published at 0.18.0 as this revision is written. Private packages
+and the nine workspace packages are prepared at 0.19.0 as this
+revision is written and are not a published npm release; npm serves
+those nine at 0.18.0. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those nine
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a

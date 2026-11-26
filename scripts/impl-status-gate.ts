@@ -29,9 +29,13 @@
  *
  * What is done instead: the pre-release run writes a JUnit report, and this
  * gate counts the <testcase> elements of that report. There is no second
- * declaration to maintain, no network, no second execution -- and it runs on
- * all three hosted runners, which is exactly the claim the sentence makes.
- * The report is not committed; a stale copy cannot stand in for a run that
+ * declaration to maintain, no network, no second execution. The sentence
+ * claims three hosted runners and none skipped only when it says so. This
+ * revision states no hosted-runner count, so the sentence names the local
+ * Windows measurement, skips included. On CI every skip is still a miss:
+ * the publish job is where the POSIX-mode cases have to run. Off CI, a
+ * run that did skip has to name the same skip count the sentence names. The
+ * report is not committed; a stale copy cannot stand in for a run that
  * did not happen. A cross-check refuses a total that disagrees with the same
  * run's Node summary, or with a sum of suite attributes that nested suites
  * have inflated.
@@ -251,24 +255,59 @@ export function countConsistencyFailures(
 }
 
 /** The sentence under guard, with its line breaks flattened. */
-export function claimedCount(spec: string): { passed: number; total: number; sentence: string } {
+export function claimedCount(spec: string): {
+  passed: number;
+  total: number;
+  sentence: string;
+  /** True only when the sentence says three hosted runners asserted every case and skipped none. */
+  hostedNoneSkipped: boolean;
+  /** Skips a local sentence names. Zero when the hosted sentence says none were skipped. */
+  skipped: number;
+} {
   const flat = spec.replace(/\s+/g, " ");
-  const m = /all three assert every case, (\d+) of (\d+), with none skipped/.exec(flat);
-  if (!m) {
-    throw new Error(
-      "the Implementation Status sentence no longer matches the shape this gate reads; " +
-        "update scripts/impl-status-gate.ts together with the text",
-    );
+  const hosted = /all three assert every case, (\d+) of (\d+), with none skipped/.exec(flat);
+  if (hosted) {
+    return {
+      passed: Number(hosted[1]),
+      total: Number(hosted[2]),
+      sentence: hosted[0],
+      hostedNoneSkipped: true,
+      skipped: 0,
+    };
   }
-  return { passed: Number(m[1]), total: Number(m[2]), sentence: m[0] };
+  // A local measurement names its skips. The total is what this run must
+  // match. The named skip count is compared only when this run did skip:
+  // a hosted runner of the same suite skips none, and a Windows host with
+  // symbolic-link privilege skips none. Comparing against those would make
+  // the first real CI run red for telling the truth. CI refuses skips
+  // through noSkips instead.
+  const local =
+    /local Windows run without symbolic-link privilege measures (\d+) cases, (\d+) skipped with a stated reason/.exec(
+      flat,
+    );
+  if (local) {
+    const total = Number(local[1]);
+    return {
+      passed: total,
+      total,
+      sentence: local[0],
+      hostedNoneSkipped: false,
+      skipped: Number(local[2]),
+    };
+  }
+  throw new Error(
+    "the Implementation Status sentence no longer matches the shape this gate reads; " +
+      "update scripts/impl-status-gate.ts together with the text",
+  );
 }
 
 /**
- * `noSkips` follows the claim, not the machine. The sentence says none are
- * skipped *on the three hosted runners*, and the sentence right after it says
- * a local Windows box without symbolic-link privilege skips four POSIX-mode
- * cases on purpose. Burning red on that developer would be the false positive
- * that gets a guard switched off.
+ * `noSkips` is the CI rule, not a property of the sentence. A local Windows
+ * box without symbolic-link privilege skips four POSIX-mode cases on purpose,
+ * and the sentence names that measurement. The hosted publish job is where
+ * those cases have to run, so CI refuses every skip even while the sentence
+ * is still the local one. Off CI, a skipping run is compared to the skip
+ * count the sentence names; a run that skipped none is not.
  */
 export function implStatusFailures(
   spec: string,
@@ -286,6 +325,9 @@ export function implStatusFailures(
   }
   if (noSkips && counters.skipped > 0) {
     failures.push(`the run skipped ${counters.skipped} cases; the sentence claims none skipped`);
+  }
+  if (!claim.hostedNoneSkipped && counters.skipped > 0 && claim.skipped !== counters.skipped) {
+    failures.push(`the sentence says ${claim.skipped} skipped, the run skipped ${counters.skipped}`);
   }
   if (claim.total !== counters.tests) {
     const named = `spec/${basename(specPath ?? livingCoreDraftPath("."))}`;
@@ -369,6 +411,17 @@ export function runImplStatusGate(args: {
   return { ok: true, tests: counters.tests, skipped: counters.skipped };
 }
 
+/**
+ * Whether this run must refuse skips. `main` is the only caller that decides;
+ * the unit tests hold the decision to the sentence the draft actually carries.
+ */
+export function noSkipsForRun(spec: string, ci: string | undefined): boolean {
+  // Read the sentence so a shape this gate does not know fails here too.
+  // The local measurement does not waive the CI rule.
+  claimedCount(spec);
+  return Boolean(ci);
+}
+
 function main(): void {
   const living = livingCoreDraftPath(".");
   const [
@@ -383,7 +436,7 @@ function main(): void {
     summaryPath,
     startedPath,
     root: ".",
-    noSkips: Boolean(process.env.CI),
+    noSkips: noSkipsForRun(readFileSync(specPath, "utf8"), process.env.CI),
   });
   if (!result.ok) {
     for (const failure of result.errors) console.error(failure);

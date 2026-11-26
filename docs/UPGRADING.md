@@ -4,7 +4,14 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
-## 0.19.0 (prepared, not published)
+## 0.19.0: attested counts follow a usable pin, an unpinned witness warns, and a null rail ref is its own finding
+
+These changes came out of separating what a usable issuer pin attests from
+what an audit still covers, the witness verdict when that pin is absent or
+unreadable, and the null rail-ref finding. They change what
+`counts.receipts.attested` counts, what an unpinned witness body returns,
+and which findings a settled receipt with a null rail ref carries. Each
+paragraph below describes one change.
 
 `counts.receipts.attested` is only the receipts that verify under a usable
 pinned issuer key. With no issuer pin stated, or a stated pin that cannot be
@@ -15,11 +22,17 @@ still cover settlements while `attested` stays 0. Callers that treated the old
 unpinned `attested` count as coverage must read `covering` instead.
 
 Without an issuer pin, or with a stated pin that cannot be read, a witness
-body no longer produces `checkpoint-withheld` or `equivocation`. That body is
-reported as the conditional warning `witness-entry-unattributable` instead
-(MUST-T11-16). This is a verdict change: an unpinned audit that failed in
-0.18.0 for a same-key withheld or twin body can now return conditional with
-no failing finding from that body alone. Under a usable issuer pin the same
+body no longer produces `checkpoint-withheld` or `equivocation`. A log entry
+verified under a usable witness pin that does not bind a presented checkpoint
+is reported as the conditional warning `witness-entry-unattributable` instead
+(MUST-T11-16). A witness that only verifies the presented checkpoint raises neither
+warning nor that failing verdict. With no usable witness pin, when
+inclusion receipts are supplied, the report carries
+`unauthenticated-witness` and does not carry
+`witness-entry-unattributable`. This is a verdict change: an unpinned audit
+that failed in 0.18.0 for a same-key withheld or twin body, once that body
+verifies under a usable witness pin, can now return conditional with no
+failing finding from that body alone. Under a usable issuer pin the same
 bodies still fail as `checkpoint-withheld` / `equivocation`.
 
 Coverage and diagnostic sets are separated. A checkpoint the usable pin
@@ -53,11 +66,14 @@ An `anchorCheckpoint` answers only to a usable issuer root. With no
 genesis. A stated pin that cannot be read likewise anchors nothing (no
 fallback to the key the anchor carries).
 
-`inclusionReceipts: []` is a supplied list. Tier 2 was not exercised, so the
-audit reports the conditional warning `witness-inclusion-not-exercised`
-(MUST-T11-10, MUST-T11-19). 0.18.0 emitted that warning only for a non-empty
-list presented without a tier-2 pair; an empty list was silent. Absence of
-the field (`undefined` / `null`) is still silence.
+`inclusionReceipts: []` is a supplied list. It reports
+`witness-inclusion-not-exercised` when no tier-2 input was supplied
+(MUST-T11-10, MUST-T11-19). A tier-2 input supplied beside that empty list
+does not raise the warning; the tier-2 walk reports its own result,
+`witness-inclusion-invalid` when the input does not verify. 0.18.0 emitted
+that warning only for a non-empty list presented without a tier-2 pair; an
+empty list was silent. Absence of the field (`undefined` / `null`) is still
+silence.
 
 Uint-typed claims refuse a negative at sign and at verify:
 `malformed-timestampMs` on a Spend Receipt (and the same gate on a Decision
@@ -116,9 +132,10 @@ A settled receipt with a null rail ref is reported as
 `receipt-without-settlement` as well as `settled-without-ref`, identified by
 the receipt's nonce (MUST-T10-3: a ref that is null is not on the extract).
 This holds whether the extract has no rows, has only rows for other refs, or
-was not presented, and with no issuer pin, or under a usable issuer pin when
-the receipt verifies under it. It is never deferred as `boundary-deferred`,
-because no adjacent extract can name a null ref. The receipt was already
+was not presented, and with no issuer pin when the receipt is not refused by
+name, or under a usable issuer pin when the receipt verifies under it. It is
+never deferred as `boundary-deferred`, because no adjacent extract can name a
+null ref. The receipt was already
 counted in `counts.receipts.unmatched`; the counts do not change, but the
 report now carries one more failing finding for it. Under a usable issuer pin
 the receipt does not verify under, because another key signed it, the receipt
@@ -132,7 +149,13 @@ coverage set is empty, so the receipt never reaches the extract comparison:
 the report carries `trust-key-unreadable` and `settled-without-ref` and no
 `receipt-without-settlement`, the receipt is counted in
 `counts.receipts.submitted` and in no other receipt count, and the audit
-fails.
+fails. The finding is limited to receipts that enter the comparison and are
+in scope. When the receipt's timestamp sits outside an accepted extract's
+window, the receipt is outside that set: the report carries
+`settled-without-ref` and no `receipt-without-settlement`. When a stated
+rail pin refuses the extract, comparison is skipped
+(`settlement-comparison-skipped`): the report carries `settled-without-ref`
+and the pin's refusal of the extract and no `receipt-without-settlement`.
 
 What breaks: any consumer that assumed `attested` counted the pinless coverage
 set, that parsed the receipts counts line without a `covering=` field, that
@@ -142,9 +165,24 @@ name, that treated a carried-key anchor without `issuerTrust` as binding, that
 expected silence from `inclusionReceipts: []`, that accepted a negative uint
 claim or a second hex spelling of a receipt / manifest / token, that
 matched the canonical error string `non-finite number`, or that expected
-`settled-without-ref` to be the only finding for a settled receipt with a
-null rail ref with no issuer pin or under a usable issuer pin it verifies
-under.
+`settled-without-ref` to be the only finding for an in-scope settled receipt
+with a null rail ref that enters the extract comparison, with no issuer pin
+when the receipt is not refused by name, or under a usable issuer pin it
+verifies under.
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.6.0 and depend on
+`^0.19.0`. `release.yml` publishes the nine `@cedulon/*` packages and does
+not publish the launchers; 1.6.0 is a separate publish, and 1.5.0 stays on
+the `0.18.x` range. A `^0.18.0` range does not accept 0.19.0, so 1.5.0 keeps
+installing 0.18.0.
+
+Unchanged, and repeated here because the gate reads each version's own
+section: `audit()` reports `manifest-terms-mismatch` with the split 0.6.0
+introduced, where with a usable issuer pin the departure is a finding that
+fails the audit, and without a pin the same departure is a warning that
+does not by itself fail it; and `requestHash` is still the SHA-256 of the
+six-field canonical document in lowercase hex, the digest the posted core-04
+names in Section 9 (MUST-T6-1).
 
 ## 0.18.0: an audit that reports instead of throwing, tagged report lines, and an RFC 9162 log
 
