@@ -2347,10 +2347,10 @@ Coverage:
 
 : Continuous integration of the pre-release suite - the post-release
   registry checks are a separate job, deliberately excluded, so "the
-  suite" names exactly what was measured - is not claimed for the
-  commit this revision describes: that commit has no hosted-runner record.
+  suite" names exactly what was measured - is not claimed here:
+  no hosted-runner count is stated for the commit this revision describes.
   A local Windows run without symbolic-link privilege measures
-  1180 cases, 4 skipped with a stated reason rather than passing
+  1186 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
 

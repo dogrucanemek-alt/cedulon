@@ -511,14 +511,22 @@ const PUBLISHED_PACKAGES =
   /the (\w+) workspace packages are published at (\d+\.\d+\.\d+) as this revision is written/;
 const NPM_SERVES = /npm serves those nine at (\d+\.\d+\.\d+)/;
 
+const STATUS_PUBLISHED_ON_NPM = /published on npm at `(\d+\.\d+\.\d+)`/;
+
+/** The version `docs/STATUS.md` names as published on npm, or null when it names none. */
+function statusPublishedVersion(status: string): string | null {
+  return STATUS_PUBLISHED_ON_NPM.exec(status)?.[1] ?? null;
+}
+
 /**
  * The core sentence names as many public workspace packages, at the one version they share.
- * A prepared version is not a published one. While the same draft says this revision's
- * additions are in no published version yet, "published at" the manifest version is refused
- * even when every manifest matches, and the version npm serves is a separate number.
- * `status`, when passed, is `docs/STATUS.md`: that number has to be the one STATUS names
- * as published on npm. After publish, the draft drops the "not yet" limit and may say
- * "published at" the manifest version.
+ * A prepared version is not a published one. "published at V" has to be the version
+ * STATUS names as published on npm whenever STATUS is passed: dropping or paraphrasing
+ * "in no published version yet" does not make a newer version published. That sentence
+ * is a second refusal, not the only one. The version npm serves is a separate number
+ * and, while the draft says this revision is not a published release, has to be the
+ * one STATUS names. After publish, the draft may say "published at" the manifest
+ * version once STATUS names that same version.
  */
 export function publishedPackagesFailures(
   core: string,
@@ -539,6 +547,16 @@ export function publishedPackagesFailures(
     failures.push(
       `the core document says the workspace packages are published at ${publishedAt[2]} while this revision is in no published version yet`,
     );
+  }
+  if (publishedAt && status) {
+    const statusNpm = statusPublishedVersion(status);
+    if (!statusNpm) {
+      failures.push("STATUS does not name a published npm version");
+    } else if (statusNpm !== publishedAt[2]) {
+      failures.push(
+        `the core document says the workspace packages are published at ${publishedAt[2]}; STATUS says published on npm at ${statusNpm}`,
+      );
+    }
   }
   const named = prepared ?? publishedAt;
   if (!named) {
@@ -561,12 +579,12 @@ export function publishedPackagesFailures(
         `the core document says npm serves ${npmNamed[1]} while also saying ${prepared[2]} is not a published npm release`,
       );
     } else if (status) {
-      const statusNpm = /published on npm at `(\d+\.\d+\.\d+)`/.exec(status);
+      const statusNpm = statusPublishedVersion(status);
       if (!statusNpm) {
         failures.push("STATUS does not name a published npm version");
-      } else if (statusNpm[1] !== npmNamed[1]) {
+      } else if (statusNpm !== npmNamed[1]) {
         failures.push(
-          `the core document says npm serves ${npmNamed[1]}; STATUS says published on npm at ${statusNpm[1]}`,
+          `the core document says npm serves ${npmNamed[1]}; STATUS says published on npm at ${statusNpm}`,
         );
       }
     }

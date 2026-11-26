@@ -31,8 +31,10 @@
  * gate counts the <testcase> elements of that report. There is no second
  * declaration to maintain, no network, no second execution. The sentence
  * claims three hosted runners and none skipped only when it says so. This
- * revision does not: the commit it describes has no hosted-runner record, so
- * the sentence names the local Windows measurement, skips included. The
+ * revision states no hosted-runner count, so the sentence names the local
+ * Windows measurement, skips included. On CI every skip is still a miss:
+ * the publish job is where the POSIX-mode cases have to run. Off CI, a
+ * run that did skip has to name the same skip count the sentence names. The
  * report is not committed; a stale copy cannot stand in for a run that
  * did not happen. A cross-check refuses a total that disagrees with the same
  * run's Node summary, or with a sum of suite attributes that nested suites
@@ -259,6 +261,8 @@ export function claimedCount(spec: string): {
   sentence: string;
   /** True only when the sentence says three hosted runners asserted every case and skipped none. */
   hostedNoneSkipped: boolean;
+  /** Skips a local sentence names. Zero when the hosted sentence says none were skipped. */
+  skipped: number;
 } {
   const flat = spec.replace(/\s+/g, " ");
   const hosted = /all three assert every case, (\d+) of (\d+), with none skipped/.exec(flat);
@@ -268,20 +272,28 @@ export function claimedCount(spec: string): {
       total: Number(hosted[2]),
       sentence: hosted[0],
       hostedNoneSkipped: true,
+      skipped: 0,
     };
   }
   // A local measurement names its skips. The total is what this run must
-  // match. The skip count is not compared: a hosted runner of the same suite
-  // skips none, and a Windows host with symbolic-link privilege skips none.
-  // Writing that count into the gate would make the first real CI run red
-  // for telling the truth.
+  // match. The named skip count is compared only when this run did skip:
+  // a hosted runner of the same suite skips none, and a Windows host with
+  // symbolic-link privilege skips none. Comparing against those would make
+  // the first real CI run red for telling the truth. CI refuses skips
+  // through noSkips instead.
   const local =
     /local Windows run without symbolic-link privilege measures (\d+) cases, (\d+) skipped with a stated reason/.exec(
       flat,
     );
   if (local) {
     const total = Number(local[1]);
-    return { passed: total, total, sentence: local[0], hostedNoneSkipped: false };
+    return {
+      passed: total,
+      total,
+      sentence: local[0],
+      hostedNoneSkipped: false,
+      skipped: Number(local[2]),
+    };
   }
   throw new Error(
     "the Implementation Status sentence no longer matches the shape this gate reads; " +
@@ -290,12 +302,12 @@ export function claimedCount(spec: string): {
 }
 
 /**
- * `noSkips` follows the claim, not the machine. It is set on CI only when
- * the sentence says three hosted runners skipped none. A local Windows box
- * without symbolic-link privilege skips four POSIX-mode cases on purpose.
- * Burning red on that developer would be the false positive that gets a
- * guard switched off. A sentence that only reports that local measurement
- * does not ask for `noSkips`.
+ * `noSkips` is the CI rule, not a property of the sentence. A local Windows
+ * box without symbolic-link privilege skips four POSIX-mode cases on purpose,
+ * and the sentence names that measurement. The hosted publish job is where
+ * those cases have to run, so CI refuses every skip even while the sentence
+ * is still the local one. Off CI, a skipping run is compared to the skip
+ * count the sentence names; a run that skipped none is not.
  */
 export function implStatusFailures(
   spec: string,
@@ -313,6 +325,9 @@ export function implStatusFailures(
   }
   if (noSkips && counters.skipped > 0) {
     failures.push(`the run skipped ${counters.skipped} cases; the sentence claims none skipped`);
+  }
+  if (!claim.hostedNoneSkipped && counters.skipped > 0 && claim.skipped !== counters.skipped) {
+    failures.push(`the sentence says ${claim.skipped} skipped, the run skipped ${counters.skipped}`);
   }
   if (claim.total !== counters.tests) {
     const named = `spec/${basename(specPath ?? livingCoreDraftPath("."))}`;
@@ -396,6 +411,17 @@ export function runImplStatusGate(args: {
   return { ok: true, tests: counters.tests, skipped: counters.skipped };
 }
 
+/**
+ * Whether this run must refuse skips. `main` is the only caller that decides;
+ * the unit tests hold the decision to the sentence the draft actually carries.
+ */
+export function noSkipsForRun(spec: string, ci: string | undefined): boolean {
+  // Read the sentence so a shape this gate does not know fails here too.
+  // The local measurement does not waive the CI rule.
+  claimedCount(spec);
+  return Boolean(ci);
+}
+
 function main(): void {
   const living = livingCoreDraftPath(".");
   const [
@@ -404,14 +430,13 @@ function main(): void {
     summaryPath = ".suite-node-summary.txt",
     startedPath = process.env.SUITE_RUN_STARTED ?? SUITE_RUN_STARTED_PATH,
   ] = process.argv.slice(2);
-  const hostedNoneSkipped = claimedCount(readFileSync(specPath, "utf8")).hostedNoneSkipped;
   const result = runImplStatusGate({
     reportPath,
     specPath,
     summaryPath,
     startedPath,
     root: ".",
-    noSkips: Boolean(process.env.CI) && hostedNoneSkipped,
+    noSkips: noSkipsForRun(readFileSync(specPath, "utf8"), process.env.CI),
   });
   if (!result.ok) {
     for (const failure of result.errors) console.error(failure);

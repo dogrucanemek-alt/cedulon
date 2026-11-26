@@ -393,8 +393,14 @@ function upgrading019Failures(section: string): string[] {
   if (/with a usable issuer pin or with none/.test(prose)) {
     failures.push("0.19.0 section reports the null-ref finding under any usable issuer pin");
   }
-  if (!prose.includes("with no issuer pin, or under a usable issuer pin when the receipt verifies under it")) {
-    failures.push("0.19.0 section does not scope the null-ref finding to no pin or a pin the receipt verifies under");
+  if (
+    !prose.includes(
+      "with no issuer pin when the receipt is not refused by name, or under a usable issuer pin when the receipt verifies under it",
+    )
+  ) {
+    failures.push(
+      "0.19.0 section does not scope the null-ref finding to a receipt that is not refused by name, or to a pin the receipt verifies under",
+    );
   }
   if (
     !/Under a usable issuer pin the receipt does not verify under[^.]*`settled-without-ref` and the pin's refusal of the receipt \(`issuer-key-mismatch` when it carries its own key, `receipt-chain-break` when it carries the pinned key\) and no `receipt-without-settlement`/.test(
@@ -428,6 +434,9 @@ function upgrading019Failures(section: string): string[] {
   if (!/no usable witness pin/.test(prose) || !prose.includes("`unauthenticated-witness`")) {
     failures.push("0.19.0 section does not name unauthenticated-witness when no usable witness pin is supplied");
   }
+  if (!prose.includes("when inclusion receipts are supplied")) {
+    failures.push("0.19.0 section does not limit unauthenticated-witness to inclusion receipts that were supplied");
+  }
   if (!/when no tier-2 input was supplied/.test(prose)) {
     failures.push("0.19.0 section does not limit the empty inclusion list warning to the absence of a tier-2 input");
   }
@@ -456,6 +465,8 @@ describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes"
       "verified under a usable witness pin that does not bind a presented checkpoint",
       "witness that only verifies the presented checkpoint raises neither",
       "no usable witness pin",
+      "when inclusion receipts are supplied",
+      "not refused by name",
       "`unauthenticated-witness`",
       "when no tier-2 input was supplied",
       "does not publish the launchers",
@@ -722,7 +733,10 @@ describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes"
   });
 
   function nullRefSentences(md: string) {
-    const scoped = /with no issuer pin, or under a usable issuer pin when\s+the receipt verifies under it\./.exec(md);
+    const scoped =
+      /with no issuer pin when the receipt is not refused by\s+name, or under a usable issuer pin when\s+the receipt verifies under it\./.exec(
+        md,
+      );
     const foreign = /Under a usable issuer pin\s+the receipt does not verify under,[\s\S]*?and the audit fails\. /.exec(md);
     const unreadable = /Under an issuer pin that cannot be read,[\s\S]*?fails\.\n/.exec(md);
     assert.ok(scoped && foreign && unreadable, "docs/UPGRADING.md no longer carries the scoped null-ref sentences");
@@ -762,7 +776,7 @@ describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes"
         "",
       )
       .replace(
-        /A log entry\s+verified under a usable witness pin that does not bind a presented checkpoint\s+is reported as the conditional warning `witness-entry-unattributable` instead\s+\(MUST-T11-16\)\. A witness that only verifies the presented checkpoint raises neither\s+warning nor that failing verdict\. With no usable witness pin the report\s+carries `unauthenticated-witness` and does not carry\s+`witness-entry-unattributable`\./,
+        /A log entry\s+verified under a usable witness pin that does not bind a presented checkpoint\s+is reported as the conditional warning `witness-entry-unattributable` instead\s+\(MUST-T11-16\)\. A witness that only verifies the presented checkpoint raises neither\s+warning nor that failing verdict\. With no usable witness pin, when\s+inclusion receipts are supplied, the report carries\s+`unauthenticated-witness` and does not carry\s+`witness-entry-unattributable`\./,
         "That body is reported as the conditional warning `witness-entry-unattributable` instead (MUST-T11-16).",
       )
       .replace(
@@ -787,5 +801,31 @@ describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes"
     const failures = upgrading019Failures(section019(oldMd));
     assert.ok(failures.some((f) => f.includes("witness-entry-unattributable")), failures.join(" | "));
     assert.ok(failures.some((f) => f.includes("verdict change")), failures.join(" | "));
+  });
+
+  it("RED: a null-ref sentence that counts every pinless receipt, including one refused by name, is caught", () => {
+    const md = readFileSync(join(root, "docs", "UPGRADING.md"), "utf8");
+    const { scoped } = nullRefSentences(md);
+    const oldMd = md.replace(
+      scoped,
+      "with no issuer pin, or under a usable issuer pin when the receipt verifies under it.",
+    );
+    assert.notEqual(oldMd, md);
+    const failures = upgrading019Failures(section019(oldMd));
+    assert.ok(failures.some((f) => f.includes("not refused by name")), failures.join(" | "));
+  });
+
+  it("RED: unauthenticated-witness stated with no inclusion-receipt condition is caught", () => {
+    const md = readFileSync(join(root, "docs", "UPGRADING.md"), "utf8");
+    const oldMd = md.replace(
+      /With no usable witness pin, when\s+inclusion receipts are supplied, the report/,
+      "With no usable witness pin the report",
+    );
+    assert.notEqual(oldMd, md, "the inclusion-receipt qualifier was not in the 0.19.0 section");
+    const failures = upgrading019Failures(section019(oldMd));
+    assert.ok(
+      failures.some((f) => f.includes("inclusion receipts that were supplied")),
+      failures.join(" | "),
+    );
   });
 });

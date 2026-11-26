@@ -26,8 +26,9 @@ body no longer produces `checkpoint-withheld` or `equivocation`. A log entry
 verified under a usable witness pin that does not bind a presented checkpoint
 is reported as the conditional warning `witness-entry-unattributable` instead
 (MUST-T11-16). A witness that only verifies the presented checkpoint raises neither
-warning nor that failing verdict. With no usable witness pin the report
-carries `unauthenticated-witness` and does not carry
+warning nor that failing verdict. With no usable witness pin, when
+inclusion receipts are supplied, the report carries
+`unauthenticated-witness` and does not carry
 `witness-entry-unattributable`. This is a verdict change: an unpinned audit
 that failed in 0.18.0 for a same-key withheld or twin body, once that body
 verifies under a usable witness pin, can now return conditional with no
@@ -102,9 +103,10 @@ A settled receipt with a null rail ref is reported as
 `receipt-without-settlement` as well as `settled-without-ref`, identified by
 the receipt's nonce (MUST-T10-3: a ref that is null is not on the extract).
 This holds whether the extract has no rows, has only rows for other refs, or
-was not presented, and with no issuer pin, or under a usable issuer pin when
-the receipt verifies under it. It is never deferred as `boundary-deferred`,
-because no adjacent extract can name a null ref. The receipt was already
+was not presented, and with no issuer pin when the receipt is not refused by
+name, or under a usable issuer pin when the receipt verifies under it. It is
+never deferred as `boundary-deferred`, because no adjacent extract can name a
+null ref. The receipt was already
 counted in `counts.receipts.unmatched`; the counts do not change, but the
 report now carries one more failing finding for it. Under a usable issuer pin
 the receipt does not verify under, because another key signed it, the receipt
@@ -136,7 +138,8 @@ claim or a second hex spelling of a receipt / manifest / token, that
 matched the canonical error string `non-finite number`, or that expected
 `settled-without-ref` to be the only finding for an in-scope settled receipt
 with a null rail ref that enters the extract comparison, with no issuer pin
-or under a usable issuer pin it verifies under.
+when the receipt is not refused by name, or under a usable issuer pin it
+verifies under.
 
 The launchers `cedulon` and `cedulon-mcp` move to 1.6.0 and depend on
 `^0.19.0`. `release.yml` publishes the nine `@cedulon/*` packages and does

@@ -61,8 +61,9 @@ stated or the stated pin cannot be read; coverage is reported beside it as
 verified under a usable witness pin that does not bind a presented checkpoint
 is the conditional warning `witness-entry-unattributable` instead of a failing
 `checkpoint-withheld` or `equivocation`. A witness that only verifies the
-presented checkpoint raises neither. With no usable witness pin the report
-carries `unauthenticated-witness` and does not carry
+presented checkpoint raises neither. With no usable witness pin, when
+inclusion receipts are supplied, the report carries
+`unauthenticated-witness` and does not carry
 `witness-entry-unattributable`. A checkpoint the usable pin rejects
 leaves the coverage set. A presented object refused by name is not coverage,
 and a named body refusal skips settlement comparison. An `anchorCheckpoint`
@@ -73,8 +74,9 @@ and a second hex spelling of a receipt, manifest or token no longer verify,
 and `canonical` refuses a non-finite number as `non-finite-number`. A settled
 receipt with a null rail ref also reports `receipt-without-settlement` when
 that receipt enters the extract comparison and is in scope: no issuer pin is
-stated, or the receipt verifies under a usable pin, and either no extract was
-presented or an accepted extract's window contains the receipt. A receipt
+stated and the receipt is not refused by name, or the receipt verifies under
+a usable pin, and either no extract was presented or an accepted extract's
+window contains the receipt. A receipt
 whose timestamp sits outside an accepted extract's window reports
 `settled-without-ref` and no `receipt-without-settlement`. When a stated
 rail pin refuses the extract, comparison is skipped, so the report carries
