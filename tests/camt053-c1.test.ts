@@ -46,10 +46,24 @@ function expectCode(xml: string, code: string): void {
   );
 }
 
-function wrap(entries: string): string {
+function wrap(entries: string, accountCcy?: string): string {
+  const ccy = accountCcy === undefined ? "" : `<Ccy>${accountCcy}</Ccy>`;
   return (
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">` +
+    `<BkToCstmrStmt><Stmt>` +
+    `<FrToDt><FrDtTm>2026-11-25T00:00:00Z</FrDtTm><ToDtTm>2026-11-26T00:00:00Z</ToDtTm></FrToDt>` +
+    `<Acct><Id><IBAN>${IBAN}</IBAN></Id>${ccy}</Acct>` +
+    entries +
+    `</Stmt></BkToCstmrStmt></Document>`
+  );
+}
+
+function wrapNs(xmlns: string | undefined, entries: string): string {
+  const ns = xmlns === undefined ? "" : ` xmlns="${xmlns}"`;
+  return (
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Document${ns}>` +
     `<BkToCstmrStmt><Stmt>` +
     `<FrToDt><FrDtTm>2026-11-25T00:00:00Z</FrDtTm><ToDtTm>2026-11-26T00:00:00Z</ToDtTm></FrToDt>` +
     `<Acct><Id><IBAN>${IBAN}</IBAN></Id></Acct>` +
@@ -187,6 +201,31 @@ describe("camt.053 reference rules are quoted, not invented", () => {
     assert.match(CONVERTER_RULES.outsideWindow, /extract-scope-mismatch/);
     assert.match(CONVERTER_RULES.failClosed, /does not return the rows/);
   });
+
+  it("every CONVERTER_RULES sentence is locked in full", () => {
+    assert.deepEqual(CONVERTER_RULES, {
+      railId:
+        "railId is the constant camt.053. The statement does not name a Cedulon rail, and a bank product name is not invented for it.",
+      window:
+        "FrToDt/FrDtTm and FrToDt/ToDtTm become windowStartMs and windowEndMs. The Cedulon window is half-open, [windowStartMs, windowEndMs). ToDtTm is the exclusive end. No millisecond is added or removed. A date element (FrDt, ToDt) is not a datetime.",
+      direction:
+        "Only a DBIT row is a settlement. It is money leaving the account, and it is the row a spend receipt can match. A CRDT row is listed on credits and is not a settlement, so an incoming amount cannot close a receipt. camt amounts are unsigned; the Rail Extract amount is minor units, grammar 0|[1-9][0-9]*. The ISO code is kept as the extra member cdtDbtInd on either list. core-05 matches a settlement on ref, amount and currency and does not read cdtDbtInd (MUST-T10-1). The direction code is required on the Ntry. A missing Ntry code, a code other than CRDT or DBIT, or a TxDtls code that disagrees with its Ntry, is refused. A code on TxDtls does not fill in a code the Ntry omitted.",
+      partial:
+        "An Ntry with no TxDtls is partial-entry: the booking has no transaction reference, and NtryRef, AcctSvcrRef and AddtlNtryInf are not used as one. Each TxDtls is one settlement or one credit, following its direction. Their minor-unit amounts must sum to the Ntry amount; a short or long sum is partial-entry-amount. One TxDtls that omits Amt inherits the Ntry amount. Two or more TxDtls of which one omits Amt is missing-txdtls-amount. When StmtPgntn is present, PgNb must be 1 and LastPgInd must be true or 1; anything else is partial-statement, because a later or unfinished page is not the whole window.",
+      reference:
+        "CardTx present: the ref is CardTx/Tx/Indv/TxId/TxRef, and an EndToEndId on the same TxDtls is ambiguous-ref. CardTx/Tx/Aggtd is ambiguous-card-tx. Otherwise the ref is Refs/EndToEndId. Absence, an empty value, or the EPC sentinel NOTPROVIDED is missing-endtoendid. The sentinel is compared only after the text is a single Max35Text token: leading or trailing whitespace, a control character, or a length above 35 is malformed-ref. A CardTx with no individual TxRef is missing-card-txref. InstrId, Refs/TxId, AcctSvcrRef, PmtInfId, UETR, MndtId and remittance information are not the receipt reference.",
+      timestamp:
+        "The row time is TxDtls/RltdDts/TxDtTm when that element is present, otherwise Ntry/BookgDt/DtTm. A batch may book once and carry a time on each TxDtls, so those two are not required to be equal. BookgDt/Dt without a time, and a row with neither TxDtTm nor BookgDt/DtTm, is missing-booking-datetime. BookgDt carrying both Dt and DtTm is ambiguous-timestamp. A datetime with no zone is malformed-datetime. A fractional second of more than three digits is malformed-datetime.",
+      outsideWindow:
+        "A TxDtls whose time falls outside [windowStartMs, windowEndMs) is still emitted. Dropping it would hide a booking. extract-scope-mismatch (core-05 MUST-T10-10) is reported when the body is presented as a rail extract, whether or not a rail key is pinned. Rows presented alone have no declared window, so the unsigned audit does not name extract-scope-mismatch; its summary is audit: balanced, and its guarantee stays conditional because the statement is unsigned.",
+      status:
+        "Only Sts/Cd = BOOK is booked. A missing status or any other code is unbooked-entry. RvslInd other than false or 0 is reversal-entry: the sign of a reversal is not guessed.",
+      currency:
+        "Minor units use the ISO 4217 exponent. EUR, USD, GBP, CHF and TRY have 2; JPY has 0. The decimal text must have exactly that many digits after the point (or none, when the exponent is 0). Any other currency is unknown-currency. The account Ccy, when present, must equal every entry currency.",
+      failClosed:
+        "A missing or repeated field this profile reads is refused by name. The function throws. It does not return the rows that were valid earlier in the file. An input that is not a string, or a document nested more than 64 elements deep, is malformed-xml. An element name with a prefix, or an attribute name with a prefix other than a namespace binding, is malformed-xml. The document element must carry xmlns urn:iso:std:iso:20022:tech:xsd:camt.053.001.08; any other namespace is unsupported-version. An IBAN that is empty is missing-account-iban. An IBAN that is not an uppercase 15 to 34 character IBAN, or that fails the ISO 13616 mod-97 check, is malformed-iban.",
+    });
+  });
 });
 
 describe("camt.053 → Rail Extract", () => {
@@ -218,6 +257,7 @@ describe("camt.053 → Rail Extract", () => {
     assert.equal(text, canonical(JSON.parse(text) as unknown));
     assert.equal(text.includes(": "), false);
     assert.equal(railExtractShapeRefusal(body), null);
+    assert.deepEqual(body.credits, []);
   });
 
   it("several TxDtls whose amounts sum to the entry are one settlement each", () => {
@@ -381,6 +421,239 @@ describe("camt.053 → Rail Extract", () => {
     );
     expectCode(xml, "ambiguous-cdtdbtind");
   });
+
+  it("a reference with edge whitespace, a control character, or more than 35 characters is malformed-ref", () => {
+    const when = "2026-11-25T09:00:00Z";
+    expectCode(wrap(sepa("   ", "1.00", when)), "malformed-ref");
+    expectCode(wrap(sepa(" NOTPROVIDED", "1.00", when)), "malformed-ref");
+    expectCode(wrap(sepa("\n  NOTPROVIDED\n", "1.00", when)), "malformed-ref");
+    expectCode(wrap(sepa("E2E-1 ", "1.00", when)), "malformed-ref");
+    expectCode(wrap(sepa("A".repeat(36), "1.00", when)), "malformed-ref");
+    expectCode(wrap(sepa("E2E&#0;1", "1.00", when)), "malformed-ref");
+    expectCode(
+      wrap(
+        `<Ntry><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>${when}</DtTm></BookgDt><NtryDtls><TxDtls>` +
+          `<Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>` +
+          `<RltdDts><TxDtTm>${when}</TxDtTm></RltdDts>` +
+          `<CardTx><Tx><Indv><TxId><TxDtTm>${when}</TxDtTm><TxRef>  </TxRef></TxId></Indv></Tx></CardTx>` +
+          `</TxDtls></NtryDtls></Ntry>`,
+      ),
+      "malformed-ref",
+    );
+    const kept = camt053ToRailExtract(wrap(sepa("A".repeat(35), "1.00", when)));
+    assert.equal(kept.settlements[0]!.ref, "A".repeat(35));
+    const spaced = camt053ToRailExtract(wrap(sepa("E2E 1", "1.00", when)));
+    assert.equal(spaced.settlements[0]!.ref, "E2E 1");
+  });
+
+  it("a page that is not the finished first page is partial-statement", () => {
+    const row = sepa("E2E-PAGE", "1.00", "2026-11-25T09:00:00Z");
+    expectCode(
+      wrap(`<StmtPgntn><PgNb>1</PgNb><LastPgInd>false</LastPgInd></StmtPgntn>${row}`),
+      "partial-statement",
+    );
+    expectCode(
+      wrap(`<StmtPgntn><PgNb>1</PgNb><LastPgInd>0</LastPgInd></StmtPgntn>${row}`),
+      "partial-statement",
+    );
+    expectCode(
+      wrap(`<StmtPgntn><PgNb>2</PgNb><LastPgInd>true</LastPgInd></StmtPgntn>${row}`),
+      "partial-statement",
+    );
+    expectCode(wrap(`<StmtPgntn><PgNb>1</PgNb></StmtPgntn>${row}`), "partial-statement");
+    expectCode(
+      wrap(
+        `<StmtPgntn><PgNb>1</PgNb><LastPgInd>true</LastPgInd></StmtPgntn>` +
+          `<StmtPgntn><PgNb>1</PgNb><LastPgInd>true</LastPgInd></StmtPgntn>${row}`,
+      ),
+      "partial-statement",
+    );
+    const finished = camt053ToRailExtract(
+      wrap(`<StmtPgntn><PgNb>1</PgNb><LastPgInd>true</LastPgInd></StmtPgntn>${row}`),
+    );
+    assert.equal(finished.settlements[0]!.ref, "E2E-PAGE");
+    const numeric = camt053ToRailExtract(
+      wrap(`<StmtPgntn><PgNb>1</PgNb><LastPgInd>1</LastPgInd></StmtPgntn>${row}`),
+    );
+    assert.equal(numeric.settlements[0]!.ref, "E2E-PAGE");
+  });
+
+  it("the direction is required on the Ntry, and a TxDtls code does not supply it", () => {
+    const inherited = camt053ToRailExtract(
+      wrap(
+        `<Ntry><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>2026-11-25T09:00:00Z</DtTm></BookgDt><NtryDtls><TxDtls>` +
+          `<Refs><EndToEndId>E2E-NTRY</EndToEndId></Refs><Amt Ccy="EUR">1.00</Amt>` +
+          `<RltdDts><TxDtTm>2026-11-25T09:00:00Z</TxDtTm></RltdDts></TxDtls></NtryDtls></Ntry>`,
+      ),
+    );
+    assert.equal(inherited.settlements[0]!.cdtDbtInd, "DBIT");
+    expectCode(
+      wrap(
+        `<Ntry><Amt Ccy="EUR">1.00</Amt><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>2026-11-25T09:00:00Z</DtTm></BookgDt><NtryDtls><TxDtls>` +
+          `<Refs><EndToEndId>E2E-NODIR</EndToEndId></Refs><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>` +
+          `<RltdDts><TxDtTm>2026-11-25T09:00:00Z</TxDtTm></RltdDts></TxDtls></NtryDtls></Ntry>`,
+      ),
+      "missing-cdtdbtind",
+    );
+    expectCode(
+      wrap(
+        `<Ntry><Amt Ccy="EUR">1.00</Amt><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>2026-11-25T09:00:00Z</DtTm></BookgDt><NtryDtls><TxDtls>` +
+          `<Refs><EndToEndId>E2E-NONE</EndToEndId></Refs><Amt Ccy="EUR">1.00</Amt>` +
+          `<RltdDts><TxDtTm>2026-11-25T09:00:00Z</TxDtTm></RltdDts></TxDtls></NtryDtls></Ntry>`,
+      ),
+      "missing-cdtdbtind",
+    );
+  });
+
+  it("two TxDtls of which one omits Amt is missing-txdtls-amount", () => {
+    expectCode(
+      wrap(
+        `<Ntry><Amt Ccy="EUR">10.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>2026-11-25T09:00:00Z</DtTm></BookgDt><NtryDtls>` +
+          `<TxDtls><Refs><EndToEndId>E2E-A</EndToEndId></Refs><Amt Ccy="EUR">6.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>` +
+          `<RltdDts><TxDtTm>2026-11-25T09:00:00Z</TxDtTm></RltdDts></TxDtls>` +
+          `<TxDtls><Refs><EndToEndId>E2E-B</EndToEndId></Refs><CdtDbtInd>DBIT</CdtDbtInd>` +
+          `<RltdDts><TxDtTm>2026-11-25T09:30:00Z</TxDtTm></RltdDts></TxDtls>` +
+          `</NtryDtls></Ntry>`,
+      ),
+      "missing-txdtls-amount",
+    );
+  });
+
+  it("the account currency must equal the entry currency", () => {
+    expectCode(wrap(sepa("E2E-CCY", "1.00", "2026-11-25T09:00:00Z"), "USD"), "ambiguous-currency");
+  });
+
+  it("a card entry with no TxRef is missing-card-txref", () => {
+    const when = "2026-11-25T11:00:00Z";
+    expectCode(
+      wrap(
+        `<Ntry><Amt Ccy="EUR">2.50</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>${when}</DtTm></BookgDt><NtryDtls><TxDtls>` +
+          `<Amt Ccy="EUR">2.50</Amt><CdtDbtInd>DBIT</CdtDbtInd>` +
+          `<RltdDts><TxDtTm>${when}</TxDtTm></RltdDts>` +
+          `<CardTx><Tx><Indv><TxId><TxDtTm>${when}</TxDtTm></TxId></Indv></Tx></CardTx>` +
+          `</TxDtls></NtryDtls></Ntry>`,
+      ),
+      "missing-card-txref",
+    );
+  });
+
+  it("a document nested past 64 elements, and a non-string, are malformed-xml", () => {
+    let open = "";
+    let close = "";
+    for (let i = 0; i < 70; i += 1) {
+      open += "<n>";
+      close = `</n>${close}`;
+    }
+    expectCode(`${open}${close}`, "malformed-xml");
+    expectCode(1 as unknown as string, "malformed-xml");
+    expectCode(undefined as unknown as string, "malformed-xml");
+  });
+
+  it("only camt.053.001.08 is read; another namespace is unsupported-version", () => {
+    const row = sepa("E2E-NS", "1.00", "2026-11-25T09:00:00Z");
+    expectCode(
+      wrapNs("urn:iso:std:iso:20022:tech:xsd:camt.052.001.08", row),
+      "unsupported-version",
+    );
+    expectCode(
+      wrapNs("urn:iso:std:iso:20022:tech:xsd:pain.001.001.09", row),
+      "unsupported-version",
+    );
+    expectCode(
+      wrapNs("urn:iso:std:iso:20022:tech:xsd:camt.053.001.02", row),
+      "unsupported-version",
+    );
+    expectCode(wrapNs(undefined, row), "unsupported-version");
+  });
+
+  it("a prefixed name is not a local name, and one toString attribute is kept", () => {
+    const when = "2026-11-25T09:00:00Z";
+    expectCode(
+      wrap(
+        `<Ntry><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>${when}</DtTm></BookgDt><NtryDtls><TxDtls>` +
+          `<Refs><evil:EndToEndId>E2E-EVIL</evil:EndToEndId></Refs>` +
+          `<Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>` +
+          `<RltdDts><TxDtTm>${when}</TxDtTm></RltdDts>` +
+          `</TxDtls></NtryDtls></Ntry>`,
+      ),
+      "malformed-xml",
+    );
+    expectCode(
+      wrap(sepa("E2E-XCCY", "1.00", when).replaceAll(`Ccy="EUR"`, `x:Ccy="EUR"`)),
+      "malformed-xml",
+    );
+    expectCode(
+      `<?xml version="1.0" encoding="UTF-8"?>` +
+        `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">` +
+        `<BkToCstmrStmt><Stmt></zz:Stmt></BkToCstmrStmt></Document>`,
+      "malformed-xml",
+    );
+    const kept = camt053ToRailExtract(
+      wrap(
+        `<Ntry><Amt toString="kept" Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>${when}</DtTm></BookgDt><NtryDtls><TxDtls>` +
+          `<Refs><EndToEndId>E2E-ATTR</EndToEndId></Refs><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>` +
+          `<RltdDts><TxDtTm>${when}</TxDtTm></RltdDts>` +
+          `</TxDtls></NtryDtls></Ntry>`,
+      ),
+    );
+    assert.equal(kept.settlements[0]!.ref, "E2E-ATTR");
+    assert.equal(kept.settlements[0]!.amount, "100");
+    expectCode(
+      wrap(
+        `<Ntry><Amt toString="a" toString="b" Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>` +
+          `<BookgDt><DtTm>${when}</DtTm></BookgDt><NtryDtls><TxDtls>` +
+          `<Refs><EndToEndId>E2E-DUP</EndToEndId></Refs><Amt Ccy="EUR">1.00</Amt><CdtDbtInd>DBIT</CdtDbtInd>` +
+          `<RltdDts><TxDtTm>${when}</TxDtTm></RltdDts>` +
+          `</TxDtls></NtryDtls></Ntry>`,
+      ),
+      "malformed-xml",
+    );
+  });
+
+  it("an IBAN must be uppercase, shaped, and pass mod-97", () => {
+    const row = sepa("E2E-IBAN", "1.00", "2026-11-25T09:00:00Z");
+    expectCode(wrap(row).replace(IBAN, IBAN.toLowerCase()), "malformed-iban");
+    expectCode(wrap(row).replace(IBAN, "x"), "malformed-iban");
+    expectCode(wrap(row).replace(IBAN, `${IBAN.slice(0, -1)}1`), "malformed-iban");
+  });
+
+  it("more than three fractional digits is malformed-datetime, and three are a millisecond", () => {
+    expectCode(wrap(sepa("E2E-FRAC", "1.00", "2026-11-25T09:00:00.123456Z")), "malformed-datetime");
+    const body = camt053ToRailExtract(wrap(sepa("E2E-MS", "1.00", "2026-11-25T09:00:00.123Z")));
+    assert.equal(body.settlements[0]!.timestampMs, Date.UTC(2026, 10, 25, 9, 0, 0, 123));
+  });
+
+  it("a statement may carry a debit and a credit, and the same ref on both is duplicate-ref", () => {
+    const body = camt053ToRailExtract(
+      wrap(
+        sepa("E2E-OUT", "1.00", "2026-11-25T09:00:00Z", "DBIT") +
+          sepa("E2E-IN", "2.00", "2026-11-25T10:00:00Z", "CRDT"),
+      ),
+    );
+    assert.deepEqual(
+      body.settlements.map((row) => row.ref),
+      ["E2E-OUT"],
+    );
+    assert.deepEqual(
+      body.credits.map((row) => row.ref),
+      ["E2E-IN"],
+    );
+    expectCode(
+      wrap(
+        sepa("E2E-SAME", "1.00", "2026-11-25T09:00:00Z", "DBIT") +
+          sepa("E2E-SAME", "1.00", "2026-11-25T10:00:00Z", "CRDT"),
+      ),
+      "duplicate-ref",
+    );
+  });
 });
 
 describe("camt.053 vectors through @cedulon/audit", () => {
@@ -418,7 +691,7 @@ describe("camt.053 vectors through @cedulon/audit", () => {
     const body = camt053ToRailExtract(readFixture("no-receipt.xml"));
     assert.equal(body.settlements[0]!.ref, "E2E-NO-RECEIPT");
     assert.equal(body.settlements[0]!.amount, "400");
-    assert.equal(body.settlements[0]!.cdtDbtInd, "CRDT");
+    assert.equal(body.settlements[0]!.cdtDbtInd, "DBIT");
     const reports = present(body, []);
     for (const report of [reports.unsigned, reports.signedUnpinned, reports.signedPinned]) {
       assert.equal(report.ok, false, dump(report));
@@ -466,6 +739,8 @@ describe("camt.053 vectors through @cedulon/audit", () => {
       false,
       dump(reports.unsigned),
     );
+    assert.equal(reports.unsigned.ok, true, dump(reports.unsigned));
+    assert.equal(reports.unsigned.summary, "audit: balanced", dump(reports.unsigned));
     assert.equal(reports.unsigned.guarantee, "conditional", dump(reports.unsigned));
     assert.ok(
       reports.signedUnpinned.findings.some((f) => f.code === "extract-scope-mismatch"),
@@ -483,5 +758,27 @@ describe("camt.053 vectors through @cedulon/audit", () => {
       false,
       dump(reports.signedPinned),
     );
+  });
+
+  it("incoming money is listed on credits and does not close a spend receipt", () => {
+    const body = camt053ToRailExtract(wrap(sepa("E2E-IN", "10.00", "2026-11-25T09:00:00Z", "CRDT")));
+    assert.deepEqual(body.settlements, []);
+    assert.equal(body.credits[0]!.ref, "E2E-IN");
+    assert.equal(body.credits[0]!.amount, "1000");
+    assert.equal(body.credits[0]!.cdtDbtInd, "CRDT");
+    const reports = present(body, [
+      { ref: "E2E-IN", amount: "1000", at: Date.UTC(2026, 10, 25, 9), nonce: "n-credit-0123456789" },
+    ]);
+    for (const report of [reports.unsigned, reports.signedUnpinned, reports.signedPinned]) {
+      assert.equal(report.ok, false, dump(report));
+      assert.notEqual(report.summary, "audit: balanced", dump(report));
+      assert.ok(report.findings.some((f) => f.code === "receipt-without-settlement"), dump(report));
+      assert.equal(
+        report.findings.some((f) => f.code === "settlement-without-receipt"),
+        false,
+        dump(report),
+      );
+    }
+    assert.equal(reports.signedPinned.guarantee, "unconditional", dump(reports.signedPinned));
   });
 });

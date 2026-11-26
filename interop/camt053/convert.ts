@@ -48,24 +48,29 @@ export const CONVERTER_RULES = {
   window:
     "FrToDt/FrDtTm and FrToDt/ToDtTm become windowStartMs and windowEndMs. The Cedulon window is half-open, [windowStartMs, windowEndMs). ToDtTm is the exclusive end. No millisecond is added or removed. A date element (FrDt, ToDt) is not a datetime.",
   direction:
-    "CRDT and DBIT are both settlement rows. camt amounts are unsigned; the Rail Extract amount is minor units, grammar 0|[1-9][0-9]*. The ISO code is kept as the extra member cdtDbtInd, which core-05 allows a rail to add and which the audit does not match on. A missing code, a code other than CRDT or DBIT, or a TxDtls code that disagrees with its Ntry, is refused.",
+    "Only a DBIT row is a settlement. It is money leaving the account, and it is the row a spend receipt can match. A CRDT row is listed on credits and is not a settlement, so an incoming amount cannot close a receipt. camt amounts are unsigned; the Rail Extract amount is minor units, grammar 0|[1-9][0-9]*. The ISO code is kept as the extra member cdtDbtInd on either list. core-05 matches a settlement on ref, amount and currency and does not read cdtDbtInd (MUST-T10-1). The direction code is required on the Ntry. A missing Ntry code, a code other than CRDT or DBIT, or a TxDtls code that disagrees with its Ntry, is refused. A code on TxDtls does not fill in a code the Ntry omitted.",
   partial:
-    "An Ntry with no TxDtls is partial-entry: the booking has no transaction reference, and NtryRef, AcctSvcrRef and AddtlNtryInf are not used as one. Each TxDtls is one settlement. Their minor-unit amounts must sum to the Ntry amount; a short or long sum is partial-entry-amount. One TxDtls that omits Amt inherits the Ntry amount. Two or more TxDtls of which one omits Amt is missing-txdtls-amount.",
+    "An Ntry with no TxDtls is partial-entry: the booking has no transaction reference, and NtryRef, AcctSvcrRef and AddtlNtryInf are not used as one. Each TxDtls is one settlement or one credit, following its direction. Their minor-unit amounts must sum to the Ntry amount; a short or long sum is partial-entry-amount. One TxDtls that omits Amt inherits the Ntry amount. Two or more TxDtls of which one omits Amt is missing-txdtls-amount. When StmtPgntn is present, PgNb must be 1 and LastPgInd must be true or 1; anything else is partial-statement, because a later or unfinished page is not the whole window.",
   reference:
-    "CardTx present: the ref is CardTx/Tx/Indv/TxId/TxRef, and an EndToEndId on the same TxDtls is ambiguous-ref. CardTx/Tx/Aggtd is ambiguous-card-tx. Otherwise the ref is Refs/EndToEndId. Absence, an empty value, or the EPC sentinel NOTPROVIDED is missing-endtoendid. InstrId, Refs/TxId, AcctSvcrRef, PmtInfId, UETR, MndtId and remittance information are not the receipt reference.",
+    "CardTx present: the ref is CardTx/Tx/Indv/TxId/TxRef, and an EndToEndId on the same TxDtls is ambiguous-ref. CardTx/Tx/Aggtd is ambiguous-card-tx. Otherwise the ref is Refs/EndToEndId. Absence, an empty value, or the EPC sentinel NOTPROVIDED is missing-endtoendid. The sentinel is compared only after the text is a single Max35Text token: leading or trailing whitespace, a control character, or a length above 35 is malformed-ref. A CardTx with no individual TxRef is missing-card-txref. InstrId, Refs/TxId, AcctSvcrRef, PmtInfId, UETR, MndtId and remittance information are not the receipt reference.",
   timestamp:
-    "The row time is TxDtls/RltdDts/TxDtTm when that element is present, otherwise Ntry/BookgDt/DtTm. A batch may book once and carry a time on each TxDtls, so those two are not required to be equal. BookgDt/Dt without a time, and a row with neither TxDtTm nor BookgDt/DtTm, is missing-booking-datetime. BookgDt carrying both Dt and DtTm is ambiguous-timestamp. A datetime with no zone is malformed-datetime.",
+    "The row time is TxDtls/RltdDts/TxDtTm when that element is present, otherwise Ntry/BookgDt/DtTm. A batch may book once and carry a time on each TxDtls, so those two are not required to be equal. BookgDt/Dt without a time, and a row with neither TxDtTm nor BookgDt/DtTm, is missing-booking-datetime. BookgDt carrying both Dt and DtTm is ambiguous-timestamp. A datetime with no zone is malformed-datetime. A fractional second of more than three digits is malformed-datetime.",
   outsideWindow:
-    "A TxDtls whose time falls outside [windowStartMs, windowEndMs) is still emitted. Dropping it would hide a booking. The audit reports extract-scope-mismatch (core-05 MUST-T10-10), whether or not a rail key is pinned.",
+    "A TxDtls whose time falls outside [windowStartMs, windowEndMs) is still emitted. Dropping it would hide a booking. extract-scope-mismatch (core-05 MUST-T10-10) is reported when the body is presented as a rail extract, whether or not a rail key is pinned. Rows presented alone have no declared window, so the unsigned audit does not name extract-scope-mismatch; its summary is audit: balanced, and its guarantee stays conditional because the statement is unsigned.",
   status:
-    "Only Sts/Cd = BOOK is a settlement. A missing status or any other code is unbooked-entry. RvslInd other than false or 0 is reversal-entry: the sign of a reversal is not guessed.",
+    "Only Sts/Cd = BOOK is booked. A missing status or any other code is unbooked-entry. RvslInd other than false or 0 is reversal-entry: the sign of a reversal is not guessed.",
   currency:
     "Minor units use the ISO 4217 exponent. EUR, USD, GBP, CHF and TRY have 2; JPY has 0. The decimal text must have exactly that many digits after the point (or none, when the exponent is 0). Any other currency is unknown-currency. The account Ccy, when present, must equal every entry currency.",
   failClosed:
-    "A missing or repeated field this profile reads is refused by name. The function throws. It does not return the rows that were valid earlier in the file.",
+    "A missing or repeated field this profile reads is refused by name. The function throws. It does not return the rows that were valid earlier in the file. An input that is not a string, or a document nested more than 64 elements deep, is malformed-xml. An element name with a prefix, or an attribute name with a prefix other than a namespace binding, is malformed-xml. The document element must carry xmlns urn:iso:std:iso:20022:tech:xsd:camt.053.001.08; any other namespace is unsupported-version. An IBAN that is empty is missing-account-iban. An IBAN that is not an uppercase 15 to 34 character IBAN, or that fails the ISO 13616 mod-97 check, is malformed-iban.",
 } as const;
 
 export const CAMT053_RAIL_ID = "camt.053";
+
+/** Past this the parser refuses by name. A camt.053.001.08 statement stays far under it. */
+const MAX_XML_DEPTH = 64;
+
+const CAMT053_XMLNS = "urn:iso:std:iso:20022:tech:xsd:camt.053.001.08";
 
 /** ISO 4217 minor-unit exponents. Unlisted currencies are refused, not assumed. */
 const CURRENCY_EXPONENT: Readonly<Record<string, number>> = {
@@ -91,6 +96,8 @@ export type Camt053Extract = {
   windowStartMs: number;
   windowEndMs: number;
   settlements: Camt053Settlement[];
+  /** Booked credits. Not settlements, so they cannot match a spend receipt. */
+  credits: Camt053Settlement[];
 };
 
 export type Camt053Refusal = Error & { code: string };
@@ -115,6 +122,7 @@ type XmlElem = {
   attrs: Record<string, string>;
   children: XmlElem[];
   text: string;
+  xmlns?: string;
 };
 
 type Parse = { s: string; i: number };
@@ -218,17 +226,21 @@ function charData(p: Parse): string {
   return out;
 }
 
-function element(p: Parse): XmlElem {
+function element(p: Parse, depth: number): XmlElem {
+  if (depth > MAX_XML_DEPTH) refuse("malformed-xml", "depth");
   if (peek(p) !== "<") refuse("malformed-xml", "element");
   p.i += 1;
   if (peek(p) === "!" || peek(p) === "?") refuse("malformed-xml", "element");
-  const name = readName(p).local;
-  const attrs: Record<string, string> = {};
+  const opened = readName(p);
+  if (opened.raw.includes(":")) refuse("malformed-xml", "prefixed name");
+  const name = opened.raw;
+  const attrs = Object.create(null) as Record<string, string>;
+  let xmlns: string | undefined;
   for (;;) {
     skipSpace(p);
     if (starts(p, "/>")) {
       p.i += 2;
-      return { name, attrs, children: [], text: "" };
+      return { name, attrs, children: [], text: "", xmlns };
     }
     if (peek(p) === ">") {
       p.i += 1;
@@ -240,9 +252,17 @@ function element(p: Parse): XmlElem {
     p.i += 1;
     skipSpace(p);
     const value = quoted(p);
-    if (raw.raw === "xmlns" || raw.raw.startsWith("xmlns:")) continue;
-    if (raw.local in attrs) refuse("malformed-xml", "duplicate attribute");
-    attrs[raw.local] = value;
+    if (raw.raw === "xmlns" || raw.raw.startsWith("xmlns:")) {
+      if (raw.raw === "xmlns") {
+        if (xmlns !== undefined) refuse("malformed-xml", "duplicate attribute");
+        if (value !== CAMT053_XMLNS) refuse("unsupported-version", value);
+        xmlns = value;
+      }
+      continue;
+    }
+    if (raw.raw.includes(":")) refuse("malformed-xml", "prefixed name");
+    if (Object.hasOwn(attrs, raw.raw)) refuse("malformed-xml", "duplicate attribute");
+    attrs[raw.raw] = value;
   }
   const children: XmlElem[] = [];
   let text = "";
@@ -250,8 +270,9 @@ function element(p: Parse): XmlElem {
     if (p.i >= p.s.length) refuse("malformed-xml", "unclosed element");
     if (starts(p, "</")) {
       p.i += 2;
-      const close = readName(p).local;
-      if (close !== name) refuse("malformed-xml", "end tag");
+      const close = readName(p);
+      if (close.raw.includes(":")) refuse("malformed-xml", "prefixed name");
+      if (close.raw !== name) refuse("malformed-xml", "end tag");
       skipSpace(p);
       if (peek(p) !== ">") refuse("malformed-xml", "end tag");
       p.i += 1;
@@ -268,7 +289,7 @@ function element(p: Parse): XmlElem {
       }
       if (starts(p, "<![CDATA[")) refuse("unsupported-cdata");
       if (starts(p, "<!")) refuse("unsupported-doctype");
-      children.push(element(p));
+      children.push(element(p, depth + 1));
       continue;
     }
     text += charData(p);
@@ -277,7 +298,7 @@ function element(p: Parse): XmlElem {
     if (text.trim() !== "") refuse("malformed-xml", "mixed content");
     text = "";
   }
-  return { name, attrs, children, text };
+  return { name, attrs, children, text, xmlns };
 }
 
 function skipMisc(p: Parse): void {
@@ -291,14 +312,16 @@ function skipMisc(p: Parse): void {
 }
 
 function parseXml(input: string): XmlElem {
+  if (typeof input !== "string") refuse("malformed-xml", "type");
   if (input.includes("\0")) refuse("malformed-xml", "nul");
   const s = input.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   const p: Parse = { s, i: 0 };
   skipMisc(p);
   if (p.i >= s.length) refuse("malformed-xml", "empty");
-  const root = element(p);
+  const root = element(p, 1);
   skipMisc(p);
   if (p.i < s.length) refuse("malformed-xml", "trailing");
+  if (root.xmlns !== CAMT053_XMLNS) refuse("unsupported-version", root.xmlns ?? "absent");
   return root;
 }
 
@@ -397,7 +420,17 @@ function cardRef(card: XmlElem): string {
   isoDateTimeToMs(txDt.text);
   const txRef = one(txId, "TxRef", "missing-card-txref", "ambiguous-card-tx");
   if (txRef.text === "") refuse("missing-card-txref");
+  refuseMalformedRef(txRef.text);
   return txRef.text;
+}
+
+/** Max35Text. The NOTPROVIDED sentinel is compared only after this accepts the text. */
+function refuseMalformedRef(text: string): void {
+  if (text.length > 35 || text !== text.trim()) refuse("malformed-ref");
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) refuse("malformed-ref");
+  }
 }
 
 function rowRef(tx: XmlElem): string {
@@ -408,9 +441,9 @@ function rowRef(tx: XmlElem): string {
     if (endToEnd) refuse("ambiguous-ref");
     return cardRef(card);
   }
-  if (!endToEnd || endToEnd.text === "" || endToEnd.text === "NOTPROVIDED") {
-    refuse("missing-endtoendid");
-  }
+  if (!endToEnd || endToEnd.text === "") refuse("missing-endtoendid");
+  refuseMalformedRef(endToEnd.text);
+  if (endToEnd.text === "NOTPROVIDED") refuse("missing-endtoendid");
   return endToEnd.text;
 }
 
@@ -429,10 +462,9 @@ function rowTime(ntry: XmlElem, tx: XmlElem): number {
 function directionOf(ntry: XmlElem, tx: XmlElem): "CRDT" | "DBIT" {
   const entry = indicator(ntry);
   const detail = indicator(tx);
-  if (entry && detail && entry !== detail) refuse("ambiguous-cdtdbtind");
-  const chosen = detail ?? entry;
-  if (!chosen) refuse("missing-cdtdbtind");
-  return chosen;
+  if (!entry) refuse("missing-cdtdbtind");
+  if (detail && detail !== entry) refuse("ambiguous-cdtdbtind");
+  return entry;
 }
 
 function statementOf(root: XmlElem): XmlElem {
@@ -452,10 +484,33 @@ function accountIban(stmt: XmlElem): { iban: string; ccy: string | undefined } {
   const id = one(acct, "Id", "missing-account-iban", "ambiguous-account-iban");
   if (maybe(id, "Othr", "ambiguous-account-iban")) refuse("ambiguous-account-iban");
   const iban = one(id, "IBAN", "missing-account-iban", "ambiguous-account-iban");
-  if (iban.text === "") refuse("missing-account-iban");
-  if (/\s/.test(iban.text)) refuse("malformed-iban");
   const ccy = maybe(acct, "Ccy", "ambiguous-currency");
-  return { iban: iban.text, ccy: ccy?.text };
+  return { iban: requireIban(iban.text), ccy: ccy?.text };
+}
+
+function requireIban(text: string): string {
+  if (text === "") refuse("missing-account-iban");
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(text)) refuse("malformed-iban");
+  const rearranged = `${text.slice(4)}${text.slice(0, 4)}`;
+  let rest = 0;
+  for (const ch of rearranged) {
+    const chunk = ch >= "A" && ch <= "Z" ? String(ch.charCodeAt(0) - 55) : ch;
+    for (const digit of chunk) rest = (rest * 10 + (digit.charCodeAt(0) - 48)) % 97;
+  }
+  if (rest !== 1) refuse("malformed-iban");
+  return text;
+}
+
+function requireCompletePage(stmt: XmlElem): void {
+  const pages = kids(stmt, "StmtPgntn");
+  if (pages.length === 0) return;
+  if (pages.length !== 1) refuse("partial-statement");
+  const page = pages[0]!;
+  const numbers = kids(page, "PgNb");
+  const lasts = kids(page, "LastPgInd");
+  if (numbers.length !== 1 || lasts.length !== 1) refuse("partial-statement");
+  const last = lasts[0]!.text;
+  if (numbers[0]!.text !== "1" || (last !== "true" && last !== "1")) refuse("partial-statement");
 }
 
 function windowOf(stmt: XmlElem): { windowStartMs: number; windowEndMs: number } {
@@ -515,15 +570,18 @@ function entrySettlements(
 /** The Rail Extract body for one camt.053 statement. Throws Camt053Refusal. */
 export function camt053ToRailExtract(xml: string): Camt053Extract {
   const stmt = statementOf(parseXml(xml));
+  requireCompletePage(stmt);
   const account = accountIban(stmt);
   const window = windowOf(stmt);
   const settlements: Camt053Settlement[] = [];
+  const credits: Camt053Settlement[] = [];
   const seen = new Set<string>();
   kids(stmt, "Ntry").forEach((ntry, index) => {
     for (const row of entrySettlements(ntry, index, account.ccy)) {
       if (seen.has(row.ref)) refuse("duplicate-ref", row.ref);
       seen.add(row.ref);
-      settlements.push(row);
+      if (row.cdtDbtInd === "CRDT") credits.push(row);
+      else settlements.push(row);
     }
   });
   return {
@@ -532,6 +590,7 @@ export function camt053ToRailExtract(xml: string): Camt053Extract {
     windowStartMs: window.windowStartMs,
     windowEndMs: window.windowEndMs,
     settlements,
+    credits,
   };
 }
 

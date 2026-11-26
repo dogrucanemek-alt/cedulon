@@ -12,14 +12,14 @@
       </Acct>
       <Ntry>
         <Amt Ccy="EUR">4.00</Amt>
-        <CdtDbtInd>CRDT</CdtDbtInd>
+        <CdtDbtInd>DBIT</CdtDbtInd>
         <Sts><Cd>BOOK</Cd></Sts>
         <BookgDt><DtTm>2026-11-25T12:00:00Z</DtTm></BookgDt>
         <NtryDtls>
           <TxDtls>
             <Refs><EndToEndId>E2E-NO-RECEIPT</EndToEndId></Refs>
             <Amt Ccy="EUR">4.00</Amt>
-            <CdtDbtInd>CRDT</CdtDbtInd>
+            <CdtDbtInd>DBIT</CdtDbtInd>
             <RltdDts><TxDtTm>2026-11-25T12:00:00Z</TxDtTm></RltdDts>
           </TxDtls>
         </NtryDtls>
