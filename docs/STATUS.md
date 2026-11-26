@@ -52,6 +52,32 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.19.0` is prepared in this tree and is not a published npm release; the tag
+publishes it, and this paragraph is brought up to what was published once the
+registry answers. `counts.receipts.attested` counts only the receipts that
+verify under a usable pinned issuer key, and is 0 when no issuer pin is
+stated or the stated pin cannot be read; coverage is reported beside it as
+`counts.receipts.covering`. Without a usable issuer pin, a witness body is
+the conditional warning `witness-entry-unattributable` instead of a failing
+`checkpoint-withheld` or `equivocation`. A checkpoint the usable pin rejects
+leaves the coverage set. A presented object refused by name is not coverage,
+and a named body refusal skips settlement comparison. An `anchorCheckpoint`
+anchors only under a usable issuer root. `inclusionReceipts: []` reports
+`witness-inclusion-not-exercised`. A negative uint claim and a second hex
+spelling of a receipt, manifest or token no longer verify, and `canonical`
+refuses a non-finite number as `non-finite-number`. A settled receipt with a
+null rail ref also reports `receipt-without-settlement` when no issuer pin is
+stated or the receipt verifies under a usable pin. `docs/UPGRADING.md`
+describes each change in its own paragraph. The launchers `cedulon` and
+`cedulon-mcp` move to 1.6.0 and depend on `^0.19.0`. A `^0.18.0` range does
+not accept 0.19.0, so 1.5.0 keeps installing 0.18.0. Unchanged, and named
+here because the gate reads this version's own paragraph: `audit()` reports
+`manifest-terms-mismatch` with the split 0.6.0 introduced, where with a usable issuer pin the departure is a
+finding that fails the audit, and without a pin the same departure is a
+warning that does not by itself fail it; and `requestHash` is still the
+SHA-256 of the six-field canonical document in lowercase hex, the digest the
+posted core-04 names in Section 9 (MUST-T6-1).
+
 `0.18.0` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `98405c1`, and it is what an
 installed package now answers. It comes out of a line-by-line review of the audit and

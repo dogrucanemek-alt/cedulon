@@ -336,7 +336,7 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: a sentence that names a version but no count is caught", () => {
     const drifted = swap(
       core,
-      "and the nine workspace packages are published at 0.18.0 as this revision is written.",
+      "and the nine workspace packages are published at 0.19.0 as this revision is written.",
       "and the workspace publishes 0.13.1 as this revision is written.",
     );
     assert.deepEqual(publishedPackagesFailures(drifted, packages), [

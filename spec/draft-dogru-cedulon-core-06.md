@@ -2375,7 +2375,7 @@ ought to announce.
 
 Note on distribution: everything the posted series {{CEDULON-DT}} added is in the
 published packages at version 0.9.0, and the nine workspace packages
-are published at 0.18.0 as this revision is written. A reader can
+are published at 0.19.0 as this revision is written. A reader can
 check a claim against an installed package rather than against a
 working tree, with one limit: the refusals this revision adds to
 Appendix B, the anchor checkpoint rule, the empty witness list, and

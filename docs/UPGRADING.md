@@ -4,7 +4,14 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
-## 0.19.0 (prepared, not published)
+## 0.19.0: attested counts follow a usable pin, an unpinned witness warns, and a null rail ref is its own finding
+
+These changes came out of separating what a usable issuer pin attests from
+what an audit still covers, the witness verdict when that pin is absent or
+unreadable, and the null rail-ref finding. They change what
+`counts.receipts.attested` counts, what an unpinned witness body returns,
+and which findings a settled receipt with a null rail ref carries. Each
+paragraph below describes one change.
 
 `counts.receipts.attested` is only the receipts that verify under a usable
 pinned issuer key. With no issuer pin stated, or a stated pin that cannot be
@@ -116,6 +123,18 @@ matched the canonical error string `non-finite number`, or that expected
 `settled-without-ref` to be the only finding for a settled receipt with a
 null rail ref with no issuer pin or under a usable issuer pin it verifies
 under.
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.6.0 and depend on
+`^0.19.0`. A `^0.18.0` range does not accept 0.19.0, so 1.5.0 keeps
+installing 0.18.0.
+
+Unchanged, and repeated here because the gate reads each version's own
+section: `audit()` reports `manifest-terms-mismatch` with the split 0.6.0
+introduced, where with a usable issuer pin the departure is a finding that
+fails the audit, and without a pin the same departure is a warning that
+does not by itself fail it; and `requestHash` is still the SHA-256 of the
+six-field canonical document in lowercase hex, the digest the posted core-04
+names in Section 9 (MUST-T6-1).
 
 ## 0.18.0: an audit that reports instead of throwing, tagged report lines, and an RFC 9162 log
 

@@ -409,13 +409,16 @@ function upgrading019Failures(section: string): string[] {
 
 describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes", () => {
   function section019(md = readFileSync(join(root, "docs", "UPGRADING.md"), "utf8")): string {
-    const m = /## 0\.19\.0 \(prepared, not published\)\n([\s\S]*?)(?=\n## )/.exec(md);
-    assert.ok(m, "docs/UPGRADING.md has no ## 0.19.0 (prepared, not published) section");
+    const m = /## 0\.19\.0(?: \(prepared, not published\)|:[^\n]*)\n([\s\S]*?)(?=\n## )/.exec(md);
+    assert.ok(m, "docs/UPGRADING.md has no ## 0.19.0 section");
     return m[1]!;
   }
 
   it("the section stays bound to every caller-visible 0.19.0 change the code makes", () => {
-    assert.deepEqual(upgrading019Failures(section019()), []);
+    const md = readFileSync(join(root, "docs", "UPGRADING.md"), "utf8");
+    assert.match(md, /^## 0\.19\.0: /m);
+    assert.doesNotMatch(md, /^## 0\.19\.0 \(prepared, not published\)/m);
+    assert.deepEqual(upgrading019Failures(section019(md)), []);
 
     const s = stream();
     const pinless = audit({
