@@ -1,7 +1,7 @@
 import { TEST_HASH, TEST_HASH_OTHER } from "./hash-fixtures.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fixtureEd25519Pems } from "@cedulon/cose";
+import { CTY_CHECKPOINT, fixtureEd25519Pems, signCoseSign1 } from "@cedulon/cose";
 import { NONCE_MIN_BYTES, generateReceiptKeys, signReceipt, type SpendReceiptClaims } from "@cedulon/receipts";
 import {
   MemoryTransparencyService,
@@ -9,6 +9,7 @@ import {
   anchorReceipt,
   buildCheckpointClaims,
   checkpointHash,
+  checkpointToCbor,
   findCheckpointChainBreak,
   findEquivocation,
   signCheckpoint,
@@ -44,6 +45,22 @@ describe("epoch checkpoints", () => {
     const tampered = { ...signed, coseHex: raw.toString("hex") };
     assert.equal(verifyCheckpoint(tampered), false);
     assert.equal(verifyCheckpoint(signed), true);
+  });
+
+  it("a signed checkpoint whose chainHeadHash is not 64 lowercase hex does not verify", () => {
+    const k = generateReceiptKeys();
+    const receipt = signReceipt(sampleClaims("n-hash"), k.privateKeyPem, k.publicKeyPem);
+    const claims = { ...buildCheckpointClaims(1, [receipt], 1, 2, null), chainHeadHash: "NOT-A-HASH" };
+    assert.throws(() => signCheckpoint(claims, k.privateKeyPem, k.publicKeyPem), /malformed-chain-head-hash/);
+    const cose = signCoseSign1(checkpointToCbor(claims), k.privateKeyPem, CTY_CHECKPOINT);
+    const signed = {
+      claims,
+      publicKeyPem: k.publicKeyPem,
+      encoding: "cose" as const,
+      coseHex: Buffer.from(cose).toString("hex"),
+    };
+    assert.equal(verifyCheckpoint(signed), false);
+    assert.equal(verifyCheckpoint(signed, k.publicKeyPem), false);
   });
 
   it("RED then GREEN: equivocation on the same epoch", () => {

@@ -183,6 +183,70 @@ describe("the manifest root", () => {
     assert.equal(report.guarantee, "conditional");
   });
 
+  it("a publisher pin verifies the COSE, and a rewritten carried PEM is carried-key-mismatch", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const attacker = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const swapped = { ...signed, publicKeyPem: attacker.publicKeyPem };
+    assert.equal(verifyManifest(swapped, merchant.publicKeyPem), true);
+    assert.equal(verifyManifest(swapped), false);
+    const report = audit(withManifest(balancedUnder(honest, rail, signed), swapped, merchant.publicKeyPem));
+    assert.equal(
+      report.findings.some((f) => f.code === "manifest-key-mismatch"),
+      false,
+      report.findings.map((f) => f.code).join(","),
+    );
+    assert.equal(report.ok, true, report.findings.map((f) => `${f.code}:${f.detail}`).join(" | "));
+    assert.ok(report.warnings.some((w) => w.code === "carried-key-mismatch" && w.id === "manifest"));
+  });
+
+  it("an unpinned manifest's rewritten JSON body does not found manifest-terms-mismatch", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const jsonTampered = { ...signed, body: { ...signed.body, amount: "2" } };
+    const report = audit(withManifest(balancedUnder(honest, rail, signed), jsonTampered));
+    assert.equal(
+      report.findings.some((f) => f.code === "manifest-terms-mismatch"),
+      false,
+      report.findings.map((f) => f.code).join(","),
+    );
+  });
+
+  it("an unpinned manifest's rewritten JSON acceptance hash does not found delivery-mismatch", () => {
+    const honest = generateReceiptKeys();
+    const payee = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const receipt = counterSign(
+      receiptFor(honest, "ref-ok", 0, manifestHash(signed)),
+      payee.privateKeyPem,
+      payee.publicKeyPem,
+      honest.publicKeyPem,
+      signed.body.acceptanceCriteriaHash,
+    );
+    const jsonTampered = {
+      ...signed,
+      body: { ...signed.body, acceptanceCriteriaHash: "ab".repeat(32) },
+    };
+    const report = audit({
+      ...balancedUnder(honest, rail, signed),
+      receipts: [receipt],
+      checkpoints: [checkpointFor(honest, [receipt])],
+      manifest: jsonTampered,
+      payeeTrust: { payee: payee.publicKeyPem },
+    });
+    assert.equal(
+      report.findings.some((f) => f.code === "delivery-mismatch"),
+      false,
+      report.findings.map((f) => f.code).join(","),
+    );
+  });
+
   it("93 GREEN on arrival once 90 is closed: a pinned honest manifest stays silent", () => {
     const honest = generateReceiptKeys();
     const rail = generateExtractKeys();

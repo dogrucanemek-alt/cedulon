@@ -10,13 +10,14 @@ import {
   anchorCheckpoint,
   buildCheckpointClaims,
   checkpointHash,
+  checkpointToCbor,
   redactCheckpointTotals,
   signCheckpoint,
   statementHashOfCheckpoint,
   verifyCheckpoint,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
-import { fixtureEd25519Pems } from "@cedulon/cose";
+import { CTY_CHECKPOINT, fixtureEd25519Pems, signCoseSign1 } from "@cedulon/cose";
 import {
   generateReceiptKeys,
   receiptHash,
@@ -791,6 +792,56 @@ describe("an anchor answers to a usable issuer root or anchors nothing (MUST-T11
     );
     return { receipts: [r1], checkpoints: [cp2], settlements: settlementsOf([r1]), anchorCheckpoint: anchor };
   }
+
+  it("a valid anchor's own witness receipt is not checkpoint-withheld", () => {
+    const k = generateReceiptKeys();
+    const base = stream(k);
+    const ts = new MemoryTransparencyService(fixtureEd25519Pems());
+    const report = audit({
+      ...base,
+      issuerTrust: { publicKeyPem: k.publicKeyPem },
+      inclusionReceipts: [anchorCheckpoint(ts, base.anchorCheckpoint), anchorCheckpoint(ts, base.checkpoints[0])],
+      witnessTrust: { publicKeyPem: ts.publicKeyPem },
+    });
+    assert.equal(
+      report.findings.some((f) => f.code === "checkpoint-withheld"),
+      false,
+      JSON.stringify(report.findings),
+    );
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+  });
+
+  it("a witness-only body with a non-hash chainHeadHash does not source checkpoint-withheld", () => {
+    const k = generateReceiptKeys();
+    const receipts = chainReceipts(k, ["1"]);
+    const presented = oneCheckpoint(k, receipts, 1);
+    const badClaims = { ...presented.claims, epoch: 2, chainHeadHash: "NOT-A-HASH" };
+    const cose = signCoseSign1(checkpointToCbor(badClaims), k.privateKeyPem, CTY_CHECKPOINT);
+    const bad = {
+      claims: badClaims,
+      publicKeyPem: k.publicKeyPem,
+      encoding: "cose" as const,
+      coseHex: Buffer.from(cose).toString("hex"),
+    };
+    const ts = new MemoryTransparencyService(fixtureEd25519Pems());
+    const report = audit({
+      receipts,
+      checkpoints: [presented],
+      settlements: settlementsOf(receipts),
+      issuerTrust: { publicKeyPem: k.publicKeyPem },
+      inclusionReceipts: [
+        anchorCheckpoint(ts, presented),
+        { ...ts.register(bad.coseHex), checkpoint: bad },
+      ],
+      witnessTrust: { publicKeyPem: ts.publicKeyPem },
+    });
+    assert.equal(
+      report.findings.some((f) => f.code === "checkpoint-withheld"),
+      false,
+      JSON.stringify(report.findings),
+    );
+    assert.equal(report.warnings.some((w) => w.code === "witness-entry-unattributable"), true);
+  });
 
   it("under a usable issuer pin the anchor binds the window", () => {
     const k = generateReceiptKeys();

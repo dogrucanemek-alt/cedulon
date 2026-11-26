@@ -8,7 +8,6 @@ import {
   encodeCbor,
   hexToBytes,
   mapGet,
-  sameSpkiKey,
   signCoseSign1,
   verifyCoseSign1,
 } from "@cedulon/cose";
@@ -137,25 +136,38 @@ export function signManifest(
 }
 
 /**
+ * The claim set inside the COSE payload. Null when those octets do not decode.
+ * Terms and the acceptance hash are this map, not a JSON body that differs from it.
+ */
+export function manifestSignedBody(signed: SignedManifest): TradeManifestBody | null {
+  if (!signed.coseHex) return null;
+  try {
+    const msg = decodeCoseSign1(hexToBytes(signed.coseHex));
+    return manifestFromCbor(msg.payload);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * `expectedIssuerKeyPem` is the key the caller holds for whoever was entitled to
- * publish this manifest. Omitted, the manifest is checked against the key it
- * carries, which any minted key satisfies.
+ * publish this manifest. The signature is checked against that key. The unsigned
+ * `publicKeyPem` is not that key: a rewrite of it does not change the answer.
+ * Omitted, the manifest is checked against the key it carries, which any minted
+ * key satisfies.
  */
 export function verifyManifest(signed: SignedManifest, expectedIssuerKeyPem?: string): boolean {
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
-    return false;
-  }
   if (!signed.coseHex) {
     return false;
   }
+  const key = expectedIssuerKeyPem ?? signed.publicKeyPem;
   try {
     const bytes = hexToBytes(signed.coseHex);
-    if (!verifyCoseSign1(bytes, signed.publicKeyPem, CTY_MANIFEST)) {
+    if (!verifyCoseSign1(bytes, key, CTY_MANIFEST)) {
       return false;
     }
-    const msg = decodeCoseSign1(bytes);
-    const decoded = manifestFromCbor(msg.payload);
-    return canonical(decoded) === canonical(signed.body);
+    const decoded = manifestSignedBody(signed);
+    return decoded !== null && canonical(decoded) === canonical(signed.body);
   } catch {
     return false;
   }

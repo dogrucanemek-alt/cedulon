@@ -69,7 +69,10 @@ reconciliation of those receipts against an authenticated rail extract.
 That result says nothing about whether the issuer published a complete
 checkpoint chain for the same window. This document states that chain,
 the witness that makes suppression visible, and the two media types
-those objects carry.
+those objects carry. "This revision" means the working tree whose
+packages are prepared at 0.19.0 and are not the 0.18.0 release on
+npm; `docs/UPGRADING.md` in that tree lists the differences. The
+audit procedure is the Verification algorithm of {{CEDULON-CORE}}.
 
 # Terminology
 
@@ -116,7 +119,9 @@ in {{CEDULON-CORE}} (COSE Profile) and MUST bind all of the following
 (`MUST-T11-1`):
 
 epoch, `startMs`, `endMs`, `receiptCount`, `chainHeadHash`,
-`totals`, and `prevCheckpointHash`.
+`totals`, and `prevCheckpointHash`. A further signed label is
+ignored. The witness payload is the other rule: an unknown label
+there does not verify.
 
 The checkpoint window is half-open `[startMs, endMs)`
 (`MUST-T11-7`). `receiptCount` MUST equal the number of receipts
@@ -207,11 +212,13 @@ incomplete record from a concealed one.
 
 ## The transparency witness {#witness}
 
-A checkpoint registered with a Transparency Service {{RFC9943}} is a
-Signed Statement whose payload is the checkpoint COSE object and
-whose content type is `application/cedulon-checkpoint+cbor`
-({{anchoring}}). What comes back, and what it proves, is stated as
-two named tiers.
+The log entry, the candidate entry, and the object whose hash is
+taken are the same bytes: the bare checkpoint COSE_Sign1. A SCITT
+Signed Statement whose payload is that COSE object, content type
+`application/cedulon-checkpoint+cbor`, remains a registration a
+deployment MAY make (`MUST-T11-14`, {{anchoring}}). This audit does
+not match that outer statement. What comes back, and what it proves,
+is stated as two named tiers.
 
 **Tier 1 - the witness receipt.** The witness returns a co-signature
 over the statement hash of what it recorded: a COSE_Sign1 whose
@@ -243,26 +250,34 @@ grammar of {{CEDULON-CORE}} (exactly 64 lowercase hexadecimal
 characters). A value outside that grammar does not verify.
 A new issuer MUST emit the five entries. A payload from the -00
 revision with exactly three entries still verifies when the unsigned
-copies of `alg` and `treeSize` are absent, and the verifier marks
-that tree as the legacy tree. Any other entry count, or an unknown
+copies of `alg` and `treeSize` are absent.
+`verifyInclusionDetailed` reports `legacyTree` for that walk. The
+audit report adds no finding and no warning for the mark. Any other
+entry count, or an unknown
 label among the entries, does not verify. The map carries no statement body: a
 receipt that travels with the body carries it beside the COSE object,
 not inside it ({{witness-root}}, `MUST-T11-17`). A receipt whose
-content type is another value, or whose payload lacks one of the five
-entries or carries one of another type, does not verify: the content
-type is the check {{CEDULON-CORE}} (COSE Profile) makes on every object of this
-profile, and the payload map is the one this paragraph states.
+content type is another value does not verify. A five-entry payload
+that lacks one of those entries, or carries one of another type, does
+not verify. The three-entry payload is the exception named above.
+The content type is the check {{CEDULON-CORE}} (COSE Profile) makes on every
+object of this profile.
 
 When the witness issues under {{RFC9162}}, the receipt may also carry
 `leafHash` beside the COSE object, the hash of one 0x00 byte followed
 by the statement octets, per {{RFC9162}} Section 2.1.1. That field is
-not an entry of the signed payload map. When it is present the
-verifier recomputes it and compares; the proof can pass without it.
-Unsigned copies of `statementHash`, `index`, and `treeHead` MUST
-equal signed labels 1, 2, and 3. Unsigned copies of `alg` and
-`treeSize` beside the COSE must equal the signed labels 5 and 4.
-`proof.treeSize` MUST equal signed label 4. The proof's `alg` is
-required. The signature is checked against the key the receipt
+not an entry of the signed payload map. `leafHash` is checked only
+at tier 2. A tier-1 receipt with a broken `leafHash` still anchors.
+When `leafHash` is present at tier 2 the verifier recomputes it and
+compares; the proof can pass without it. A five-entry receipt carries
+all five unsigned copies, and a missing copy does not verify:
+`statementHash`, `index`, and `treeHead` MUST equal signed labels 1,
+2, and 3, and `alg` and `treeSize` MUST equal signed labels 5 and 4.
+A three-entry receipt MUST omit the unsigned `alg` and `treeSize`
+copies. An omitted receipt is not evidence of withholding and is not
+given its own finding when a usable witness pin is configured.
+`proof.treeSize` MUST equal signed label 4. The proof's `alg` is required on a five-entry receipt and absent on
+the three-entry legacy receipt below. The signature is checked against the key the receipt
 carries, and that key's SubjectPublicKeyInfo MUST equal the pinned
 witness key; a pin alone, with a different carried key, does not
 verify. Verification is against the signed tree head at the signed
@@ -273,8 +288,9 @@ leaf index to be strictly less than the tree size. The -00 revision
 described a different tree: leaves and interior nodes carried no
 prefix, and a level with an odd count paired its last node with
 itself. A receipt that names an unknown `alg` does not verify.
-The audit reads the inclusion proof on the tier-2 input, not a field
-of the Spend Receipt.
+The audit reads `inclusionProof` on the tier-2 input. That member is
+not a field of the Spend Receipt, and a valid proof carried on a
+Spend Receipt is not read.
 
 A verifier MAY be given witness receipts for the period under audit.
 It is a distinct input from the presented checkpoint chain, and
@@ -304,24 +320,33 @@ presented checkpoint itself.
 A receipt accompanied by the statement body carries more, and MUST be
 checked further before that body is relied on. The body's statement
 hash MUST equal the hash the receipt binds, and the body MUST itself
-verify as a checkpoint. A body that fails either check proves nothing
+verify as a checkpoint. Verification includes the hash-claim grammar:
+`chainHeadHash` and `prevCheckpointHash` are 64 lowercase hexadecimal
+characters or null, and a body outside that grammar does not verify.
+A body that fails either check proves nothing
 and MUST be ignored rather than counted, while the receipt it came
 with remains usable for the hash comparison. Equivocation is the case
 that needs a body, because it compares claims rather than hashes.
 
 **Tier 2 - log membership.** A verifier MAY additionally be given,
-for one recorded statement, the registered Signed Statement bytes
-(the candidate entry) and an inclusion proof. When both are present,
-the verifier MUST verify log membership under the Merkle Tree Hash
-and inclusion-proof verification of {{RFC9162}} Sections 2.1.1 and
-2.1.3, as consumed by the receipt verification of {{RFC9942}} Section
-5.2.1: the leaf of the walk is `HASH(0x00 || candidate)`, each
-interior node is `HASH(0x01 || left || right)`, and the proof carries
-the tree size at issuance. Accept only when the candidate's statement
-hash (SHA-256 of the candidate octets), the proof's leaf index, and
-the reproduced root are all equal to the statement hash, entry index,
-and tree head of one witness receipt that verifies under the pinned
-witness key (`MUST-T11-18`). The RFC 9162 leaf hash is distinct from
+for one recorded statement, the candidate entry and an inclusion
+proof. The candidate is the bare checkpoint COSE_Sign1, the same
+bytes as the log entry. When both are present, the verifier MUST
+verify log membership (`MUST-T11-18`). A five-entry receipt uses the
+Merkle Tree Hash and inclusion-proof verification of {{RFC9162}}
+Sections 2.1.1 and 2.1.3, as consumed by the receipt verification of
+{{RFC9942}} Section 5.2.1: the leaf of the walk is `HASH(0x00 ||
+candidate)`, each interior node is `HASH(0x01 || left || right)`, and
+the proof carries the tree size at issuance. A payload from the -00
+revision with exactly three entries, and a proof that omits `alg` and
+`treeSize`, is the legacy walk: the leaf is the statement hash with
+no 0x00 prefix, and `verifyInclusionDetailed` sets `legacyTree`. The
+audit report does not add a finding or a warning for a verified
+legacy walk. Accept only when the candidate's statement hash
+(SHA-256 of the candidate octets), the proof's leaf index, and the
+reproduced root are all equal to the statement hash, entry index, and
+tree head of one witness receipt that verifies under the pinned
+witness key. The RFC 9162 leaf hash is distinct from
 the statement hash; matching the signed statement hash is a separate
 check from reproducing the root from the 0x00-prefixed leaf.
 Reproducing a root is deliberately not sufficient on its own: the
@@ -340,8 +365,10 @@ Where witness receipts are supplied and this pair is not, tier 2 was
 not exercised, and the report MUST say so rather than letting the
 tier pass silently (`MUST-T11-19`); the identifier
 `witness-inclusion-not-exercised` names it, as a warning - the
-witness attested the statement hash, and log membership was not
-proven. A pair that verifies is silent, like every other passing
+a receipt list was supplied and log membership was not proven. The
+witness is not, by that warning, said to have attested anything. An
+empty list supplied beside a tier-2 pair does not raise the warning;
+the tier-2 walk reports its own result. A pair that verifies is silent, like every other passing
 check in the algorithm.
 
 What tier 1 establishes, and what it does not, is worth stating
@@ -358,7 +385,10 @@ receipt carries.
 ## Verification algorithm {#verification}
 
 A verifier MUST perform all of these steps and MUST report every
-finding they produce (`MUST-T11-2`). They are numbered
+finding they produce (`MUST-T11-2`), except that the checkpoint-chain
+walk and the equivocation check each report only the first break.
+`MUST-T11-2` is the count and the head, not the identity of that
+first-break rule. The steps are numbered
 for reference, not to require an evaluation order: no step
 short-circuits another, and an implementation may evaluate them in any
 order that produces the same set of findings.
@@ -397,9 +427,11 @@ identifiers are not an interoperability surface.
    issuer, on the same terms as a receipt (`MUST-T4-8`). Require
    `receiptCount`, `chainHeadHash`, and `totals` to match the
    receipts of the same set (coverage or diagnostic) in
-   `[startMs, endMs)` as defined above (`MUST-T11-2`); a receipt
-   step 4 of {{CEDULON-CORE}} rejected is not among them, or a forged
-   receipt could satisfy a checkpoint count. An empty coverage set
+   `[startMs, endMs)` as defined above (`MUST-T11-2`); under a usable
+   issuer pin, a receipt step 4 of {{CEDULON-CORE}} rejected is not
+   among them, or a forged receipt could satisfy a checkpoint count.
+   With no usable issuer pin, a receipt whose signature does not
+   verify can still be read and can satisfy the count. An empty coverage set
    MUST NOT make those checks report a mismatch against diagnostic
    checkpoints. The identifier `checkpoint-total-mismatch`
    SHOULD be used for a failed signature, a wrong `receiptCount`,
@@ -455,17 +487,22 @@ identifiers are not an interoperability surface.
     SHOULD be used for this condition. The checkpoints compared
     here are those of the working set of {{CEDULON-CORE}} **together
     with** any whose statement body verifies under a usable issuer
-    root (`MUST-T11-16`) on a verified witness receipt (step 5). A
-    working set that satisfies `MUST-T11-8` (step 2) cannot raise
+    root (`MUST-T11-16`) on a verified witness receipt (step 5).
+    For this comparison that working set is the coverage set. It is
+    empty when a stated issuer pin cannot be read, so two checkpoints
+    of one epoch do not equivocate in that state. With no issuer pin
+    at all, the coverage set is the pinless set and they can. A
+    coverage set that satisfies `MUST-T11-8` (step 2) cannot raise
     this finding on its own, because its epochs are consecutive and
     no two of its members share an epoch. A copy recorded by a
     witness is where the second one is found.
 5. If witness receipts were supplied, verify them against the
     out-of-band witness key ({{witness-root}}); receipts that
     cannot be checked that way are not evidence in either direction
-    and the verifier reports that it left them out (`MUST-T11-15`);
-    the identifier `unauthenticated-witness` SHOULD be used for this
-    condition.
+    and are omitted (`MUST-T11-15`). The identifier
+    `unauthenticated-witness` names the case where no usable witness
+    pin is configured. A receipt that fails under a usable pin is
+    omitted without that code and without a per-receipt finding.
     Discard any whose signature fails (`MUST-T11-10`). A surviving
     receipt whose statement body verifies against the issuer root is
     a statement that issuer published; one that does not verify under
@@ -484,15 +521,17 @@ identifiers are not an interoperability surface.
     checkpoint; the surviving bodies are what step 4 compares.
     Discarding a body does not discard its receipt.
     This is tier 1 of {{witness}}. Where the tier-2 pair - the
-    registered Signed Statement bytes and an inclusion proof - was
+    bare checkpoint COSE_Sign1 and an inclusion proof - was
     also supplied, verify it as {{witness}} states: apply the proof
     to the candidate entry's hash and accept only on an exact match
     with a witness-signed receipt (`MUST-T11-18`); a pair that fails,
     or a candidate without a proof, is `witness-inclusion-invalid`
     and the audit MUST fail. Where witness receipts were supplied
     and no tier-2 pair was, report `witness-inclusion-not-exercised`
-    as a warning (`MUST-T11-19`): the witness attested the statement
-    hash, and log membership was not proven.
+    as a warning (`MUST-T11-19`): a receipt list was supplied, and
+    log membership was not proven. The warning does not say the
+    witness attested the statement hash. An empty list beside a
+    tier-2 pair does not raise it.
 6. Compare the surviving witness records against the presented
     chain (`MUST-T11-11`). For each presented checkpoint with no
     surviving record, report that it is not anchored; the
@@ -504,10 +543,16 @@ identifiers are not an interoperability surface.
     (`MUST-T11-16`) and whose statement is absent from the
     presented chain, report that a recorded checkpoint was
     withheld; the identifier `checkpoint-withheld` SHOULD be used.
-    This is a finding and the audit MUST fail. A record that
-    carries no statement body cannot say whose statement it binds,
-    so it MUST NOT produce this finding; it is reported as an entry
-    that could not be attributed and makes the guarantee
+    The presented chain is the working set plus a valid anchor: an
+    anchor that verifies under the usable issuer pin is not
+    withheld, and its receipt does not fail the audit. This is a
+    finding and the audit MUST fail. A record that
+    carries no statement body, or whose body does not verify, cannot
+    say whose statement it binds. Only a record with no counterpart
+    in the working set or the valid anchor is counted, and those
+    records share one warning; a body-less record whose hash matches
+    a presented checkpoint is anchored and is not that warning. It
+    MUST NOT produce a withheld finding. The warning makes the guarantee
     conditional, because a real withholding must not be buried by
     removing the body (`MUST-T11-17`). Such a record still
     establishes anchoring in the first half of this step: proving
@@ -564,7 +609,7 @@ The remaining T11 identities are defined here.
 | ID | Requirement |
 |---|---|
 | MUST-T11-2 | Verifiers MUST reject a checkpoint whose signature fails, whose totals do not match settled receipts in the declared window, whose `receiptCount` is wrong, or whose `chainHeadHash` is not the hash of the last in-window receipt in issuer order (the `prevReceiptHash` chain). Where the signed totals are null, MUST-T11-12 governs instead: there is no total to disagree with, the comparison is reported as skipped, and the count and chain-head checks still apply. |
-| MUST-T11-3 | Two verified checkpoints for the same epoch with different hashes MUST be reported as equivocation. The checkpoints compared are those of the working set of {{CEDULON-CORE}} together with those whose statement body verifies under a usable issuer root (`MUST-T11-16`) on a verified witness receipt; a working set that satisfies MUST-T11-8 cannot raise it on its own, because its epochs are consecutive. |
+| MUST-T11-3 | Two verified checkpoints for the same epoch with different hashes MUST be reported as equivocation. The checkpoints compared are the coverage set of {{CEDULON-CORE}} together with those whose statement body verifies under a usable issuer root (`MUST-T11-16`) on a verified witness receipt. That set is empty when a stated issuer pin cannot be read. With no issuer pin, it is the pinless set. A coverage set that satisfies MUST-T11-8 cannot raise it on its own, because its epochs are consecutive. Only the first such epoch is reported. |
 | MUST-T11-4 | A broken checkpoint hash chain MUST fail verification. |
 | SHOULD-T11-5 | Checkpoints SHOULD be registered with a Transparency Service when one is configured. |
 | MAY-T11-6 | A test deployment MAY use an in-process append-only log as the witness. |
@@ -578,7 +623,7 @@ The remaining T11 identities are defined here.
 | MUST-T11-15 | A verifier MUST obtain the transparency service public key out of band and MUST verify inclusion receipts against it. Receipts that cannot be checked that way MUST NOT be used as evidence in either direction, and the verifier SHOULD report that they were left out. |
 | MUST-T11-16 | A statement held by a pinned log MUST additionally verify against the issuer root before it counts as something that issuer published, so that another user's epoch in a shared log is not read as equivocation by this issuer. Without a usable issuer pin, a witness body MUST NOT produce a withholding or equivocation verdict. A body that binds a statement this chain does not present MUST be reported as unattributable; a body that binds a presented checkpoint is not an accusation and MUST NOT raise a separate finding. |
 | MUST-T11-17 | An inclusion receipt carrying no statement body MUST NOT be used to report a withheld checkpoint, because it cannot say whose statement it binds. It MUST NOT be discarded silently either: a real withholding must not be buried by removing the body. |
-| MUST-T11-18 | Where candidate Signed Statement bytes and an inclusion proof are both supplied, a verifier MUST verify log membership by the Merkle Tree Hash and inclusion-proof verification of RFC 9162 Sections 2.1.1 and 2.1.3, as consumed by RFC 9942 Section 5.2.1, and MUST accept only when the candidate's statement hash, the proof's leaf index, and the reproduced root exactly match the statement hash, entry index, and tree head of a witness receipt that verifies under the pinned witness key, with the walk's leaf equal to the hash of one 0x00 byte followed by the candidate. Root reproduction alone is not acceptance. A pair that fails, or a candidate supplied without a proof, MUST be reported as a failing finding. |
+| MUST-T11-18 | Where a candidate checkpoint COSE_Sign1 and an inclusion proof are both supplied, a verifier MUST verify log membership. A five-entry receipt uses the Merkle Tree Hash and inclusion-proof verification of RFC 9162 Sections 2.1.1 and 2.1.3, as consumed by RFC 9942 Section 5.2.1, and the walk's leaf is the hash of one 0x00 byte followed by the candidate. A three-entry -00 payload whose proof omits `alg` and `treeSize` uses the legacy walk: the leaf is the statement hash with no 0x00 prefix, and `verifyInclusionDetailed` reports `legacyTree`. The audit report adds no finding for that mark. Accept only when the candidate's statement hash, the proof's leaf index, and the reproduced root exactly match the statement hash, entry index, and tree head of a witness receipt that verifies under the pinned witness key. Root reproduction alone is not acceptance. A pair that fails, or a candidate supplied without a proof, MUST be reported as a failing finding. |
 | MUST-T11-19 | Where witness receipts are supplied and the tier-2 pair is not, the report MUST state that log membership was not exercised rather than passing the tier silently. |
 | MUST-T11-20 | Where an audit presents an anchor, the checkpoint with the lowest epoch in the working set of {{CEDULON-CORE}} MUST be chained to the anchor's checkpoint hash rather than to null only when the anchor is valid: it answers to the issuer root of {{CEDULON-CORE}}, its `epoch` is one less than that checkpoint's, its `endMs` equals that checkpoint's `startMs`, and that checkpoint's `prevCheckpointHash` equals the anchor's checkpoint hash. An anchor is used only under a usable pinned issuer key, where the working set is the attested set. A presented checkpoint outside the working set, whatever its epoch, does not change which checkpoint that is. An anchor that is not valid MUST anchor nothing. One that answers to the issuer root and fails any of the other three conditions MUST be reported as `window-coverage`, identified by `anchor`. |
 
@@ -642,13 +687,14 @@ pool uses checkpoints whose signature and presentation are valid
 even when the count, the head, or the totals fail.
 
 The witness list is not filtered by epoch, window, account, or
-stream. A separately presented valid anchor's receipt can yield
-`checkpoint-withheld`. The same COSE bytes inside a broken
-presentation envelope can too, because the witness body is not in
-the working set. An invalid `chainHeadHash` grammar on a
-witness-only body can still source `checkpoint-withheld`: checkpoint
-verification checks that the claim is text or null, and the hash
-grammar is a separate report for top-level checkpoints and anchors.
+stream. A valid anchor is part of the presented chain for
+`checkpoint-withheld`: its own receipt does not fail the audit. The
+same COSE bytes inside a broken presentation envelope can still
+source `checkpoint-withheld`, because that body is not the anchor
+and is not in the working set. An invalid `chainHeadHash` grammar on
+a witness-only body does not verify as a checkpoint and does not
+source `checkpoint-withheld`. The top-level and anchor reports of
+that grammar remain `malformed-chain-head-hash`.
 
 `receiptCount` and the totals use the diagnostic in-window records.
 A receipt that failed its signature and can still be read can
@@ -687,7 +733,7 @@ pins.
 - The hashed witness object is the bare checkpoint COSE_Sign1; a SCITT Signed Statement remains registrable and is not that object.
 - Tier 2 is the RFC 9162 walk this profile states, not the RFC 9942 receipt wire and not RFC 9943 CWT iss and sub.
 - Witness hash strings use the 64-lowercase-hex grammar, and the statement hash is SHA-256 of the bare checkpoint COSE.
-- New issuers emit five payload entries; a -00 three-entry payload still verifies when the unsigned alg and treeSize copies are absent, and the verifier marks the legacy tree.
+- New issuers emit five payload entries; a -00 three-entry payload still verifies when the unsigned alg and treeSize copies are absent. `verifyInclusionDetailed` sets `legacyTree`. The audit report does not.
 - The carried witness key must equal the pin, and the signature is checked against the carried key.
 - Unsigned statementHash, index, and treeHead must equal the signed labels; proof tree size must equal signed label 4; proof alg is required; leafHash is checked only when present.
 - Numeric claims and the witness index are 0 to 2^53-1; signed tree size and an RFC 9162 proof size are 1 to 2^32-1; the leaf index must be less than the tree size.
@@ -703,7 +749,7 @@ pins.
 - The three pin states select different sets; the chain walk reports the first break; more than ten foreign receipts collapse under one issuer-key-mismatch.
 - A readable signature-failed checkpoint can still supply a pinless window; 0.18.0 did not apply the wide refusal list.
 - Equivocation starts from the coverage set, reports the first epoch, and can pair two issuers when no pin is given.
-- The witness list is not filtered by epoch, window, account, or stream; a broken envelope can still source checkpoint-withheld; hash grammar on a witness-only body is a separate report.
+- The witness list is not filtered by epoch, window, account, or stream. A valid anchor is presented for checkpoint-withheld. A broken envelope can still source checkpoint-withheld. A witness-only body outside the hash grammar does not verify and does not source checkpoint-withheld.
 - Count and totals use diagnostic in-window records and exact decimal text; the head uses the placed chain segment.
 - Step 6 still anchors matching hashes; unattributable records with no working-set counterpart share one warning.
 - Tier 2 is membership at one signed tree size, not an append-only history.
@@ -736,8 +782,10 @@ Encoding considerations:
   the payload of the Signed Statement {{anchoring}} registers.
 
 Security considerations:
-: See {{security}} of this document. A checkpoint carries the
-  suppression guarantee for its window ({{witness}}). Its evidentiary
+: See {{security}} of this document. A checkpoint does not by itself
+  carry the suppression guarantee for its window. `guarantee` equal
+  to `unconditional` is the core T10 field and can be unconditional
+  with a verified extract and no witness ({{witness}}). Its evidentiary
   weight depends on a pinned issuer key ({{CEDULON-CORE}} (The issuer root)) and never on
   the key it carries; where no such key is held the signature is still
   checked against the carried key, which establishes internal
@@ -777,8 +825,9 @@ Security considerations:
   the key it carries establishes that some log is internally
   consistent and nothing about which log; it carries evidentiary
   weight only under a witness key held out of band ({{witness-root}},
-  `MUST-T11-15`). It attests a statement hash, not membership in an
-  append-only log; membership is tier 2 of {{witness}} and needs the
+  `MUST-T11-15`). It attests a statement hash. Tier 2 is one
+  membership at one signed tree size, not an append-only history and
+  not a consistency proof ({{witness}}). Membership needs the
   candidate statement and an inclusion proof beside the receipt.
 
 Interoperability considerations:

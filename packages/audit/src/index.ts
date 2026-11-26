@@ -27,7 +27,7 @@ import {
   type InclusionReceipt,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
-import { manifestHash, verifyManifest, type SignedManifest } from "@cedulon/manifest";
+import { manifestHash, manifestSignedBody, verifyManifest, type SignedManifest } from "@cedulon/manifest";
 import {
   countersignDeliveredHashHex,
   hashClaimRefusal,
@@ -1396,6 +1396,12 @@ function findTransparencyWitness(
   inclusionReceipts: InclusionReceipt[],
   witnessKeyPem?: string | readonly string[],
   attestsCheckpoint?: ((cp: SignedCheckpoint) => boolean) | null,
+  /**
+   * Checkpoints presented beside the working set, such as a valid anchor.
+   * They count as presented for `checkpoint-withheld` and are not themselves
+   * checked for `checkpoint-not-anchored`: the anchor's window is not this audit.
+   */
+  alsoPresented: readonly SignedCheckpoint[] = [],
 ): { findings: Finding[]; warnings: Finding[] } {
   const findings: Finding[] = [];
   const warnings: Finding[] = [];
@@ -1417,7 +1423,7 @@ function findTransparencyWitness(
   // pin, a verifying body whose carried key matches the presented chain is not
   // an accusation - report it as unattributable instead of withholding.
   const presentedHashes = new Set(
-    checkpoints
+    [...checkpoints, ...alsoPresented]
       .map(statementHashIfReadable)
       .filter((hash): hash is string => hash !== null),
   );
@@ -1593,7 +1599,11 @@ function findCountersignFindings(input: {
       severity: "warn",
     });
   }
-  const acceptance = input.manifest?.body.acceptanceCriteriaHash;
+  // The acceptance hash is the one inside the signed payload. A JSON body that
+  // differs from it is unsigned and must not found delivery-mismatch.
+  const acceptance = input.manifest
+    ? manifestSignedBody(input.manifest)?.acceptanceCriteriaHash
+    : undefined;
   // A receipt that names no manifest, or another one, made no promise about
   // this one's acceptance criteria.
   const namedHash = input.manifest ? manifestHash(input.manifest) : null;
@@ -2146,6 +2156,15 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
                 ? `the presented Trade Manifest was refused: ${refusal} - a named refusal of the presented object, not a key verdict`
                 : "the presented Trade Manifest is signed by a key other than the pinned manifest key, or does not verify against it",
           });
+        } else if (!pems.some((pem) => sameSpkiKey(input.manifest!.publicKeyPem, pem))) {
+          // The pin verified the COSE. The unsigned PEM is not that key.
+          warnings.push({
+            code: "carried-key-mismatch",
+            id: "manifest",
+            severity: "warn",
+            detail:
+              "the Trade Manifest verifies under the pinned publisher key but the key carried beside it differs; the unsigned surface was rewritten and the manifest stays attributed",
+          });
         }
       }
     }
@@ -2433,7 +2452,13 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
   const presentedManifestHash = input.manifest ? manifestHashIfReadable(input.manifest) : null;
   if (input.manifest && !manifestRejected && presentedManifestHash !== null) {
     const presentedHash = presentedManifestHash;
-    const terms = input.manifest.body;
+    // Terms are the signed payload. The JSON body is an unsigned copy; when it
+    // differs, reading it would let a rewrite invent or hide a charge.
+    const terms = manifestSignedBody(input.manifest);
+    if (terms === null) {
+      // The decoder already refused this manifest, or its payload is not a
+      // manifest. There are no signed terms to compare.
+    } else {
     for (const r of issuerPinUsable ? attested : unpinnedWorkingSet) {
       if (isDecisionRecord(r, pop) || r.claims.manifestHash !== presentedHash) continue;
       const broken = profile.terms(r, terms);
@@ -2446,6 +2471,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         if (issuerPinUsable) findings.push(charge);
         else warnings.push({ ...charge, severity: "warn" });
       }
+    }
     }
   }
 
@@ -2671,7 +2697,8 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
     },
     settlements: matchCounts.settlements,
   };
-  const manifestPayeeBound = Boolean(input.manifest && typeof input.manifest.body.payee === "string");
+  const signedManifest = input.manifest ? manifestSignedBody(input.manifest) : null;
+  const manifestPayeeBound = Boolean(signedManifest && typeof signedManifest.payee === "string");
   const counterpartyUnbound = input.extract ? profile.counterpartyUnbound(reconciled, manifestPayeeBound) : null;
   if (counterpartyUnbound !== null) {
     warnings.push({
@@ -2784,11 +2811,19 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
 
   if (input.inclusionReceipts) {
     if (witnessConfigured) {
+      const anchorPresented =
+        input.anchorCheckpoint !== undefined &&
+        issuerPinUsable &&
+        attestsCheckpoint !== null &&
+        attestsCheckpoint(input.anchorCheckpoint)
+          ? [input.anchorCheckpoint]
+          : [];
       const witness = findTransparencyWitness(
         workingCheckpoints,
         input.inclusionReceipts,
         witnessPem,
         issuerPinUsable ? attestsCheckpoint : null,
+        anchorPresented,
       );
       findings.push(...witness.findings);
       warnings.push(...witness.warnings);

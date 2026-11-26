@@ -231,12 +231,21 @@ export function redactCheckpointTotals(claims: CheckpointClaims): CheckpointClai
   return { ...claims, totals: null };
 }
 
+/** Hash claims are part of verifying, the same grammar the signer refuses. */
+function checkpointHashGrammarOk(claims: CheckpointClaims): boolean {
+  return (
+    hashClaimRefusal("chainHeadHash", claims.chainHeadHash, true) === null &&
+    hashClaimRefusal("prevCheckpointHash", claims.prevCheckpointHash, true) === null
+  );
+}
+
 /**
  * `expectedIssuerKeyPem` is the key the verifier holds out of band. Without it
  * the checkpoint is checked against the key it carries, which proves internal
  * consistency and nothing about who published the epoch.
  */
 export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?: string): boolean {
+  if (!checkpointHashGrammarOk(signed.claims)) return false;
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
     return false;
   }
@@ -255,6 +264,7 @@ export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?
 
 /** Signature under this pin, ignoring the carried PEM. Same question as receipts. */
 export function verifyCheckpointUnderPin(signed: SignedCheckpoint, pinPem: string): boolean {
+  if (!checkpointHashGrammarOk(signed.claims)) return false;
   const bytes = strictHexBytes(signed.coseHex);
   if (!bytes || !verifyCoseSign1(bytes, pinPem, CTY_CHECKPOINT)) {
     return false;

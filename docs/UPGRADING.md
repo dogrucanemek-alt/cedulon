@@ -159,6 +159,37 @@ rail pin refuses the extract, comparison is skipped
 (`settlement-comparison-skipped`): the report carries `settled-without-ref`
 and the pin's refusal of the extract and no `receipt-without-settlement`.
 
+A Trade Manifest that verifies under the pinned publisher key stays
+attributed when the unsigned carried PEM is rewritten. The rewrite is
+the warning `carried-key-mismatch`, identified by `manifest`.
+`verifyManifest(signed, pin)` checks the COSE signature under the pin
+and does not require the carried PEM to be that key. 0.18.0 and the
+previous tree reported `manifest-key-mismatch` and failed the audit.
+A signature that does not verify under the pin is still
+`manifest-key-mismatch`.
+
+Terms, a manifest `payee`, and `acceptanceCriteriaHash` are read from
+the COSE payload. A JSON body that differs from that payload does not
+raise `manifest-terms-mismatch`, `delivery-mismatch`, or the
+suppression of `counterparty-unbound`. With no publisher pin the
+signature is still not an origin check (`unauthenticated-manifest`);
+the payload is what the comparison reads.
+
+A valid anchor counts as presented for `checkpoint-withheld`. An
+inclusion receipt whose statement is that anchor no longer fails the
+audit. A body that does not verify under the issuer pin is not an
+anchor for this purpose.
+
+`verifyCheckpoint` and `verifyCheckpointUnderPin` return false when
+`chainHeadHash` or `prevCheckpointHash` is outside the 64-lowercase-hex
+grammar (null remains allowed). A witness-only body with that grammar
+no longer verifies and no longer sources `checkpoint-withheld`; when
+the receipt itself verifies, the report carries
+`witness-entry-unattributable`. A top-level checkpoint or anchor with
+that grammar is still `malformed-chain-head-hash`. 0.18.0's
+`verifyCheckpoint` returned true for a signed body whose hash text was
+not in grammar.
+
 What breaks: any consumer that assumed `attested` counted the pinless coverage
 set, that parsed the receipts counts line without a `covering=` field, that
 treated an unpinned witness body as a failing `checkpoint-withheld` /
@@ -172,7 +203,13 @@ extract under an Ed448 key, that rejected a bare base64 SPKI spelling equal
 to the PEM, that reported `countersign-bad` and `countersign-missing` when
 the pinned payee key still verified and the unsigned carried PEM was
 rewritten, that treated `clockSkewMs: 0` as deferring a timestamp exactly
-at `windowEndMs`, or that expected
+at `windowEndMs`, or that expected a rewritten manifest PEM under a correct publisher
+pin to fail as `manifest-key-mismatch`, or that expected a JSON body
+different from the manifest COSE payload to raise
+`manifest-terms-mismatch` or `delivery-mismatch`, or that expected a
+valid anchor's own witness receipt to fail as `checkpoint-withheld`,
+or that expected `verifyCheckpoint` to accept a hash claim outside
+the 64-lowercase-hex grammar, or that expected
 `settled-without-ref` to be the only finding for an in-scope settled receipt
 with a null rail ref that enters the extract comparison, with no issuer pin
 when the receipt is not refused by name, or under a usable issuer pin it
