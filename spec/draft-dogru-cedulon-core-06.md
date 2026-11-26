@@ -2531,7 +2531,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1186 cases, 4 skipped with a stated reason rather than passing
+  1227 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
 

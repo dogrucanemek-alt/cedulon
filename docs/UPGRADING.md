@@ -107,7 +107,9 @@ pass, because `charCodeAt` past the end is `NaN` and every comparison with
 `verifyRailExtract` returns false when the carried key is not Ed25519. An
 Ed448 key and an Ed448 signature used to verify, because `crypto.verify`
 follows the key and the profile's text says Ed25519. `signRailExtract`
-already refused a non-Ed25519 private key.
+already refused a non-Ed25519 private key. A bare base64 SPKI spelling of
+the carried Ed25519 key is the same key as PEM. `crypto.verify` on the raw
+string used to reject that spelling.
 
 `verifyCoseSign1` accepts a bare base64 SPKI spelling of an Ed25519 key, the
 same key `toSpkiDer` already compared equal to PEM. A pin written that way
@@ -164,7 +166,13 @@ treated an unpinned witness body as a failing `checkpoint-withheld` /
 name, that treated a carried-key anchor without `issuerTrust` as binding, that
 expected silence from `inclusionReceipts: []`, that accepted a negative uint
 claim or a second hex spelling of a receipt / manifest / token, that
-matched the canonical error string `non-finite number`, or that expected
+matched the canonical error string `non-finite number`, that canonicalized
+a string whose last code unit is a high surrogate, that verified a rail
+extract under an Ed448 key, that rejected a bare base64 SPKI spelling equal
+to the PEM, that reported `countersign-bad` and `countersign-missing` when
+the pinned payee key still verified and the unsigned carried PEM was
+rewritten, that treated `clockSkewMs: 0` as deferring a timestamp exactly
+at `windowEndMs`, or that expected
 `settled-without-ref` to be the only finding for an in-scope settled receipt
 with a null rail ref that enters the extract comparison, with no issuer pin
 when the receipt is not refused by name, or under a usable issuer pin it
