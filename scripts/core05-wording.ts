@@ -505,25 +505,71 @@ export function workspacePackages(root: string): WorkspacePackage[] {
   return found.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The core sentence names as many public workspace packages, at the one version they share. */
-export function publishedPackagesFailures(core: string, packages: WorkspacePackage[]): string[] {
+const PREPARED_PACKAGES =
+  /the (\w+) workspace packages are prepared at (\d+\.\d+\.\d+) as this revision is written and are not a published npm release/;
+const PUBLISHED_PACKAGES =
+  /the (\w+) workspace packages are published at (\d+\.\d+\.\d+) as this revision is written/;
+const NPM_SERVES = /npm serves those nine at (\d+\.\d+\.\d+)/;
+
+/**
+ * The core sentence names as many public workspace packages, at the one version they share.
+ * A prepared version is not a published one. While the same draft says this revision's
+ * additions are in no published version yet, "published at" the manifest version is refused
+ * even when every manifest matches, and the version npm serves is a separate number.
+ * `status`, when passed, is `docs/STATUS.md`: that number has to be the one STATUS names
+ * as published on npm. After publish, the draft drops the "not yet" limit and may say
+ * "published at" the manifest version.
+ */
+export function publishedPackagesFailures(
+  core: string,
+  packages: WorkspacePackage[],
+  status?: string,
+): string[] {
+  const flat = flatten(core);
   const published = packages.filter((p) => !p.private);
   const versions = [...new Set(published.map((p) => p.version))];
   const failures: string[] = [];
   if (versions.length !== 1) {
     failures.push(`public workspace packages disagree on their version: ${versions.join(", ") || "none"}`);
   }
-  const m = /the (\w+) workspace packages are published at (\d+\.\d+\.\d+) as this revision is written/.exec(flatten(core));
-  if (!m) {
+  const notYet = /in no published version yet/.test(flat);
+  const prepared = PREPARED_PACKAGES.exec(flat);
+  const publishedAt = PUBLISHED_PACKAGES.exec(flat);
+  if (publishedAt && notYet) {
+    failures.push(
+      `the core document says the workspace packages are published at ${publishedAt[2]} while this revision is in no published version yet`,
+    );
+  }
+  const named = prepared ?? publishedAt;
+  if (!named) {
     failures.push("the core document does not say how many workspace packages are published at which version");
     return failures;
   }
-  const count = NUMBER_WORDS.indexOf(m[1] as (typeof NUMBER_WORDS)[number]);
+  const count = NUMBER_WORDS.indexOf(named[1] as (typeof NUMBER_WORDS)[number]);
   if (count !== published.length) {
-    failures.push(`the core document says ${m[1]} published workspace packages; the workspace has ${published.length} public ones`);
+    failures.push(`the core document says ${named[1]} published workspace packages; the workspace has ${published.length} public ones`);
   }
-  if (versions.length === 1 && m[2] !== versions[0]) {
-    failures.push(`the core document says ${m[2]}; the public workspace packages are at ${versions[0]}`);
+  if (versions.length === 1 && named[2] !== versions[0]) {
+    failures.push(`the core document says ${named[2]}; the public workspace packages are at ${versions[0]}`);
+  }
+  if (prepared && notYet) {
+    const npmNamed = NPM_SERVES.exec(flat);
+    if (!npmNamed) {
+      failures.push("the core document prepares a workspace version but does not name the version npm serves");
+    } else if (npmNamed[1] === prepared[2]) {
+      failures.push(
+        `the core document says npm serves ${npmNamed[1]} while also saying ${prepared[2]} is not a published npm release`,
+      );
+    } else if (status) {
+      const statusNpm = /published on npm at `(\d+\.\d+\.\d+)`/.exec(status);
+      if (!statusNpm) {
+        failures.push("STATUS does not name a published npm version");
+      } else if (statusNpm[1] !== npmNamed[1]) {
+        failures.push(
+          `the core document says npm serves ${npmNamed[1]}; STATUS says published on npm at ${statusNpm[1]}`,
+        );
+      }
+    }
   }
   return failures;
 }

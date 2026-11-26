@@ -57,20 +57,33 @@ publishes it, and this paragraph is brought up to what was published once the
 registry answers. `counts.receipts.attested` counts only the receipts that
 verify under a usable pinned issuer key, and is 0 when no issuer pin is
 stated or the stated pin cannot be read; coverage is reported beside it as
-`counts.receipts.covering`. Without a usable issuer pin, a witness body is
-the conditional warning `witness-entry-unattributable` instead of a failing
-`checkpoint-withheld` or `equivocation`. A checkpoint the usable pin rejects
+`counts.receipts.covering`. Without a usable issuer pin, a log entry
+verified under a usable witness pin that does not bind a presented checkpoint
+is the conditional warning `witness-entry-unattributable` instead of a failing
+`checkpoint-withheld` or `equivocation`. A witness that only verifies the
+presented checkpoint raises neither. With no usable witness pin the report
+carries `unauthenticated-witness` and does not carry
+`witness-entry-unattributable`. A checkpoint the usable pin rejects
 leaves the coverage set. A presented object refused by name is not coverage,
 and a named body refusal skips settlement comparison. An `anchorCheckpoint`
 anchors only under a usable issuer root. `inclusionReceipts: []` reports
-`witness-inclusion-not-exercised`. A negative uint claim and a second hex
-spelling of a receipt, manifest or token no longer verify, and `canonical`
-refuses a non-finite number as `non-finite-number`. A settled receipt with a
-null rail ref also reports `receipt-without-settlement` when no issuer pin is
-stated or the receipt verifies under a usable pin. `docs/UPGRADING.md`
-describes each change in its own paragraph. The launchers `cedulon` and
-`cedulon-mcp` move to 1.6.0 and depend on `^0.19.0`. A `^0.18.0` range does
-not accept 0.19.0, so 1.5.0 keeps installing 0.18.0. Unchanged, and named
+`witness-inclusion-not-exercised` when no tier-2 input was supplied; beside a
+tier-2 input the empty list does not raise that warning. A negative uint claim
+and a second hex spelling of a receipt, manifest or token no longer verify,
+and `canonical` refuses a non-finite number as `non-finite-number`. A settled
+receipt with a null rail ref also reports `receipt-without-settlement` when
+that receipt enters the extract comparison and is in scope: no issuer pin is
+stated, or the receipt verifies under a usable pin, and either no extract was
+presented or an accepted extract's window contains the receipt. A receipt
+whose timestamp sits outside an accepted extract's window reports
+`settled-without-ref` and no `receipt-without-settlement`. When a stated
+rail pin refuses the extract, comparison is skipped, so the report carries
+`settled-without-ref` and no `receipt-without-settlement`.
+`docs/UPGRADING.md` describes each change in its own paragraph. The launchers
+`cedulon` and `cedulon-mcp` move to 1.6.0 and depend on `^0.19.0`.
+`release.yml` publishes the nine `@cedulon/*` packages and does not publish
+the launchers; 1.6.0 is a separate publish. A `^0.18.0` range does not accept
+0.19.0, so 1.5.0 keeps installing 0.18.0. Unchanged, and named
 here because the gate reads this version's own paragraph: `audit()` reports
 `manifest-terms-mismatch` with the split 0.6.0 introduced, where with a usable issuer pin the departure is a
 finding that fails the audit, and without a pin the same departure is a

@@ -2345,14 +2345,14 @@ Coverage:
   case it describes. A separate function reports, before an audit,
   each place a presented bundle departs from {{presented-form}}.
 
-: Continuous integration runs the pre-release suite - the post-release
+: Continuous integration of the pre-release suite - the post-release
   registry checks are a separate job, deliberately excluded, so "the
-  suite" names exactly what was measured - on three hosted runners,
-  each as a non-root user: Linux, macOS and Windows. At the commit
-  this revision describes, all three assert every case, 1174 of 1174,
-  with none skipped. A local Windows run without symbolic-link
-  privilege skips four POSIX-mode cases with a stated reason rather
-  than passing silently.
+  suite" names exactly what was measured - is not claimed for the
+  commit this revision describes: that commit has no hosted-runner record.
+  A local Windows run without symbolic-link privilege measures
+  1180 cases, 4 skipped with a stated reason rather than passing
+  silently. A count of three hosted runners, none skipped, is written
+  here only when that commit's Linux, macOS and Windows records exist.
 
 Licensing:
 : Apache-2.0.
@@ -2375,7 +2375,7 @@ ought to announce.
 
 Note on distribution: everything the posted series {{CEDULON-DT}} added is in the
 published packages at version 0.9.0, and the nine workspace packages
-are published at 0.19.0 as this revision is written. A reader can
+are prepared at 0.19.0 as this revision is written and are not a published npm release; npm serves those nine at 0.18.0. A reader can
 check a claim against an installed package rather than against a
 working tree, with one limit: the refusals this revision adds to
 Appendix B, the anchor checkpoint rule, the empty witness list, and

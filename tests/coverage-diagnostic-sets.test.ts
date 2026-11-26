@@ -6,7 +6,13 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { audit } from "@cedulon/audit";
-import { buildCheckpointClaims, checkpointHash, signCheckpoint } from "@cedulon/checkpoint";
+import {
+  MemoryTransparencyService,
+  anchorCheckpoint,
+  buildCheckpointClaims,
+  checkpointHash,
+  signCheckpoint,
+} from "@cedulon/checkpoint";
 import { generateReceiptKeys, receiptHash, signReceipt, signReceiptUnchecked } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
 
@@ -404,6 +410,27 @@ function upgrading019Failures(section: string): string[] {
   ) {
     failures.push("0.19.0 section omits the null-ref receipt under an issuer pin that cannot be read");
   }
+  if (!/outside an accepted extract's window/.test(prose)) {
+    failures.push("0.19.0 section does not limit receipt-without-settlement when the receipt is outside an accepted extract window");
+  }
+  if (!/stated rail pin refuses the extract/.test(prose)) {
+    failures.push("0.19.0 section does not limit receipt-without-settlement when a stated rail pin refuses the extract");
+  }
+  if (!/verified under a usable witness pin that does not bind a presented checkpoint/.test(prose)) {
+    failures.push("0.19.0 section does not limit witness-entry-unattributable to a usable witness pin and a log entry that is not a presented checkpoint");
+  }
+  if (!/does not publish the launchers/.test(prose)) {
+    failures.push("0.19.0 section lets the launcher paragraph read as published by the tag");
+  }
+  if (!/witness that only verifies the presented checkpoint raises neither/.test(prose)) {
+    failures.push("0.19.0 section does not say a witness of only the presented checkpoint stays quiet");
+  }
+  if (!/no usable witness pin/.test(prose) || !prose.includes("`unauthenticated-witness`")) {
+    failures.push("0.19.0 section does not name unauthenticated-witness when no usable witness pin is supplied");
+  }
+  if (!/when no tier-2 input was supplied/.test(prose)) {
+    failures.push("0.19.0 section does not limit the empty inclusion list warning to the absence of a tier-2 input");
+  }
   return failures;
 }
 
@@ -419,6 +446,22 @@ describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes"
     assert.match(md, /^## 0\.19\.0: /m);
     assert.doesNotMatch(md, /^## 0\.19\.0 \(prepared, not published\)/m);
     assert.deepEqual(upgrading019Failures(section019(md)), []);
+    const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
+    const status019 = /`0\.19\.0` is prepared in this tree[\s\S]*?(?=\n\n`0\.18\.0` is published)/.exec(status);
+    assert.ok(status019, "docs/STATUS.md has no 0.19.0 prepared paragraph");
+    const statusProse = status019[0].replace(/\s+/g, " ");
+    for (const phrase of [
+      "outside an accepted extract's window",
+      "stated rail pin refuses the extract",
+      "verified under a usable witness pin that does not bind a presented checkpoint",
+      "witness that only verifies the presented checkpoint raises neither",
+      "no usable witness pin",
+      "`unauthenticated-witness`",
+      "when no tier-2 input was supplied",
+      "does not publish the launchers",
+    ]) {
+      assert.ok(statusProse.includes(phrase), `STATUS 0.19.0 omits ${phrase}`);
+    }
 
     const s = stream();
     const pinless = audit({
@@ -559,6 +602,109 @@ describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes"
       assert.equal(foreignNoRef.counts!.receipts.unmatched, 0);
       assert.equal(foreignNoRef.ok, false);
     }
+
+    // Codex reproduction, 26 Nov 2026: a usable issuer pin, receipt verifies.
+    // Outside an accepted extract window, or an extract the rail pin refuses,
+    // settled-without-ref is reported and receipt-without-settlement is not.
+    const t0 = 1_700_000_000_000;
+    const rail = generateExtractKeys();
+    const foreignRail = generateExtractKeys();
+    const windowReceipt = signReceiptUnchecked(
+      { ...claims("unused", t0 + 1_000, "n-noref", null), x402PaymentRef: null },
+      s.issuer.privateKeyPem,
+      s.issuer.publicKeyPem,
+    );
+    const windowCheckpoint = signCheckpoint(
+      buildCheckpointClaims(1, [windowReceipt], t0, t0 + 3_600_000, null),
+      s.issuer.privateKeyPem,
+      s.issuer.publicKeyPem,
+    );
+    const body = {
+      accountId: "acct",
+      railId: "rail",
+      windowStartMs: t0,
+      windowEndMs: t0 + 3_600_000,
+      settlements: [] as { ref: string; amount: string; currency: string; timestampMs: number }[],
+    };
+    const trust = {
+      publicKeyPem: rail.publicKeyPem,
+      accountId: body.accountId,
+      railId: body.railId,
+      windowStartMs: body.windowStartMs,
+      windowEndMs: body.windowEndMs,
+    };
+    const pinned = {
+      receipts: [windowReceipt],
+      checkpoints: [windowCheckpoint],
+      issuerTrust: { publicKeyPem: s.issuer.publicKeyPem },
+    };
+    const outside = audit({
+      ...pinned,
+      extract: signRailExtract({ ...body, windowStartMs: t0 + 2_000 }, rail.privateKeyPem, rail.publicKeyPem),
+      trust,
+    });
+    assert.equal(outside.counts!.receipts.inScope, 0, JSON.stringify(outside.counts));
+    assert.equal(outside.findings.some((f) => f.code === "settled-without-ref"), true);
+    assert.equal(outside.findings.some((f) => f.code === "receipt-without-settlement"), false, JSON.stringify(outside.findings));
+    assert.equal(outside.warnings.some((w) => w.code === "settlement-comparison-skipped"), false);
+    const refusedExtract = audit({
+      ...pinned,
+      extract: signRailExtract(body, foreignRail.privateKeyPem, foreignRail.publicKeyPem),
+      trust,
+    });
+    assert.equal(refusedExtract.findings.some((f) => f.code === "settled-without-ref"), true);
+    assert.equal(refusedExtract.findings.some((f) => f.code === "extract-key-mismatch"), true);
+    assert.equal(
+      refusedExtract.findings.some((f) => f.code === "receipt-without-settlement"),
+      false,
+      JSON.stringify(refusedExtract.findings),
+    );
+    assert.equal(refusedExtract.warnings.some((w) => w.code === "settlement-comparison-skipped"), true);
+
+    // Same reproduction: no issuer pin. A witness that only verifies the
+    // presented checkpoint is not witness-entry-unattributable. No usable
+    // witness pin is unauthenticated-witness. An empty inclusion list beside
+    // a tier-2 input does not raise witness-inclusion-not-exercised.
+    const presentedLog = new MemoryTransparencyService(generateReceiptKeys());
+    const presentedProof = anchorCheckpoint(presentedLog, windowCheckpoint);
+    const presentedOnly = audit({
+      receipts: [windowReceipt],
+      checkpoints: [windowCheckpoint],
+      inclusionReceipts: [presentedProof],
+      witnessTrust: { publicKeyPem: presentedLog.publicKeyPem },
+    });
+    assert.equal(presentedOnly.warnings.some((w) => w.code === "witness-entry-unattributable"), false);
+    assert.equal(presentedOnly.findings.some((f) => f.code === "checkpoint-withheld"), false);
+    const noWitnessPin = audit({
+      receipts: [windowReceipt],
+      checkpoints: [windowCheckpoint],
+      inclusionReceipts: [presentedProof],
+    });
+    assert.equal(noWitnessPin.warnings.some((w) => w.code === "unauthenticated-witness"), true);
+    assert.equal(noWitnessPin.warnings.some((w) => w.code === "witness-entry-unattributable"), false);
+    const emptyBesideTier2 = audit({
+      ...pinned,
+      inclusionReceipts: [],
+      layer2: { candidateStatementHex: "00" },
+    });
+    assert.equal(emptyBesideTier2.warnings.some((w) => w.code === "witness-inclusion-not-exercised"), false);
+    assert.equal(emptyBesideTier2.findings.some((f) => f.code === "witness-inclusion-invalid"), true);
+    const strangerLog = new MemoryTransparencyService(generateReceiptKeys());
+    const strangerIssuer = generateReceiptKeys();
+    const presentedOnStranger = anchorCheckpoint(strangerLog, windowCheckpoint);
+    const stranger = signCheckpoint(
+      buildCheckpointClaims(9, [windowReceipt], t0 + 10, t0 + 20, null),
+      strangerIssuer.privateKeyPem,
+      strangerIssuer.publicKeyPem,
+    );
+    const strangerProof = anchorCheckpoint(strangerLog, stranger);
+    const unattributable = audit({
+      receipts: [windowReceipt],
+      checkpoints: [windowCheckpoint],
+      inclusionReceipts: [presentedOnStranger, strangerProof],
+      witnessTrust: { publicKeyPem: strangerLog.publicKeyPem },
+    });
+    assert.equal(unattributable.warnings.some((w) => w.code === "witness-entry-unattributable"), true);
   });
 
   it("RED: a 0.19.0 section that omitted the later caller-visible changes is caught", () => {
@@ -606,6 +752,31 @@ describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes"
     assert.ok(failures.some((f) => f.includes("a pin the receipt verifies under")), failures.join(" | "));
     assert.ok(failures.some((f) => f.includes("another key signed")), failures.join(" | "));
     assert.equal(failures.some((f) => f.includes("cannot be read")), false, failures.join(" | "));
+  });
+
+  it("RED: a 0.19.0 section that drops the window, rail-pin, witness-pin and tier-2 conditions is caught", () => {
+    const md = readFileSync(join(root, "docs", "UPGRADING.md"), "utf8");
+    const broad = md
+      .replace(
+        /The finding is limited to receipts that enter the comparison and are\s+in scope\. When the receipt's timestamp sits outside an accepted extract's\s+window,[\s\S]*?pin's refusal of the extract and no `receipt-without-settlement`\./,
+        "",
+      )
+      .replace(
+        /A log entry\s+verified under a usable witness pin that does not bind a presented checkpoint\s+is reported as the conditional warning `witness-entry-unattributable` instead\s+\(MUST-T11-16\)\. A witness that only verifies the presented checkpoint raises neither\s+warning nor that failing verdict\. With no usable witness pin the report\s+carries `unauthenticated-witness` and does not carry\s+`witness-entry-unattributable`\./,
+        "That body is reported as the conditional warning `witness-entry-unattributable` instead (MUST-T11-16).",
+      )
+      .replace(
+        /It reports\s+`witness-inclusion-not-exercised` when no tier-2 input was supplied\s+\(MUST-T11-10, MUST-T11-19\)\. A tier-2 input supplied beside that empty list\s+does not raise the warning; the tier-2 walk reports its own result,\s+`witness-inclusion-invalid` when the input does not verify\./,
+        "Tier 2 was not exercised, so the audit reports the conditional warning `witness-inclusion-not-exercised` (MUST-T11-10, MUST-T11-19).",
+      );
+    assert.notEqual(broad, md, "the broad fixture did not change the 0.19.0 section");
+    const failures = upgrading019Failures(section019(broad));
+    assert.ok(failures.some((f) => f.includes("outside an accepted extract window")), failures.join(" | "));
+    assert.ok(failures.some((f) => f.includes("stated rail pin refuses")), failures.join(" | "));
+    assert.ok(failures.some((f) => f.includes("usable witness pin")), failures.join(" | "));
+    assert.ok(failures.some((f) => f.includes("presented checkpoint stays quiet")), failures.join(" | "));
+    assert.ok(failures.some((f) => f.includes("unauthenticated-witness")), failures.join(" | "));
+    assert.ok(failures.some((f) => f.includes("tier-2 input")), failures.join(" | "));
   });
 
   it("RED: a 0.19.0 section that omitted the pinless witness verdict is caught", () => {

@@ -29,9 +29,11 @@
  *
  * What is done instead: the pre-release run writes a JUnit report, and this
  * gate counts the <testcase> elements of that report. There is no second
- * declaration to maintain, no network, no second execution -- and it runs on
- * all three hosted runners, which is exactly the claim the sentence makes.
- * The report is not committed; a stale copy cannot stand in for a run that
+ * declaration to maintain, no network, no second execution. The sentence
+ * claims three hosted runners and none skipped only when it says so. This
+ * revision does not: the commit it describes has no hosted-runner record, so
+ * the sentence names the local Windows measurement, skips included. The
+ * report is not committed; a stale copy cannot stand in for a run that
  * did not happen. A cross-check refuses a total that disagrees with the same
  * run's Node summary, or with a sum of suite attributes that nested suites
  * have inflated.
@@ -251,24 +253,49 @@ export function countConsistencyFailures(
 }
 
 /** The sentence under guard, with its line breaks flattened. */
-export function claimedCount(spec: string): { passed: number; total: number; sentence: string } {
+export function claimedCount(spec: string): {
+  passed: number;
+  total: number;
+  sentence: string;
+  /** True only when the sentence says three hosted runners asserted every case and skipped none. */
+  hostedNoneSkipped: boolean;
+} {
   const flat = spec.replace(/\s+/g, " ");
-  const m = /all three assert every case, (\d+) of (\d+), with none skipped/.exec(flat);
-  if (!m) {
-    throw new Error(
-      "the Implementation Status sentence no longer matches the shape this gate reads; " +
-        "update scripts/impl-status-gate.ts together with the text",
-    );
+  const hosted = /all three assert every case, (\d+) of (\d+), with none skipped/.exec(flat);
+  if (hosted) {
+    return {
+      passed: Number(hosted[1]),
+      total: Number(hosted[2]),
+      sentence: hosted[0],
+      hostedNoneSkipped: true,
+    };
   }
-  return { passed: Number(m[1]), total: Number(m[2]), sentence: m[0] };
+  // A local measurement names its skips. The total is what this run must
+  // match. The skip count is not compared: a hosted runner of the same suite
+  // skips none, and a Windows host with symbolic-link privilege skips none.
+  // Writing that count into the gate would make the first real CI run red
+  // for telling the truth.
+  const local =
+    /local Windows run without symbolic-link privilege measures (\d+) cases, (\d+) skipped with a stated reason/.exec(
+      flat,
+    );
+  if (local) {
+    const total = Number(local[1]);
+    return { passed: total, total, sentence: local[0], hostedNoneSkipped: false };
+  }
+  throw new Error(
+    "the Implementation Status sentence no longer matches the shape this gate reads; " +
+      "update scripts/impl-status-gate.ts together with the text",
+  );
 }
 
 /**
- * `noSkips` follows the claim, not the machine. The sentence says none are
- * skipped *on the three hosted runners*, and the sentence right after it says
- * a local Windows box without symbolic-link privilege skips four POSIX-mode
- * cases on purpose. Burning red on that developer would be the false positive
- * that gets a guard switched off.
+ * `noSkips` follows the claim, not the machine. It is set on CI only when
+ * the sentence says three hosted runners skipped none. A local Windows box
+ * without symbolic-link privilege skips four POSIX-mode cases on purpose.
+ * Burning red on that developer would be the false positive that gets a
+ * guard switched off. A sentence that only reports that local measurement
+ * does not ask for `noSkips`.
  */
 export function implStatusFailures(
   spec: string,
@@ -377,13 +404,14 @@ function main(): void {
     summaryPath = ".suite-node-summary.txt",
     startedPath = process.env.SUITE_RUN_STARTED ?? SUITE_RUN_STARTED_PATH,
   ] = process.argv.slice(2);
+  const hostedNoneSkipped = claimedCount(readFileSync(specPath, "utf8")).hostedNoneSkipped;
   const result = runImplStatusGate({
     reportPath,
     specPath,
     summaryPath,
     startedPath,
     root: ".",
-    noSkips: Boolean(process.env.CI),
+    noSkips: Boolean(process.env.CI) && hostedNoneSkipped,
   });
   if (!result.ok) {
     for (const failure of result.errors) console.error(failure);

@@ -55,6 +55,23 @@ describe("the Implementation Status count answers to a run", () => {
     assert.ok(claim.total > 0);
   });
 
+  it("this commit's sentence does not claim a hosted-runner result", () => {
+    const claim = claimedCount(spec);
+    assert.equal(claim.hostedNoneSkipped, false);
+    assert.match(spec, /has no hosted-runner record/);
+    assert.doesNotMatch(spec.replace(/\s+/g, " "), /all three assert every case, \d+ of \d+, with none skipped/);
+  });
+
+  it("RED: a sentence that claims three hosted runners with none skipped is refused when the run skipped", () => {
+    const hosted = "At the commit this revision describes, all three assert every case, 10 of 10, with none skipped.";
+    const claim = claimedCount(hosted);
+    assert.equal(claim.hostedNoneSkipped, true);
+    assert.equal(claim.total, 10);
+    const skipped = implStatusFailures(hosted, { tests: 10, failures: 0, skipped: 4 }, { noSkips: true });
+    assert.ok(skipped.some((f) => /skipped 4 cases/.test(f)), skipped.join(" | "));
+    assert.deepEqual(implStatusFailures(hosted, { tests: 10, failures: 0, skipped: 0 }, { noSkips: true }), []);
+  });
+
   it("GREEN: a run that matches the sentence passes", () => {
     const { total } = claimedCount(spec);
     assert.deepEqual(implStatusFailures(spec, { tests: total, failures: 0, skipped: 0 }), []);
