@@ -17,6 +17,7 @@ import {
   receiptHash,
   signReceipt,
   verifyReceipt,
+  verifyReceiptJson,
   type SignedReceipt,
 } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
@@ -282,5 +283,16 @@ describe("issuer trust root", () => {
     assert.equal(verifyDecisionToken(token, NOW), true);
     assert.equal(verifyDecisionToken(token, NOW, honest.publicKeyPem), true);
     assert.equal(verifyDecisionToken(token, NOW, attacker.publicKeyPem), false);
+
+    for (const bad of [undefined, null, 5] as const) {
+      const stripped = { ...good, publicKeyPem: bad } as unknown as SignedReceipt;
+      assert.equal(verifyReceipt(stripped, honest.publicKeyPem), false, `receipt pem ${String(bad)}`);
+      assert.equal(verifyReceiptJson(stripped, honest.publicKeyPem), false, `receipt json pem ${String(bad)}`);
+      assert.equal(
+        verifyDecisionToken({ ...token, publicKeyPem: bad } as never, NOW, honest.publicKeyPem),
+        false,
+        `token pem ${String(bad)}`,
+      );
+    }
   });
 });

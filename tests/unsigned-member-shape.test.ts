@@ -13,7 +13,10 @@ import { TEST_HASH } from "./hash-fixtures.ts";
 /**
  * core-06 presentation: an unsigned member is outside the signed octets.
  * Missing, null, a number, an empty string, or garbage is the same named
- * result as a value that differs. It is not presented-object-malformed.
+ * result as a value that differs, under a usable pin, no pin, and an
+ * unreadable pin. It is not presented-object-malformed. Spend Receipt
+ * claims are the exception the table names: without a usable issuer pin
+ * those shapes do not carry every finding a differing claims object does.
  * The rows are the table in {{presentation}}.
  */
 const H = 3_600_000;
@@ -228,22 +231,130 @@ describe("unsigned member shape", () => {
 
     const failures: string[] = [];
     for (const row of rows) {
-      const host = hostOf(row.input, row.slot);
-      const differsInput = place(row.input, row.slot, apply(host, row.key, "differs", row.differs));
-      const expected = run(differsInput);
-      for (const shape of BAD) {
-        const got = run(place(row.input, row.slot, apply(host, row.key, shape, row.differs)));
-        const malformed = got.findings.includes("presented-object-malformed");
-        if (malformed || got.ok !== expected.ok || join(got.findings) !== join(expected.findings) || join(got.warnings) !== join(expected.warnings)) {
+      for (const pin of PINS) {
+        const pinned = applyPin(row.input, pinKind(row), pin);
+        const host = hostOf(pinned, row.slot);
+        const differsInput = place(pinned, row.slot, apply(host, row.key, "differs", row.differs));
+        const expected = run(differsInput);
+        const named = claimsFindings(row.row, pin);
+        if (named && join(expected.findings) !== join(named.differs)) {
           failures.push(
-            `${row.row} ${shape}: got ok=${got.ok} F=[${got.findings}] W=[${got.warnings}] expected ok=${expected.ok} F=[${expected.findings}] W=[${expected.warnings}]`,
+            `${row.row} ${pin} differs: got F=[${expected.findings}] expected F=[${named.differs}]`,
           );
+        }
+        for (const shape of BAD) {
+          const got = run(place(pinned, row.slot, apply(host, row.key, shape, row.differs)));
+          const wantFindings = named ? named.shape : expected.findings;
+          const malformed = got.findings.includes("presented-object-malformed");
+          if (
+            malformed ||
+            got.ok !== expected.ok ||
+            (named ? got.ok !== false : false) ||
+            join(got.findings) !== join(wantFindings) ||
+            join(got.warnings) !== join(expected.warnings)
+          ) {
+            failures.push(
+              `${row.row} ${pin} ${shape}: got ok=${got.ok} F=[${got.findings}] W=[${got.warnings}] expected ok=${expected.ok} F=[${wantFindings}] W=[${expected.warnings}]`,
+            );
+          }
         }
       }
     }
     assert.deepEqual(failures, [], failures.join("\n"));
   });
 });
+
+const PINS = ["usable", "none", "unreadable"] as const;
+type PinState = (typeof PINS)[number];
+type PinKind = "issuer" | "publisher" | "payee" | "rail" | "witness";
+
+function pinKind(row: { slot: string; key: string }): PinKind {
+  if (row.slot === "manifest") return "publisher";
+  if (row.slot === "extract") return "rail";
+  if (row.slot === "witness" || row.slot === "witness-body") return "witness";
+  if (row.key === "payeePublicKeyPem") return "payee";
+  return "issuer";
+}
+
+function applyPin(input: AuditInput, kind: PinKind, state: PinState): AuditInput {
+  if (state === "usable") return input;
+  if (kind === "issuer") {
+    if (state === "none") {
+      const { issuerTrust: _drop, ...rest } = input;
+      return rest;
+    }
+    return { ...input, issuerTrust: { publicKeyPem: "garbage" } };
+  }
+  if (kind === "publisher") {
+    if (state === "none") {
+      const { manifestTrust: _drop, ...rest } = input;
+      return rest;
+    }
+    return { ...input, manifestTrust: { publicKeyPem: "garbage" } };
+  }
+  if (kind === "payee") {
+    if (state === "none") {
+      const { payeeTrust: _drop, ...rest } = input;
+      return rest;
+    }
+    return { ...input, payeeTrust: { "payee-1": "garbage" } };
+  }
+  if (kind === "rail") {
+    if (state === "none") return { ...input, trust: undefined };
+    const trust = input.trust;
+    if (!trust) return input;
+    return { ...input, trust: { ...trust, publicKeyPem: "garbage" } };
+  }
+  if (state === "none") {
+    const { witnessTrust: _drop, ...rest } = input;
+    return rest;
+  }
+  return { ...input, witnessTrust: { publicKeyPem: "garbage" } };
+}
+
+/** Finding codes the presentation table names where the pin states differ. */
+function claimsFindings(row: string, pin: PinState): { differs: string[]; shape: string[] } | null {
+  if (row === "Spend Receipt claims") {
+    if (pin === "usable") {
+      const differs = [
+        "checkpoint-head-mismatch",
+        "checkpoint-total-mismatch",
+        "checkpoint-total-mismatch",
+        "receipt-chain-break",
+        "settlement-without-receipt",
+      ];
+      return { differs, shape: differs };
+    }
+    if (pin === "none") {
+      return {
+        differs: ["checkpoint-total-mismatch", "receipt-chain-break", "settlement-mismatch"],
+        shape: ["receipt-chain-break"],
+      };
+    }
+    return {
+      differs: ["checkpoint-total-mismatch", "settlement-without-receipt", "trust-key-unreadable"],
+      shape: ["settlement-without-receipt", "trust-key-unreadable"],
+    };
+  }
+  if (row === "Epoch checkpoint claims") {
+    if (pin === "usable") {
+      const differs = ["issuer-key-mismatch", "window-coverage"];
+      return { differs, shape: differs };
+    }
+    if (pin === "none") {
+      const differs = ["checkpoint-total-mismatch", "checkpoint-total-mismatch"];
+      return { differs, shape: differs };
+    }
+    const differs = [
+      "checkpoint-total-mismatch",
+      "checkpoint-total-mismatch",
+      "settlement-without-receipt",
+      "trust-key-unreadable",
+    ];
+    return { differs, shape: differs };
+  }
+  return null;
+}
 
 function join(codes: string[]) {
   return codes.join(",");

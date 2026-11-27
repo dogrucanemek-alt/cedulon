@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,6 +13,19 @@ import { fileURLToPath } from "node:url";
  * scratch directory.
  */
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function v018TagPresent(): boolean {
+  try {
+    execFileSync("git", ["-C", repo, "rev-parse", "--verify", "--quiet", "v0.18.0^{commit}"], { stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const haveTag = v018TagPresent();
+const MISSING_V018_TAG =
+  "missing git tag v0.18.0; git archive v0.18.0 cannot build the 0.18.0 sentences. Fetch that tag before npm run test:pre-release (actions/checkout fetch-depth: 0, or fetch-tags with enough history to contain v0.18.0).";
 const NINE = [
   "cose",
   "core",
@@ -67,12 +80,26 @@ function bag(key: string): Bag {
 }
 
 before(async () => {
+  if (!haveTag) return;
   root = fs.mkdtempSync(path.join(os.tmpdir(), "cedulon-v018-"));
-  const tar = path.join(root, "src.tar");
   const src = path.join(root, "src");
   fs.mkdirSync(src);
-  execFileSync("git", ["-C", repo, "archive", "--format=tar", "-o", tar, "v0.18.0"], { stdio: "pipe" });
-  execFileSync("tar", ["-xf", tar, "-C", src], { stdio: "pipe" });
+  // git -C resolves -o against the repository, so the archive is taken on
+  // stdout and written here. tar then sees only relative names: GNU tar,
+  // first on PATH under Git Bash, reads an argument of `C:\...` as a host.
+  const archive = fs.openSync(path.join(root, "src.tar"), "w");
+  try {
+    const archived = spawnSync("git", ["-C", repo, "archive", "--format=tar", "v0.18.0"], {
+      stdio: ["ignore", archive, "pipe"],
+    });
+    if (archived.status !== 0) {
+      const detail = archived.stderr ? archived.stderr.toString() : archived.error?.message ?? "no archive";
+      throw new Error(`git archive v0.18.0 failed: ${detail}`);
+    }
+  } finally {
+    fs.closeSync(archive);
+  }
+  execFileSync("tar", ["-xf", "src.tar", "-C", "src"], { cwd: root, stdio: "pipe" });
 
   const archNm = path.join(src, "node_modules");
   fs.mkdirSync(archNm);
@@ -112,6 +139,13 @@ before(async () => {
 }, { timeout: 180_000 });
 
 describe("v0.18.0 sentences", () => {
+  if (!haveTag) {
+    it("requires the v0.18.0 tag", () => {
+      assert.fail(MISSING_V018_TAG);
+    });
+    return;
+  }
+
   it("the tag's nine workspace packages are version 0.18.0", () => {
     for (const name of NINE) {
       const pkg = JSON.parse(fs.readFileSync(path.join(root, "src", "packages", name, "package.json"), "utf8")) as { version: string };

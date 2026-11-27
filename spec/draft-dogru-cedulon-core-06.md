@@ -343,7 +343,7 @@ Diagnostic set:
   genesis, epoch, and window continuity. Under a usable pinned issuer
   key, the same members as the coverage set. When no usable issuer key
   is pinned - including a stated pin that cannot be read - every
-  presented one that no refusal of Appendix B ({{finding-code-table}})
+  presented one that no refusal of {{finding-code-table}}
   has refused. A member of the diagnostic set is not thereby attested
   or valid. Totals, `receiptCount`, and `chainHeadHash` checks compare
   a checkpoint only against receipts of the same set; an empty
@@ -804,24 +804,26 @@ same question.
 
 An unsigned member is not inside the signed octets. A member that is
 missing, null, a number, an empty string, or other text that is not
-the signed value has the same result as a member that differs. That
-result is not `presented-object-malformed`. The pin the verifier
-holds is not a row of this table.
+the signed value has the same result as a member that differs.
+That result is not `presented-object-malformed`. Where these shapes
+do not share the findings of a member that differs, the row names
+each pin state: a usable pin, no pin, and a pin that cannot be read.
+The pin the verifier holds is not otherwise a row of this table.
 
 | Object | Unsigned member | Result when the member differs or has one of those shapes |
 |---|---|---|
 | Spend Receipt | `publicKeyPem` | `carried-key-mismatch`, a warning; the receipt stays attested |
-| Spend Receipt | `claims` | the receipt does not verify |
+| Spend Receipt | `claims` | Under a usable issuer pin, the receipt does not verify, and these shapes share the findings of a claims value that differs. With no issuer pin, a claims value that differs is `settlement-mismatch`, `receipt-chain-break`, and `checkpoint-total-mismatch`; these shapes are `receipt-chain-break` only. Both fail the audit. With an issuer pin that cannot be read, a claims value that differs is `trust-key-unreadable`, `settlement-without-receipt`, and `checkpoint-total-mismatch`; these shapes are `trust-key-unreadable` and `settlement-without-receipt` |
 | Spend Receipt | `signature` | the copy is not an acceptance condition; the verdict is unchanged |
 | Epoch checkpoint | `publicKeyPem` | `carried-key-mismatch`, a warning; the checkpoint stays attested |
-| Epoch checkpoint | `claims` | the checkpoint does not verify |
+| Epoch checkpoint | `claims` | Under a usable issuer pin, the checkpoint does not verify (`issuer-key-mismatch`, and the receipt is outside the window), and these shapes share that result. With no issuer pin, these shapes and a claims value that differs are `checkpoint-total-mismatch`. With an issuer pin that cannot be read, they are `trust-key-unreadable`, `settlement-without-receipt`, and `checkpoint-total-mismatch` |
 | Anchor | `publicKeyPem` | `carried-key-mismatch`, a warning; the anchor stays attested |
 | Anchor | `claims` | the anchor does not verify |
 | Countersignature | `payeePublicKeyPem` | `carried-key-mismatch`, a warning; the approval stands |
 | Trade Manifest | `publicKeyPem` | `carried-key-mismatch`, a warning; the manifest stays attributed |
 | Trade Manifest | `body` | `manifest-body-mismatch`, a warning; the terms stay the payload |
 | Trade Manifest | `signature` | the copy is not an acceptance condition; the verdict is unchanged |
-| Trade Manifest | `coseHex` | `manifest-key-mismatch` when those octets are not a signature that verifies under the pin |
+| Trade Manifest | `coseHex` | `manifest-key-mismatch` when those octets are not a signature that verifies under the pin. With no publisher pin, a missing or null `coseHex` is `unauthenticated-manifest`, the same named result as other `coseHex` text, not `presented-object-malformed`. With a publisher pin that cannot be read, a missing, null, or non-hex `coseHex` is `trust-key-unreadable`, the same named result as other `coseHex` text, not `presented-object-malformed` |
 | Rail Extract | `publicKeyPem` | `extract-key-mismatch`; the rows are not reconciled |
 | Rail Extract | `signature` | `extract-key-mismatch` |
 | Witness receipt | `issuerPublicKeyPem` | the receipt does not verify |
@@ -859,7 +861,9 @@ fixed here. A presented object is a JSON object, encoded as in
   whose member names are the claim names of {{receipt-labels}}; a
   `tstr` is a JSON string, a `uint` a JSON number, a `bool` a JSON
   boolean, `null` JSON null, and the `totals` map a JSON object of
-  strings. No claim of these claim sets is a byte string, so none is
+  strings. A Trade Manifest does not write `ap2MandateHash` when the
+  CBOR value is null: that member is omitted from the presented JSON
+  ({{trade-manifest}}). No claim of these claim sets is a byte string, so none is
   written in JSON: a byte string such as `deliveredHash` exists only
   inside the COSE octets that carry it.
 - `coseHex`, and `counterCoseHex` for the countersignature of
@@ -1387,7 +1391,9 @@ A pinned manifest key the verifier cannot decode is a fault in its
 own configuration and MUST be reported as `trust-key-unreadable`
 rather than as a mismatch, on the same terms as `MUST-T4-11`. Under a
 pin that cannot be read, the terms and the hash grammar continue to
-be read from the payload. A
+be read from the payload. A `coseHex` that is missing, null, or not
+hex leaves this report in place; it is not
+`presented-object-malformed`. A
 manifest whose COSE signature does not verify against a readable
 pin MUST be reported as `manifest-key-mismatch` and MUST fail the
 audit. A named refusal of that object is the same code, and the
@@ -2581,7 +2587,7 @@ The codes of Appendix B are the core algorithm's.
 - A countersignature that verifies under the pinned payee key stays approval when the carried PEM is rewritten; the rewrite is `carried-key-mismatch` and is not `countersign-missing`.
 - A countersignature that fails the pin and verifies under the carried key is `countersign-key-mismatch` and is not approval; failing both is `countersign-bad`.
 - `deliveredHash` is compared with the acceptance hash in the manifest COSE payload. Where a publisher pin is held, both ends were checked under a signature. Where no pin is held, the manifest signature is not checked and the hash is still read from the payload the receipt's `manifestHash` names. A JSON body that differs does not raise `delivery-mismatch` or `manifest-terms-mismatch`.
-- Under a publisher pin, a JSON body that differs from the COSE payload is `manifest-body-mismatch`, a warning, and the manifest stays attributed. The three unsigned surfaces are the carried PEM (`carried-key-mismatch`), the JSON body (`manifest-body-mismatch`; the terms and the hash grammar are the payload), and `coseHex` (`manifest-key-mismatch` when the signature does not verify or a named refusal rejects the object; the refusal is named in the detail). With no pin the body difference is not reported, nor is the content type read. The hash grammar is skipped when the payload does not decode or the pin refuses the manifest.
+- Under a publisher pin, a JSON body that differs from the COSE payload is `manifest-body-mismatch`, a warning, and the manifest stays attributed. The three unsigned surfaces are the carried PEM (`carried-key-mismatch`), the JSON body (`manifest-body-mismatch`; the terms and the hash grammar are the payload), and `coseHex` (`manifest-key-mismatch` when the signature does not verify or a named refusal rejects the object; the refusal is named in the detail). With no pin the body difference is not reported, nor is the content type read. The hash grammar is skipped when the payload does not decode or the pin refuses the manifest. With no publisher pin, a missing or null `coseHex` is `unauthenticated-manifest`. With a publisher pin that cannot be read, a missing, null, or non-hex `coseHex` is `trust-key-unreadable`. Neither is `presented-object-malformed`.
 - A malformed hash fails the audit and does not remove the receipt from the match set. On a checkpoint the same grammar removes the object from the working set.
 - `encoding` is an acceptance condition of a Spend Receipt (`receipt-not-cose`) and is not read on a checkpoint, a manifest, or a Decision Token. An outer signature copy is not an acceptance condition; unpadded base64 still verifies.
 - A high surrogate that is the last code unit is `lone-surrogate`.
@@ -2895,60 +2901,7 @@ conversation record does not define rail-extract completeness.
 
 --- back
 
-# Acknowledgments
-{:numbered="false"}
-
-Vernon Wharff showed that the object carrying the checkpoint guarantee
-was neither profiled for registration nor read during verification,
-and asked whether a recorded checkpoint absent from the chain deserves
-its own identifier. Iman Schrock confirmed that finding independently
-and drew its boundary.
-
-Iman Schrock and Pablo Etcheverry ran the implementation against a
-pinned commit and reported defects that shaped this document. Iman
-Schrock found the extract-binding defects and proposed their repair,
-asked whether the profile should accept a pinned witness key, and
-corrected this document's description of what its continuous
-integration measures. He is also the author of {{SCHROCK}}, cited here
-as adjacent work, and the reader whose independent implementation of
-the Signed Statement identity is noted in {{impl-status}}; he asked for
-it to be kept separate from any cross-implementation claim about
-Cedulon, and that separation is his and is recorded here as he stated
-it. Pablo Etcheverry found that a repeated reference hid the
-unaccounted amount, ran the suite on a platform its author had not,
-and found that nothing compared a settlement's clock to the clock of
-the decision that authorized it.
-
-Nicholas Templeman ran the suite from a clean clone, corrected two
-claims written about that run, and classified his own run as a
-repetition of the author's checks rather than an independent
-implementation. Walter Hawkins did not run it; he pressed for the run
-to be stated precisely enough to be repeatable.
-
-Tiago Pinto ran the Appendix A vectors in an independent toolchain
-before reading the text, confirmed the signatures, the SPKI-derived
-`kid`, and deterministic re-encoding byte for byte, and listed the
-places where an independent implementation could not be built from
-the text. The witness tiers, the key-resolution rule, the extract
-shape, issuer order, the boundary allowance, and the countersignature
-and delivery bindings follow that list, and {{presentation}} answers a
-later point of his. He consented to that run being recorded as the
-first run of these vectors outside the companion codebase and not as
-an independent implementation.
-
-Steven Mih and Anton Sokolov published the canonicalization vectors of
-{{CPB}}; running them through this profile's {{RFC8785}} encoder put
-the I-JSON precondition on the page as a rule.
-
-None of them reviewed this text, and any error in it is the author's.
-
-Field survey notes and the informative threat-model narrative in the
-companion repository helped shape the requirement identifiers used
-here. Those identifiers are defined in {{security}} and, for T11, in
-{{CEDULON-CHECKPOINT}}.
-
-# Appendix A. Test Vectors {#vectors}
-{:numbered="false"}
+# Test Vectors {#vectors}
 
 These vectors use the RFC 8032 Section 7.1 TEST 1 secret key seed
 (fixture only; never a production key). Hex is lowercase.
@@ -3012,8 +2965,7 @@ COSE_Sign1 hex (whitespace ignored):
 ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
 ~~~~
 
-# Appendix B. Finding Codes {#finding-code-table}
-{:numbered="false"}
+# Finding Codes {#finding-code-table}
 
 | Code | Effect | Meaning |
 |---|---|---|
@@ -3088,8 +3040,7 @@ report. The reference implementation uses these:
 | renamed-settlement-ref, -amount, -currency, -timestampMs | A settlement record lacks a required member, carries it under no recognised name, or carries it as the wrong JSON type. `renamed-settlement-timestampMs` is a missing `timestampMs` or one that is not a JSON number, including the string `"5"`. An `amount` outside `0|[1-9][0-9]*` is `renamed-settlement-amount` |
 | malformed-settlement-timestampMs, malformed-settlement-beneficiary | `malformed-settlement-timestampMs` is a timestamp that is not a safe integer. A declared `beneficiary` that is not a string is `malformed-settlement-beneficiary` |
 
-# Appendix C. Worked Example: A 10.00 TRY Spend {#example}
-{:numbered="false"}
+# Worked Example: A 10.00 TRY Spend {#example}
 
 This appendix is informative. An agent pays 10.00 Turkish lira (TRY)
 for a file. Amounts are integer minor units, so the amount is `1000`.
@@ -3146,3 +3097,55 @@ the line was transcribed from it, so under this document the result
 would be conditional (`unauthenticated-extract`). The line also did not
 carry the spend reference, because the platform billed under its own
 descriptor, so the match rested on amount, currency and date alone.
+
+# Acknowledgments
+{:numbered="false"}
+
+Vernon Wharff showed that the object carrying the checkpoint guarantee
+was neither profiled for registration nor read during verification,
+and asked whether a recorded checkpoint absent from the chain deserves
+its own identifier. Iman Schrock confirmed that finding independently
+and drew its boundary.
+
+Iman Schrock and Pablo Etcheverry ran the implementation against a
+pinned commit and reported defects that shaped this document. Iman
+Schrock found the extract-binding defects and proposed their repair,
+asked whether the profile should accept a pinned witness key, and
+corrected this document's description of what its continuous
+integration measures. He is also the author of {{SCHROCK}}, cited here
+as adjacent work, and the reader whose independent implementation of
+the Signed Statement identity is noted in {{impl-status}}; he asked for
+it to be kept separate from any cross-implementation claim about
+Cedulon, and that separation is his and is recorded here as he stated
+it. Pablo Etcheverry found that a repeated reference hid the
+unaccounted amount, ran the suite on a platform its author had not,
+and found that nothing compared a settlement's clock to the clock of
+the decision that authorized it.
+
+Nicholas Templeman ran the suite from a clean clone, corrected two
+claims written about that run, and classified his own run as a
+repetition of the author's checks rather than an independent
+implementation. Walter Hawkins did not run it; he pressed for the run
+to be stated precisely enough to be repeatable.
+
+Tiago Pinto ran the Appendix A vectors in an independent toolchain
+before reading the text, confirmed the signatures, the SPKI-derived
+`kid`, and deterministic re-encoding byte for byte, and listed the
+places where an independent implementation could not be built from
+the text. The witness tiers, the key-resolution rule, the extract
+shape, issuer order, the boundary allowance, and the countersignature
+and delivery bindings follow that list, and {{presentation}} answers a
+later point of his. He consented to that run being recorded as the
+first run of these vectors outside the companion codebase and not as
+an independent implementation.
+
+Steven Mih and Anton Sokolov published the canonicalization vectors of
+{{CPB}}; running them through this profile's {{RFC8785}} encoder put
+the I-JSON precondition on the page as a rule.
+
+None of them reviewed this text, and any error in it is the author's.
+
+Field survey notes and the informative threat-model narrative in the
+companion repository helped shape the requirement identifiers used
+here. Those identifiers are defined in {{security}} and, for T11, in
+{{CEDULON-CHECKPOINT}}.

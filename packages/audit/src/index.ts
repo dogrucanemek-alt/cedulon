@@ -1656,7 +1656,7 @@ function findCountersignFindings(input: {
     : undefined;
   // A receipt that names no manifest, or another one, made no promise about
   // this one's acceptance criteria.
-  const namedHash = input.manifest ? manifestHash(input.manifest) : null;
+  const namedHash = input.manifest ? manifestHashIfReadable(input.manifest) : null;
   if (typeof acceptance === "string") {
     for (const r of input.receipts) {
       if (!approved.has(r)) {

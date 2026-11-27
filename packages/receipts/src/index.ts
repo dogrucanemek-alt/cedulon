@@ -216,6 +216,9 @@ export function receiptEncodeRefusal(signed: SignedReceipt): string | null {
  * signature text, so a second spelling would be a second identity.
  */
 export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
+  // The carried PEM is unsigned. A non-string value differs; it must not throw
+  // before the signature question is asked.
+  if (typeof signed.publicKeyPem !== "string") return false;
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
     return false;
   }
@@ -267,6 +270,9 @@ export function signReceiptCose(
 }
 
 export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
+  // The carried PEM is unsigned. A non-string value differs; it must not throw
+  // before the signature question is asked.
+  if (typeof signed.publicKeyPem !== "string") return false;
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
     return false;
   }
