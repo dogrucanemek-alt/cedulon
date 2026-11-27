@@ -15,9 +15,9 @@ import { TEST_HASH } from "./hash-fixtures.ts";
  * Missing, null, a number, an empty string, or garbage is the same named
  * result as a value that differs, under a usable pin, no pin, and an
  * unreadable pin. It is not presented-object-malformed. Spend Receipt
- * claims are the exception the table names: without a usable issuer pin
- * those shapes do not carry every finding a differing claims object does.
- * The rows are the table in {{presentation}}.
+ * claims are named per claim. With no usable issuer pin the findings
+ * depend on which claim differs, and a non-object claims value is the
+ * payer row. The row names are the table in {{presentation}}.
  */
 const H = 3_600_000;
 const S0 = 1_700_000_000_000;
@@ -203,9 +203,23 @@ describe("unsigned member shape", () => {
       differs: unknown;
     };
 
+    const { payer: _dropPayer, ...claimsWithoutPayer } = r1.claims;
     const rows: Row[] = [
       { row: "Spend Receipt publicKeyPem", input: base, slot: "receipts", key: "publicKeyPem", differs: other.publicKeyPem },
-      { row: "Spend Receipt claims", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, amount: "2" } },
+      { row: "Spend Receipt claims amount or currency / amount", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, amount: "2" } },
+      { row: "Spend Receipt claims amount or currency / currency", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, currency: "EUR" } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / payer", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, payer: "other-payer" } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / payee", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, payee: "other-payee" } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / nonce", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, nonce: "zz".padEnd(16, "-") } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / timestampMs", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, timestampMs: r1.claims.timestampMs + 1 } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / policyHash", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, policyHash: "ab".repeat(32) } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / manifestHash", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, manifestHash: "cd".repeat(32), noManifest: false } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / noManifest", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, noManifest: false } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / extra", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, extra: 1 } },
+      { row: "Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest, or a member added or removed / removed", input: base, slot: "receipts", key: "claims", differs: claimsWithoutPayer },
+      { row: "Spend Receipt claims x402PaymentRef", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, x402PaymentRef: "ref-other" } },
+      { row: "Spend Receipt claims outcome", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, outcome: "aborted" } },
+      { row: "Spend Receipt claims prevReceiptHash", input: base, slot: "receipts", key: "claims", differs: { ...r1.claims, prevReceiptHash: "ef".repeat(32) } },
       { row: "Spend Receipt signature", input: base, slot: "receipts", key: "signature", differs: "AAAA" },
       { row: "Epoch checkpoint publicKeyPem", input: base, slot: "checkpoints", key: "publicKeyPem", differs: other.publicKeyPem },
       { row: "Epoch checkpoint claims", input: base, slot: "checkpoints", key: "claims", differs: { ...cp.claims, receiptCount: cp.claims.receiptCount + 1 } },
@@ -259,6 +273,17 @@ describe("unsigned member shape", () => {
           }
         }
       }
+    }
+    const upperManifest = { ...manifest, coseHex: manifest.coseHex.toUpperCase() };
+    const unreadablePublisher = audit({
+      ...manifested,
+      manifest: upperManifest,
+      manifestTrust: { publicKeyPem: "garbage" },
+    });
+    const manifestDetail =
+      unreadablePublisher.findings.find((f) => f.code === "trust-key-unreadable" && f.id === "manifest")?.detail ?? "";
+    if (!/hex-not-lowercase/.test(manifestDetail)) {
+      failures.push(`unreadable publisher pin did not name the manifest coseHex refusal: ${manifestDetail}`);
     }
     assert.deepEqual(failures, [], failures.join("\n"));
   });
@@ -314,27 +339,46 @@ function applyPin(input: AuditInput, kind: PinKind, state: PinState): AuditInput
 
 /** Finding codes the presentation table names where the pin states differ. */
 function claimsFindings(row: string, pin: PinState): { differs: string[]; shape: string[] } | null {
-  if (row === "Spend Receipt claims") {
-    if (pin === "usable") {
-      const differs = [
-        "checkpoint-head-mismatch",
-        "checkpoint-total-mismatch",
-        "checkpoint-total-mismatch",
-        "receipt-chain-break",
-        "settlement-without-receipt",
-      ];
-      return { differs, shape: differs };
-    }
-    if (pin === "none") {
-      return {
-        differs: ["checkpoint-total-mismatch", "receipt-chain-break", "settlement-mismatch"],
-        shape: ["receipt-chain-break"],
-      };
-    }
-    return {
-      differs: ["checkpoint-total-mismatch", "settlement-without-receipt", "trust-key-unreadable"],
-      shape: ["settlement-without-receipt", "trust-key-unreadable"],
-    };
+  const usable = [
+    "checkpoint-head-mismatch",
+    "checkpoint-total-mismatch",
+    "checkpoint-total-mismatch",
+    "receipt-chain-break",
+    "settlement-without-receipt",
+  ];
+  const shapeNone = ["receipt-chain-break"];
+  const shapeUnreadable = ["settlement-without-receipt", "trust-key-unreadable"];
+  const spend = (differsNone: string[], differsUnreadable: string[]) => {
+    if (pin === "usable") return { differs: usable, shape: usable };
+    if (pin === "none") return { differs: differsNone, shape: shapeNone };
+    return { differs: differsUnreadable, shape: shapeUnreadable };
+  };
+  if (row.startsWith("Spend Receipt claims amount or currency")) {
+    return spend(
+      ["checkpoint-total-mismatch", "receipt-chain-break", "settlement-mismatch"],
+      ["checkpoint-total-mismatch", "settlement-without-receipt", "trust-key-unreadable"],
+    );
+  }
+  if (row.startsWith("Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest")) {
+    return spend(shapeNone, shapeUnreadable);
+  }
+  if (row.startsWith("Spend Receipt claims x402PaymentRef")) {
+    return spend(
+      ["receipt-chain-break", "receipt-without-settlement", "settlement-without-receipt"],
+      shapeUnreadable,
+    );
+  }
+  if (row.startsWith("Spend Receipt claims outcome")) {
+    return spend(
+      ["checkpoint-total-mismatch", "receipt-chain-break", "settlement-without-receipt"],
+      ["checkpoint-total-mismatch", "settlement-without-receipt", "trust-key-unreadable"],
+    );
+  }
+  if (row.startsWith("Spend Receipt claims prevReceiptHash")) {
+    return spend(
+      ["checkpoint-head-mismatch", "receipt-chain-break"],
+      ["checkpoint-head-mismatch", "settlement-without-receipt", "trust-key-unreadable"],
+    );
   }
   if (row === "Epoch checkpoint claims") {
     if (pin === "usable") {

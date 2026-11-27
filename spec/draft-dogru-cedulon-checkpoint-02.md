@@ -585,7 +585,7 @@ appear in operator-facing output (`MUST-T10-14`).
 
 | Code | Effect | Meaning |
 |---|---|---|
-| checkpoint-total-mismatch | audit fails | Totals, count, signature, or checkpoint chain failed. A decoder refusal can ride on this code. An anchor the decoder refused is this code. Under a usable pin a main checkpoint that does not verify is `issuer-key-mismatch` and never reaches the totals comparison. A pin-matching anchor with no following checkpoint is `window-coverage`, identified by `anchor`. `malformed-amount` is reported even when the signed totals are null |
+| checkpoint-total-mismatch | audit fails | Totals, count, signature, or checkpoint chain failed. A decoder refusal can ride on this code. Under a usable issuer pin an anchor the decoder refused by name is this code. With no usable pin the anchor is not read. Under a usable pin a main checkpoint that does not verify is `issuer-key-mismatch` and never reaches the totals comparison. A pin-matching anchor with no following checkpoint is `window-coverage`, identified by `anchor`. `malformed-amount` is reported even when the signed totals are null |
 | checkpoint-head-mismatch | audit fails | `chainHeadHash` is not the last link, in issuer order, of the chain inside the window, or the expected head could not be computed at all because the last receipt on the chain refused canonical encoding; the refusal is named and is not a signature verdict |
 | equivocation | audit fails | Two distinct hashes for one epoch |
 | window-coverage | audit fails | Gap, overlap, or non-adjacent / non-consecutive windows; also an anchor that does not meet the checkpoint with the lowest epoch in the working set, identified by `anchor` ({{genesis}}) |
@@ -680,11 +680,7 @@ set.
 A usable issuer pin attests objects that verify under it. No pin at
 all uses the diagnostic set: presented objects whose signatures are
 checked against the keys they carry. A pin that cannot be read
-attests nothing. Step 6 reads the diagnostic set. Under a pin that
-cannot be read, a presented checkpoint with no surviving record is
-still `checkpoint-not-anchored`, and a record that matches one is not
-counted as unattributable. 0.18.0 gave step 6 the attested set, which
-is empty there. The receipt chain walk then walks an empty coverage list,
+attests nothing. The receipt chain walk then walks an empty coverage list,
 so some decoder refusals are never named. The walk reports the first
 break and stops. More than ten foreign receipts collapse under one
 `issuer-key-mismatch`, and the individual refusal names are not
@@ -720,8 +716,8 @@ pin the checkpoint also leaves the coverage set as `issuer-key-mismatch`,
 and the detail names the grammar of the presented claims when those
 claims are outside it; receipts of its window can be
 `window-coverage`. With no issuer pin the checkpoint chain walk can
-report `checkpoint-total-mismatch`. On an anchor the same grammar is
-`issuer-key-mismatch`, identified by `anchor`. 0.18.0 accepted such an
+report `checkpoint-total-mismatch`. Under a usable issuer pin, on an
+anchor the same grammar is `issuer-key-mismatch`, identified by `anchor`. 0.18.0 accepted such an
 anchor; the report carried the malformed-hash finding and, for a head
 outside the grammar where the following window held a receipt, `receipt-chain-break` and
 `checkpoint-head-mismatch` on the following window. A top-level
@@ -737,7 +733,11 @@ window coverage to receipts that walk could not place. Totals
 compare the exact decimal text, so the text `01` is not the text
 `1`.
 
-Step 6 anchors a checkpoint whose hash matches a surviving record.
+Step 6 reads the diagnostic set. Under a pin that
+cannot be read, a presented checkpoint with no surviving record is
+still `checkpoint-not-anchored`, and a record that matches one is not
+counted as unattributable. 0.18.0 gave step 6 the attested set, which
+is empty there. Step 6 anchors a checkpoint whose hash matches a surviving record.
 Only an unattributable record with no counterpart in the working set
 or the anchor of step 6 is counted, and those records share one
 warning. Matching hashes
@@ -780,7 +780,7 @@ pins.
 - The checkpoint steps do not consume the core ref index; epoch succession and window adjacency are stated in step 2.
 - endMs less than or equal to startMs is not window-coverage by itself.
 - A body that does not verify under the issuer root has no owner the witness step may name.
-- The error table names decoder refusals on checkpoint-total-mismatch, a usable-pin decoder refusal as issuer-key-mismatch, an anchor decoder refusal as checkpoint-total-mismatch, a pin-matching anchor with no follower as window-coverage, malformed-amount when totals are null, and a tier-2 failure despite a matching root.
+- The error table names decoder refusals on checkpoint-total-mismatch, a usable-pin decoder refusal as issuer-key-mismatch, under a usable issuer pin an anchor the decoder refused by name as checkpoint-total-mismatch (with no usable pin the anchor is not read), a pin-matching anchor with no follower as window-coverage, malformed-amount when totals are null, and a tier-2 failure despite a matching root.
 - Revocation is the pin-set holder's job; the audit sees the pin set it is given.
 - An empty epoch does not carry the previous receipt head.
 - The three pin states select different sets; the chain walk reports the first break; more than ten foreign receipts collapse under one issuer-key-mismatch.

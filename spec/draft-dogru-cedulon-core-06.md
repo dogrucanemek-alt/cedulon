@@ -809,11 +809,16 @@ That result is not `presented-object-malformed`. Where these shapes
 do not share the findings of a member that differs, the row names
 each pin state: a usable pin, no pin, and a pin that cannot be read.
 The pin the verifier holds is not otherwise a row of this table.
+A row that does not state a pin state is the result under a usable pin.
 
 | Object | Unsigned member | Result when the member differs or has one of those shapes |
 |---|---|---|
 | Spend Receipt | `publicKeyPem` | `carried-key-mismatch`, a warning; the receipt stays attested |
-| Spend Receipt | `claims` | Under a usable issuer pin, the receipt does not verify, and these shapes share the findings of a claims value that differs. With no issuer pin, a claims value that differs is `settlement-mismatch`, `receipt-chain-break`, and `checkpoint-total-mismatch`; these shapes are `receipt-chain-break` only. Both fail the audit. With an issuer pin that cannot be read, a claims value that differs is `trust-key-unreadable`, `settlement-without-receipt`, and `checkpoint-total-mismatch`; these shapes are `trust-key-unreadable` and `settlement-without-receipt` |
+| Spend Receipt | `claims` `amount` or `currency` | Under a usable issuer pin the receipt does not verify: `settlement-without-receipt`, `receipt-chain-break`, `checkpoint-total-mismatch`, and `checkpoint-head-mismatch`. With no issuer pin: `settlement-mismatch`, `receipt-chain-break`, and `checkpoint-total-mismatch`. With an issuer pin that cannot be read: `trust-key-unreadable`, `settlement-without-receipt`, and `checkpoint-total-mismatch`. Each of these fails the audit |
+| Spend Receipt | `claims` `payer`, `payee`, `nonce`, `timestampMs`, `policyHash`, `manifestHash`, or `noManifest`, or a member added or removed | Under a usable issuer pin, the same findings as an `amount` or `currency` difference. With no issuer pin: `receipt-chain-break` only. With an issuer pin that cannot be read: `trust-key-unreadable` and `settlement-without-receipt`. A `timestampMs` in this row stays inside the checkpoint window. A `claims` value that is missing, null, a number, an empty string, or other text is this row |
+| Spend Receipt | `claims` `x402PaymentRef` | Under a usable issuer pin, the same findings as an `amount` or `currency` difference. With no issuer pin: `settlement-without-receipt`, `receipt-without-settlement`, and `receipt-chain-break`. With an issuer pin that cannot be read: `trust-key-unreadable` and `settlement-without-receipt` |
+| Spend Receipt | `claims` `outcome` | Under a usable issuer pin, the same findings as an `amount` or `currency` difference. With no issuer pin: `settlement-without-receipt`, `receipt-chain-break`, and `checkpoint-total-mismatch`. With an issuer pin that cannot be read: `trust-key-unreadable`, `settlement-without-receipt`, and `checkpoint-total-mismatch` |
+| Spend Receipt | `claims` `prevReceiptHash` | Under a usable issuer pin, the same findings as an `amount` or `currency` difference. With no issuer pin: `receipt-chain-break` and `checkpoint-head-mismatch`. With an issuer pin that cannot be read: `trust-key-unreadable`, `settlement-without-receipt`, and `checkpoint-head-mismatch` |
 | Spend Receipt | `signature` | the copy is not an acceptance condition; the verdict is unchanged |
 | Epoch checkpoint | `publicKeyPem` | `carried-key-mismatch`, a warning; the checkpoint stays attested |
 | Epoch checkpoint | `claims` | Under a usable issuer pin, the checkpoint does not verify (`issuer-key-mismatch`, and the receipt is outside the window), and these shapes share that result. With no issuer pin, these shapes and a claims value that differs are `checkpoint-total-mismatch`. With an issuer pin that cannot be read, they are `trust-key-unreadable`, `settlement-without-receipt`, and `checkpoint-total-mismatch` |
@@ -823,7 +828,7 @@ The pin the verifier holds is not otherwise a row of this table.
 | Trade Manifest | `publicKeyPem` | `carried-key-mismatch`, a warning; the manifest stays attributed |
 | Trade Manifest | `body` | `manifest-body-mismatch`, a warning; the terms stay the payload |
 | Trade Manifest | `signature` | the copy is not an acceptance condition; the verdict is unchanged |
-| Trade Manifest | `coseHex` | `manifest-key-mismatch` when those octets are not a signature that verifies under the pin. With no publisher pin, a missing or null `coseHex` is `unauthenticated-manifest`, the same named result as other `coseHex` text, not `presented-object-malformed`. With a publisher pin that cannot be read, a missing, null, or non-hex `coseHex` is `trust-key-unreadable`, the same named result as other `coseHex` text, not `presented-object-malformed` |
+| Trade Manifest | `coseHex` | `manifest-key-mismatch` when those octets are not a signature that verifies under the pin. With no publisher pin, a missing or null `coseHex` is `unauthenticated-manifest`, the same named result as other `coseHex` text, not `presented-object-malformed`. With a publisher pin that cannot be read, a missing, null, or non-hex `coseHex` is `trust-key-unreadable`, the same code as other `coseHex` text, not `presented-object-malformed`, and a named refusal of those octets is named in that finding's detail |
 | Rail Extract | `publicKeyPem` | `extract-key-mismatch`; the rows are not reconciled |
 | Rail Extract | `signature` | `extract-key-mismatch` |
 | Witness receipt | `issuerPublicKeyPem` | the receipt does not verify |
@@ -872,7 +877,8 @@ fixed here. A presented object is a JSON object, encoded as in
   the signed object; `claims` or `body` MUST equal the claim set
   decoded from them (`MUST-T4-2`). A Spend Receipt or an epoch
   checkpoint does not verify when the presented claims differ from
-  that map. A Trade Manifest does not: a presented `body` that
+  that map. A Spend Receipt `claims` value that is not an object does
+  not verify either. A Trade Manifest does not: a presented `body` that
   differs, while the COSE signature verifies under the publisher pin,
   is the warning `manifest-body-mismatch`, the manifest stays
   attributed, and the terms are the payload. With no pin that
@@ -1393,7 +1399,8 @@ rather than as a mismatch, on the same terms as `MUST-T4-11`. Under a
 pin that cannot be read, the terms and the hash grammar continue to
 be read from the payload. A `coseHex` that is missing, null, or not
 hex leaves this report in place; it is not
-`presented-object-malformed`. A
+`presented-object-malformed`. A named refusal of that `coseHex` is
+named in the detail. A
 manifest whose COSE signature does not verify against a readable
 pin MUST be reported as `manifest-key-mismatch` and MUST fail the
 audit. A named refusal of that object is the same code, and the
@@ -2527,7 +2534,9 @@ chain walk returns the first break. More than ten foreign receipts
 collapse under one `issuer-key-mismatch`, and the individual refusal
 names are not repeated. Under a fully unreadable issuer pin the
 chain walks an empty coverage list, so some decoder refusals are
-never named.
+never named. A Trade Manifest `coseHex` the decoder refuses by name
+is still named: under a publisher pin that cannot be read the name
+is in the `trust-key-unreadable` detail.
 
 A pinless anchor is ignored on this revision, and the chain break is
 reported. Its presented hash claims are still held to the grammar. Version 0.18.0 used a valid-looking pinless anchor. This
@@ -2583,11 +2592,11 @@ The codes of Appendix B are the core algorithm's.
 - A rail signature is checked against the carried Ed25519 key, and a carried key that differs from the pin is `extract-key-mismatch` with the rows not reconciled, even when the bytes would verify under the pin.
 - A rail key that is not Ed25519 does not verify.
 - PEM and bare base64 SubjectPublicKeyInfo of the same Ed25519 key verify the same COSE object.
-- For a Spend Receipt, an epoch checkpoint, a countersignature, and a Trade Manifest, the audit verifies the COSE under the pin and a differing carried key is `carried-key-mismatch`. A missing, null, or non-text carried key is that same warning, not `presented-object-malformed`. A Rail Extract key in any of those shapes is `extract-key-mismatch`. A witness receipt requires the carried SubjectPublicKeyInfo to equal the pin.
+- For a Spend Receipt, an epoch checkpoint, a countersignature, and a Trade Manifest, the audit verifies the COSE under the pin and a differing carried key is `carried-key-mismatch`. A missing, null, or non-text carried key is that same warning, not `presented-object-malformed`. A Rail Extract key in any of those shapes is `extract-key-mismatch` under a usable rail pin. A witness receipt requires the carried SubjectPublicKeyInfo to equal the pin.
 - A countersignature that verifies under the pinned payee key stays approval when the carried PEM is rewritten; the rewrite is `carried-key-mismatch` and is not `countersign-missing`.
 - A countersignature that fails the pin and verifies under the carried key is `countersign-key-mismatch` and is not approval; failing both is `countersign-bad`.
 - `deliveredHash` is compared with the acceptance hash in the manifest COSE payload. Where a publisher pin is held, both ends were checked under a signature. Where no pin is held, the manifest signature is not checked and the hash is still read from the payload the receipt's `manifestHash` names. A JSON body that differs does not raise `delivery-mismatch` or `manifest-terms-mismatch`.
-- Under a publisher pin, a JSON body that differs from the COSE payload is `manifest-body-mismatch`, a warning, and the manifest stays attributed. The three unsigned surfaces are the carried PEM (`carried-key-mismatch`), the JSON body (`manifest-body-mismatch`; the terms and the hash grammar are the payload), and `coseHex` (`manifest-key-mismatch` when the signature does not verify or a named refusal rejects the object; the refusal is named in the detail). With no pin the body difference is not reported, nor is the content type read. The hash grammar is skipped when the payload does not decode or the pin refuses the manifest. With no publisher pin, a missing or null `coseHex` is `unauthenticated-manifest`. With a publisher pin that cannot be read, a missing, null, or non-hex `coseHex` is `trust-key-unreadable`. Neither is `presented-object-malformed`.
+- Under a publisher pin, a JSON body that differs from the COSE payload is `manifest-body-mismatch`, a warning, and the manifest stays attributed. The three unsigned surfaces are the carried PEM (`carried-key-mismatch`), the JSON body (`manifest-body-mismatch`; the terms and the hash grammar are the payload), and `coseHex` (`manifest-key-mismatch` when the signature does not verify or a named refusal rejects the object; the refusal is named in the detail). With no pin the body difference is not reported, nor is the content type read. The hash grammar is skipped when the payload does not decode or the pin refuses the manifest. With no publisher pin, a missing or null `coseHex` is `unauthenticated-manifest`. With a publisher pin that cannot be read, a missing, null, or non-hex `coseHex` is `trust-key-unreadable`, and a named refusal of those octets is named in that finding's detail. Neither is `presented-object-malformed`.
 - A malformed hash fails the audit and does not remove the receipt from the match set. On a checkpoint the same grammar removes the object from the working set.
 - `encoding` is an acceptance condition of a Spend Receipt (`receipt-not-cose`) and is not read on a checkpoint, a manifest, or a Decision Token. An outer signature copy is not an acceptance condition; unpadded base64 still verifies.
 - A high surrogate that is the last code unit is `lone-surrogate`.

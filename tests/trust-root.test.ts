@@ -17,7 +17,9 @@ import {
   receiptHash,
   signReceipt,
   verifyReceipt,
+  verifyReceiptCose,
   verifyReceiptJson,
+  verifyReceiptUnderPin,
   type SignedReceipt,
 } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
@@ -293,6 +295,14 @@ describe("issuer trust root", () => {
         false,
         `token pem ${String(bad)}`,
       );
+    }
+    for (const bad of [undefined, null] as const) {
+      const stripped = { ...good, claims: bad } as unknown as SignedReceipt;
+      assert.equal(verifyReceipt(stripped, honest.publicKeyPem), false, `receipt claims ${String(bad)}`);
+      assert.equal(verifyReceipt(stripped), false, `receipt claims unpinned ${String(bad)}`);
+      assert.equal(verifyReceiptCose(stripped, honest.publicKeyPem), false, `receipt cose claims ${String(bad)}`);
+      assert.equal(verifyReceiptJson(stripped, honest.publicKeyPem), false, `receipt json claims ${String(bad)}`);
+      assert.equal(verifyReceiptUnderPin(stripped, honest.publicKeyPem), false, `receipt pin claims ${String(bad)}`);
     }
   });
 });

@@ -2181,12 +2181,15 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     } else {
       const { usable: manifestDers, unreadable } = pinnedKeys(input.manifestTrust.publicKeyPem);
       if (unreadable > 0 || manifestDers.length === 0) {
+        const refusal = manifestDers.length === 0 ? coseDecodeRefusalHex(input.manifest.coseHex) : null;
         findings.push({
           code: "trust-key-unreadable",
           id: "manifest",
           detail:
             manifestDers.length === 0
-              ? "no pinned manifest key could be read as a public key; supply PEM or base64 SPKI"
+              ? refusal !== null
+                ? `no pinned manifest key could be read as a public key; supply PEM or base64 SPKI; the presented Trade Manifest was refused: ${refusal} - a named refusal of the presented object, not a key verdict`
+                : "no pinned manifest key could be read as a public key; supply PEM or base64 SPKI"
               : `${unreadable} of the pinned manifest keys could not be read as a public key; the rest are still in use`,
         });
       }

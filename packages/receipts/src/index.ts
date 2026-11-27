@@ -209,6 +209,11 @@ export function receiptEncodeRefusal(signed: SignedReceipt): string | null {
   return jcsEncodeRefusal(signed.claims);
 }
 
+/** Missing or null claims are unverifiable. Reading them must not throw. */
+function presentedClaimsAreObject(claims: unknown): boolean {
+  return claims !== null && typeof claims === "object";
+}
+
 /**
  * @deprecated The JSON encoding is outside the core profile (MUST-T4-1);
  * the profile's verifiers refuse it as receipt-not-cose. Only the padded
@@ -222,6 +227,7 @@ export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: 
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
     return false;
   }
+  if (!presentedClaimsAreObject(signed.claims)) return false;
   if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
     return false;
   }
@@ -279,6 +285,7 @@ export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: 
   if (!signed.coseHex) {
     return false;
   }
+  if (!presentedClaimsAreObject(signed.claims)) return false;
   if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
     return false;
   }
@@ -378,6 +385,7 @@ export function verifyReceiptUnderPin(signed: SignedReceipt, pinPem: string): bo
   if (signed.encoding !== "cose") {
     return false;
   }
+  if (!presentedClaimsAreObject(signed.claims)) return false;
   if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
     return false;
   }
