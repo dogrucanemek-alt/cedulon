@@ -1,7 +1,9 @@
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -378,13 +380,22 @@ function place(input: AuditInput, slot: string, value: Record<string, unknown>):
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+/** Compare draft text with generator text after both are LF. */
+function lf(text: string): string {
+  return text.replace(/\r\n/g, "\n");
+}
+
+function draft(name: string): string {
+  return lf(readFileSync(join(root, "spec", name), "utf8"));
+}
+
 describe("generated draft tables", () => {
   it("the text between the markers is the table the reference cases print now", () => {
-    const core = readFileSync(join(root, "spec", "draft-dogru-cedulon-core-06.md"), "utf8");
-    const checkpoint = readFileSync(join(root, "spec", "draft-dogru-cedulon-checkpoint-02.md"), "utf8");
-    assert.equal(betweenMarkers(core, MARKERS.unsigned[0], MARKERS.unsigned[1]), unsignedSurfacesTable());
-    assert.equal(betweenMarkers(core, MARKERS.claims[0], MARKERS.claims[1]), claimsRowsTable());
-    assert.equal(betweenMarkers(checkpoint, MARKERS.diagnostic[0], MARKERS.diagnostic[1]), diagnosticCellsTable());
+    const core = draft("draft-dogru-cedulon-core-06.md");
+    const checkpoint = draft("draft-dogru-cedulon-checkpoint-02.md");
+    assert.equal(lf(betweenMarkers(core, MARKERS.unsigned[0], MARKERS.unsigned[1])), lf(unsignedSurfacesTable()));
+    assert.equal(lf(betweenMarkers(core, MARKERS.claims[0], MARKERS.claims[1])), lf(claimsRowsTable()));
+    assert.equal(lf(betweenMarkers(checkpoint, MARKERS.diagnostic[0], MARKERS.diagnostic[1])), lf(diagnosticCellsTable()));
     assert.equal(unsignedSurfacesTable().includes("presented-object-malformed"), false);
     assert.equal(claimsRowsTable().includes("presented-object-malformed"), false);
     assert.equal(diagnosticCellsTable().includes("presented-object-malformed"), false);
@@ -396,4 +407,111 @@ describe("generated draft tables", () => {
     assert.match(checkpoint, /A report MUST NOT be read as settling suppression when no witness was consulted/);
     assert.equal(checkpoint.includes("MUST NOT present a completeness guarantee as settling suppression"), false);
   });
+
+  it("the guarantee list is the set reportGuarantee uses", () => {
+    const source = readFileSync(join(root, "packages", "audit", "src", "index.ts"), "utf8");
+    const start = source.indexOf("function reportGuarantee");
+    const end = source.indexOf("function reportSummary", start);
+    assert.ok(start > 0 && end > start, "reportGuarantee was not found");
+    const codes = [...source.slice(start, end).matchAll(/f\.code === "([^"]+)"/g)].map((match) => match[1]).sort();
+    const core = draft("draft-dogru-cedulon-core-06.md");
+    const sentence = core.match(/A finding that blocks an unconditional guarantee is([\s\S]*?)\./);
+    assert.ok(sentence, "the guarantee sentence is missing");
+    const listed = [...sentence[1].matchAll(/`([a-z0-9-]+)`/g)].map((match) => match[1]).sort();
+    assert.deepEqual(listed, codes);
+    assert.match(core, /issuer-key-mismatch \| audit fails \|[\s\S]*?also prevents an unconditional guarantee/);
+    assert.match(core, /none of the findings named above/);
+  });
+
+  it("an unreadable payee pin tries the carried key", () => {
+    const r1 = spend("n1", "ref-1", S0 + 600_000, null);
+    const cs = counterSign(r1, payee.privateKeyPem, payee.publicKeyPem);
+    const base: AuditInput = {
+      receipts: [cs],
+      checkpoints: [checkpointOf(0, [cs], S0, S0 + H, null)],
+      extract: extractOf(S0, S0 + H, "ref-1", S0 + 600_000),
+      trust,
+      issuerTrust: { publicKeyPem: issuer.publicKeyPem },
+      payeeTrust: { "payee-1": "garbage" },
+    };
+    const codes = (receipt: typeof cs) => {
+      const report = audit({ ...base, receipts: [receipt] });
+      assert.equal(report.ok, true);
+      assert.equal(report.guarantee, "conditional");
+      return report.warnings
+        .map((finding) => finding.code)
+        .filter((code) => code.startsWith("countersign-"))
+        .sort();
+    };
+    assert.deepEqual(codes(cs), ["countersign-key-mismatch", "countersign-missing"]);
+    assert.deepEqual(codes({ ...cs, payeePublicKeyPem: other.publicKeyPem }), ["countersign-bad", "countersign-missing"]);
+    assert.deepEqual(codes({ ...cs, payeePublicKeyPem: "garbage" }), ["countersign-bad", "countersign-missing"]);
+    const core = draft("draft-dogru-cedulon-core-06.md").replace(/\s+/g, " ");
+    assert.equal(core.includes("unread pin text"), false);
+    const clause =
+      /a signature that verifies under (?:it|the carried key) is `countersign-key-mismatch`, one that does not is `countersign-bad`/gi;
+    assert.equal((core.match(clause) ?? []).length, 2);
+  });
+
+  it("rendered drafts stay within 72 columns when kramdown-rfc and xml2rfc are present", () => {
+    const kramdown = findTool("kramdown-rfc");
+    const xml2rfc = findTool("xml2rfc");
+    if (!kramdown || !xml2rfc) return;
+    const dir = mkdtempSync(join(tmpdir(), "cedulon-render-"));
+    try {
+      for (const name of ["draft-dogru-cedulon-core-06.md", "draft-dogru-cedulon-checkpoint-02.md"]) {
+        const md = join(dir, name);
+        writeFileSync(md, draft(name));
+        const xml = join(dir, `${name}.xml`);
+        const v3 = join(dir, `${name}.v3.xml`);
+        const txt = join(dir, `${name}.txt`);
+        const kram = runTool(kramdown, [md]);
+        assert.equal(kram.status, 0, kram.stderr);
+        writeFileSync(xml, kram.stdout);
+        const converted = runTool(xml2rfc, ["--v2v3", xml, "-o", v3]);
+        assert.equal(converted.status, 0, converted.stderr);
+        const text = runTool(xml2rfc, ["--text", v3, "-o", txt]);
+        assert.equal(text.status, 0, text.stderr);
+        const rendered = readFileSync(txt, "utf8");
+        assert.equal(rendered.includes("[?]"), false, `${name} has an unresolved reference`);
+        assert.equal(/unresolved/i.test(text.stderr), false, text.stderr);
+        const long = rendered
+          .split(/\n/)
+          .map((line) => line.replace(/\r$/, ""))
+          .filter((line) => line.length > 72);
+        assert.deepEqual(
+          long.slice(0, 5).map((line) => `${line.length}:${line}`),
+          [],
+          `${name} has ${long.length} lines over 72`,
+        );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
+
+function findTool(name: string): string | null {
+  const suffixes = process.platform === "win32" ? ["", ".exe", ".bat", ".cmd"] : [""];
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (dir === "") continue;
+    for (const suffix of suffixes) {
+      const candidate = join(dir, name + suffix);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+function runTool(command: string, args: string[]): { status: number; stdout: string; stderr: string } {
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    shell: process.platform === "win32",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: `${result.stderr ?? ""}${result.error ? `\n${result.error.message}` : ""}`,
+  };
+}

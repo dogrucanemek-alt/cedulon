@@ -28,6 +28,7 @@ import {
   decodeCbor,
   decodeCoseSign1,
   encodeCbor,
+  encodeCoseSign1,
   hexToBytes,
   signCoseSign1,
 } from "@cedulon/cose";
@@ -43,15 +44,16 @@ export const MARKERS = {
   diagnostic: ["<!-- cedulon:generated-diagnostic-cells -->", "<!-- /cedulon:generated-diagnostic-cells -->"],
 } as const;
 
-/** Interior of a marker pair, without the blank lines that frame it. */
+/** Interior of a marker pair, LF, without the blank lines that frame it. */
 export function betweenMarkers(text: string, start: string, end: string): string {
-  const i = text.indexOf(start);
-  const j = text.indexOf(end, i + start.length);
+  const normalized = text.replace(/\r\n/g, "\n");
+  const i = normalized.indexOf(start);
+  const j = normalized.indexOf(end, i + start.length);
   if (i < 0 || j < 0) {
     throw new Error(`markers not found: ${start}`);
   }
-  let body = text.slice(i + start.length, j);
-  body = body.replace(/^(?:\r?\n)+/, "").replace(/(?:\r?\n)+$/, "");
+  let body = normalized.slice(i + start.length, j);
+  body = body.replace(/^\n+/, "").replace(/\n+$/, "");
   return body;
 }
 
@@ -85,7 +87,11 @@ function named(report: AuditReport): { ok: boolean; guarantee: string; findings:
 }
 
 function showId(id: string | undefined): id is string {
-  return id === "anchor" || id === "manifest" || (typeof id === "string" && id.startsWith("epoch-"));
+  return (
+    id === "anchor" ||
+    id === "manifest" ||
+    (typeof id === "string" && (id.startsWith("epoch-") || id.startsWith("checkpoint-chain-")))
+  );
 }
 
 /** One entry per code. Shown ids are anchor, manifest, or epoch. A finding with no such id stays as the bare code. */
@@ -209,6 +215,7 @@ type Surface = {
   key: string;
   differsLabel: string;
   differs: unknown;
+  extras?: Array<{ label: string; edit: (host: Record<string, unknown>) => Record<string, unknown> }>;
 };
 
 function unsignedCells(): Cell[] {
@@ -364,7 +371,24 @@ function unsignedCells(): Cell[] {
     { object: "Trade Manifest", member: "publicKeyPem", input: manifested, slot: "manifest", key: "publicKeyPem", differsLabel: "another key", differs: other.publicKeyPem },
     { object: "Trade Manifest", member: "body", input: manifested, slot: "manifest", key: "body", differsLabel: "amount 2", differs: { ...manifest.body, amount: "2" } },
     { object: "Trade Manifest", member: "signature", input: manifested, slot: "manifest", key: "signature", differsLabel: "other text", differs: "AAAA" },
-    { object: "Trade Manifest", member: "coseHex", input: manifested, slot: "manifest", key: "coseHex", differsLabel: "other text", differs: "ab" },
+    {
+      object: "Trade Manifest",
+      member: "coseHex",
+      input: manifested,
+      slot: "manifest",
+      key: "coseHex",
+      differsLabel: "other text",
+      differs: "ab",
+      extras: [
+        {
+          label: "signed by another key",
+          edit: (host) => {
+            const foreign = signManifest(manifest.body, other.privateKeyPem, publisher.publicKeyPem);
+            return { ...host, coseHex: foreign.coseHex, signature: foreign.signature };
+          },
+        },
+      ],
+    },
     { object: "Rail Extract", member: "publicKeyPem", input: base, slot: "extract", key: "publicKeyPem", differsLabel: "another key", differs: other.publicKeyPem },
     { object: "Rail Extract", member: "signature", input: base, slot: "extract", key: "signature", differsLabel: "other text", differs: "AAAA" },
     { object: "Witness receipt", member: "issuerPublicKeyPem", input: witnessed, slot: "witness", key: "issuerPublicKeyPem", differsLabel: "another key", differs: other.publicKeyPem },
@@ -384,14 +408,25 @@ function unsignedCells(): Cell[] {
     for (const pin of PINS) {
       const pinned = applyPin(row.input, kind, pin);
       const host = hostOf(pinned, row.slot);
-      for (const shape of ["differs" as const, ...SHAPES]) {
-        const label = shape === "differs" ? row.differsLabel : shape;
-        const got = run(place(pinned, row.slot, applyShape(host, row.key, shape, row.differs)));
+      for (const shape of ["differs" as const, ...SHAPES, "untouched" as const]) {
+        const label = shape === "untouched" ? "untouched" : shape === "differs" ? row.differsLabel : shape;
+        const next = shape === "untouched" ? host : applyShape(host, row.key, shape, row.differs);
+        const got = run(place(pinned, row.slot, next));
         cells.push({
           object: row.object,
           member: row.member,
           pin: `${kind} ${pin}`,
           value: label,
+          ...got,
+        });
+      }
+      for (const extra of row.extras ?? []) {
+        const got = run(place(pinned, row.slot, extra.edit(host)));
+        cells.push({
+          object: row.object,
+          member: row.member,
+          pin: `${kind} ${pin}`,
+          value: extra.label,
           ...got,
         });
       }
@@ -533,6 +568,13 @@ function claimsCells(): Cell[] {
   return cells;
 }
 
+function flipSignature(coseHex: string): string {
+  const msg = decodeCoseSign1(hexToBytes(coseHex));
+  const signature = Uint8Array.from(msg.signature);
+  signature[0] ^= 0xff;
+  return Buffer.from(encodeCoseSign1({ ...msg, signature })).toString("hex");
+}
+
 function resignHash(cp: SignedCheckpoint, label: number, value: string, key: "chainHeadHash" | "prevCheckpointHash", privateKeyPem: string): SignedCheckpoint {
   const msg = decodeCoseSign1(hexToBytes(cp.coseHex));
   const dm = asMap(decodeCbor(msg.payload));
@@ -602,6 +644,16 @@ function diagnosticCells(): Cell[] {
         anchor: { ...c0, claims: { ...c0.claims, prevCheckpointHash: hash.toUpperCase() } },
       },
       { member: "coseHex", value: "presented uppercase", anchor: { ...c0, coseHex: c0.coseHex.toUpperCase() } },
+      {
+        member: "chainHeadHash",
+        value: "signed uppercase",
+        anchor: resignHash(c0, CHECKPOINT_CLAIM.chainHeadHash, hash.toUpperCase(), "chainHeadHash", k.privateKeyPem) as unknown as Record<string, unknown>,
+      },
+      {
+        member: "prevCheckpointHash",
+        value: "signed uppercase",
+        anchor: resignHash(c0, CHECKPOINT_CLAIM.prevCheckpointHash, hash.toUpperCase(), "prevCheckpointHash", k.privateKeyPem) as unknown as Record<string, unknown>,
+      },
       { member: "claims", value: "number", anchor: { ...c0, claims: 5 } },
       { member: "anchor", value: "empty object", anchor: {} },
     ];
@@ -674,6 +726,15 @@ function diagnosticCells(): Cell[] {
       issuer.privateKeyPem,
       issuer.publicKeyPem,
     );
+    const foreign = generateReceiptKeys();
+    const cpForeign = signCheckpoint(cp.claims, foreign.privateKeyPem, foreign.publicKeyPem);
+    const cpFlip = { ...cp, coseHex: flipSignature(cp.coseHex) };
+    const cpHex = { ...cp, coseHex: cp.coseHex.toUpperCase() };
+    const cpPresentedHead = { ...cp, claims: { ...cp.claims, chainHeadHash: "ZZ" } };
+    const cpPresentedPrev = {
+      ...cp,
+      claims: { ...cp.claims, prevCheckpointHash: "ab".repeat(32).toUpperCase() },
+    };
     const one = (checkpoints: SignedCheckpoint[]) =>
       ({
         receipts: [r1],
@@ -689,12 +750,17 @@ function diagnosticCells(): Cell[] {
         trust,
       }) as AuditInput;
     const cases: Array<{ member: string; value: string; input: AuditInput }> = [
-      { member: "checkpoint", value: "absent; one receipt", input: one([]) },
-      { member: "chainHeadHash", value: "signed uppercase; one receipt", input: one([cpUp]) },
-      { member: "prevCheckpointHash", value: "signed abcd; one receipt", input: one([cpPrev]) },
-      { member: "chainHeadHash", value: "signed uppercase; two receipts", input: two([cpUp]) },
-      { member: "checkpoint", value: "sound over one receipt; two presented", input: two([cp]) },
-      { member: "checkpoint", value: "sound; two receipts", input: two([cpBoth]) },
+      { member: "checkpoint", value: "one receipt, absent", input: one([]) },
+      { member: "chainHeadHash", value: "one receipt, signed uppercase", input: one([cpUp]) },
+      { member: "chainHeadHash", value: "one receipt, presented ZZ", input: one([cpPresentedHead]) },
+      { member: "prevCheckpointHash", value: "one receipt, signed abcd", input: one([cpPrev]) },
+      { member: "prevCheckpointHash", value: "one receipt, presented uppercase", input: one([cpPresentedPrev]) },
+      { member: "chainHeadHash", value: "two receipts, signed uppercase", input: two([cpUp]) },
+      { member: "checkpoint", value: "two presented, sound over one", input: two([cp]) },
+      { member: "checkpoint", value: "two receipts, sound", input: two([cpBoth]) },
+      { member: "coseHex", value: "one receipt, flipped signature", input: one([cpFlip]) },
+      { member: "coseHex", value: "one receipt, uppercase", input: one([cpHex]) },
+      { member: "checkpoint", value: "one receipt, signed by another key", input: one([cpForeign]) },
     ];
     for (const pin of PINS) {
       for (const item of cases) {
@@ -724,25 +790,17 @@ function pinLabel(pins: string[]): string {
   return ordered.join(", ");
 }
 
-function chunk(items: string[], max: number): string[][] {
-  const chunks: string[][] = [];
-  let current: string[] = [];
-  let length = 0;
-  for (const item of items) {
-    const add = item.length + 2;
-    if (current.length > 0 && length + add > max) {
-      chunks.push(current);
-      current = [];
-      length = 0;
-    }
-    current.push(item);
-    length += add;
-  }
-  if (current.length > 0) chunks.push(current);
-  return chunks;
+function joinValues(values: string[]): string {
+  const joiner = values.some((value) => value.includes(",") || value.includes(";")) ? "; " : ", ";
+  return values.join(joiner);
 }
 
-/** Join cells only where ok, the guarantee, and both code lists match, and the measured values match. */
+/**
+ * Join cells only where ok, the guarantee, and both code lists match, and the
+ * measured values match. The text table keeps four short columns so xml2rfc
+ * --text stays inside 72 characters. Member, pin, value, and the code lists
+ * follow as a definition list, one entry per row.
+ */
 export function renderTable(cells: Cell[]): string {
   type Group = {
     object: string;
@@ -779,7 +837,7 @@ export function renderTable(cells: Cell[]): string {
     object: string;
     members: string[];
     pinText: string;
-    valueText: string;
+    values: string[];
     ok: boolean;
     guarantee: string;
     findings: string;
@@ -796,7 +854,7 @@ export function renderTable(cells: Cell[]): string {
         object: group.object,
         members: [],
         pinText,
-        valueText,
+        values: group.values,
         ok: group.ok,
         guarantee: group.guarantee,
         findings: group.findings,
@@ -807,19 +865,23 @@ export function renderTable(cells: Cell[]): string {
     if (!row.members.includes(group.member)) row.members.push(group.member);
   }
 
-  const lines = [
-    "| Object | Member | Pin | Value | ok | guarantee | Findings | Warnings |",
-    "|---|---|---|---|---|---|---|---|",
-  ];
+  const lines = ["| # | Object | ok | guarantee |", "|---|---|---|---|"];
+  const notes: string[] = [];
+  let n = 0;
   for (const row of merged.values()) {
-    for (const members of chunk(row.members, 72)) {
-      const memberText = members.map((member) => `\`${member}\``).join(", ");
-      lines.push(
-        `| ${row.object} | ${memberText} | ${row.pinText} | ${row.valueText} | ${row.ok} | ${row.guarantee} | ${row.findings} | ${row.warnings} |`,
-      );
-    }
+    n += 1;
+    const memberText = row.members.map((member) => `\`${member}\``).join(", ");
+    lines.push(`| ${n} | ${row.object} | ${row.ok} | ${row.guarantee} |`);
+    notes.push(
+      [
+        String(n),
+        `: Member: ${memberText}. Pin: ${row.pinText}. Value: ${joinValues(row.values)}.`,
+        `: Findings: ${row.findings}.`,
+        `: Warnings: ${row.warnings}.`,
+      ].join("\n"),
+    );
   }
-  return lines.join("\n");
+  return `${lines.join("\n")}\n\n${notes.join("\n\n")}`;
 }
 
 let cache: { unsigned: string; claims: string; diagnostic: string } | null = null;

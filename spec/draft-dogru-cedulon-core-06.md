@@ -806,10 +806,28 @@ An unsigned member is not inside the signed octets. The tables below
 record `ok`, the guarantee, and the finding codes for each measured
 value. A row joins members, pins, or values only where those results
 are identical, and only for the values the row names. None of these
-rows is `presented-object-malformed`. The fixture behind the first
-table is one settled receipt in its checkpoint window and a matching
-extract that names no beneficiary. The pin column names the pin that
-object is checked under.
+rows is `presented-object-malformed`. The columns are a row number,
+the object, `ok`, and the guarantee. The member, the pin, the value,
+and the codes follow the table, one entry per row.
+
+The fixture is one object at a time, and every pin other than the one
+the row names is usable. The account, the rail, and the window are
+stated, and an unconditional cell is that whole fixture. A Spend
+Receipt, an epoch checkpoint, and a Rail Extract are one settled
+receipt in its checkpoint window and a matching extract that names no
+beneficiary. An anchor is the checkpoint of the epoch before that
+window: the later receipt's `prevReceiptHash` is the earlier receipt,
+and the earlier checkpoint is the anchor. A countersignature is that
+receipt countersigned, with a payee pin. A Trade Manifest is a receipt
+that names the manifest, with a publisher pin. A witness receipt and a
+witness body are a witness list over the checkpoint, and the witness
+pin is the issuer key. `untouched` is the member the fixture signed.
+It is measured so a row is not read as the member's effect when the
+same codes appear without touching it. A parenthetical id is the
+finding's id when it is `anchor`, `manifest`, an `epoch-` id
+(`epoch-0`, `epoch-0-count`, `epoch-0-head`, `epoch-1-head`), or
+`checkpoint-chain-N` for the checkpoint chain walk. The same code with
+two ids is two findings.
 
 The rows for an unsigned member other than a Spend Receipt `claims`
 value follow.
@@ -818,62 +836,416 @@ value follow.
 
 <!-- cedulon:generated-unsigned-surfaces -->
 
-| Object | Member | Pin | Value | ok | guarantee | Findings | Warnings |
-|---|---|---|---|---|---|---|---|
-| Spend Receipt | `publicKeyPem` | issuer usable | another key, absent, null, number, empty, garbage | true | conditional | - | `carried-key-mismatch`, `counterparty-unbound` |
-| Spend Receipt | `publicKeyPem` | issuer none | another key, absent, null, number, empty, garbage | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `publicKeyPem` | issuer unreadable | another key, absent, null, number, empty, garbage | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `signature` | issuer usable | other text, absent, null, number, empty, garbage | true | unconditional | - | `counterparty-unbound` |
-| Spend Receipt | `signature` | issuer none | other text, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `signature` | issuer unreadable | other text, absent, null, number, empty, garbage | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Epoch checkpoint | `publicKeyPem` | issuer usable | another key, absent, null, number, empty, garbage | true | conditional | - | `carried-key-mismatch` (epoch-0), `counterparty-unbound` |
-| Epoch checkpoint | `publicKeyPem` | issuer none | another key, absent, null, number, empty, garbage | false | conditional | `checkpoint-total-mismatch`, `checkpoint-total-mismatch` (epoch-0) | `counterparty-unbound`, `unauthenticated-issuer` |
-| Epoch checkpoint | `publicKeyPem` | issuer unreadable | another key, absent, null, number, empty, garbage | false | conditional | `checkpoint-total-mismatch`, `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Epoch checkpoint | `claims` | issuer usable | receiptCount plus one, absent, null, number, empty, garbage | false | conditional | `issuer-key-mismatch` (epoch-0), `window-coverage` | `counterparty-unbound` |
-| Epoch checkpoint | `claims` | issuer none | receiptCount plus one, absent, null, number, empty, garbage | false | conditional | `checkpoint-total-mismatch`, `checkpoint-total-mismatch` (epoch-0) | `counterparty-unbound`, `unauthenticated-issuer` |
-| Epoch checkpoint | `claims` | issuer unreadable | receiptCount plus one, absent, null, number, empty, garbage | false | conditional | `checkpoint-total-mismatch`, `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Anchor | `publicKeyPem` | issuer usable | another key, absent, null, number, empty, garbage | true | conditional | - | `carried-key-mismatch` (anchor), `counterparty-unbound` |
-| Anchor | `publicKeyPem` | issuer none | another key, absent, null, number, empty, garbage | false | conditional | `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch`, `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor) |
-| Anchor | `publicKeyPem` | issuer unreadable | another key, absent, null, number, empty, garbage | false | conditional | `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch`, `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Anchor | `claims` | issuer usable | receiptCount plus one, absent, null, number, empty, garbage | false | conditional | `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch`, `issuer-key-mismatch` (anchor), `receipt-chain-break` | `counterparty-unbound` |
-| Anchor | `claims` | issuer none | receiptCount plus one, absent, null, number, empty, garbage | false | conditional | `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch`, `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor) |
-| Anchor | `claims` | issuer unreadable | receiptCount plus one, absent, null, number, empty, garbage | false | conditional | `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch`, `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Countersignature | `payeePublicKeyPem` | payee usable | another key, absent, null, number, empty, garbage | true | conditional | - | `carried-key-mismatch`, `counterparty-unbound` |
-| Countersignature | `payeePublicKeyPem` | payee none | another key, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `countersign-bad`, `unauthenticated-countersigner` |
-| Countersignature | `payeePublicKeyPem` | payee unreadable | another key, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `countersign-bad`, `countersign-missing` |
-| Trade Manifest | `publicKeyPem` | publisher usable | another key, absent, null, number, empty, garbage | true | conditional | - | `carried-key-mismatch` (manifest), `counterparty-unbound` |
-| Trade Manifest | `publicKeyPem` | publisher none | another key, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-manifest` (manifest) |
-| Trade Manifest | `publicKeyPem` | publisher unreadable | another key, absent, null, number, empty, garbage | false | conditional | `trust-key-unreadable` (manifest) | `counterparty-unbound` |
-| Trade Manifest | `body` | publisher usable | amount 2, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `manifest-body-mismatch` (manifest) |
-| Trade Manifest | `body` | publisher none | amount 2, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-manifest` (manifest) |
-| Trade Manifest | `body` | publisher unreadable | amount 2, absent, null, number, empty, garbage | false | conditional | `trust-key-unreadable` (manifest) | `counterparty-unbound` |
-| Trade Manifest | `signature` | publisher usable | other text, absent, null, number, empty, garbage | true | unconditional | - | `counterparty-unbound` |
-| Trade Manifest | `signature` | publisher none | other text, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-manifest` (manifest) |
-| Trade Manifest | `signature` | publisher unreadable | other text, absent, null, number, empty, garbage | false | conditional | `trust-key-unreadable` (manifest) | `counterparty-unbound` |
-| Trade Manifest | `coseHex` | publisher usable | other text, absent, null, number, empty, garbage | false | conditional | `manifest-key-mismatch` (manifest) | `counterparty-unbound`, `manifest-covers-no-receipt` (manifest) |
-| Trade Manifest | `coseHex` | publisher none | other text, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `manifest-covers-no-receipt` (manifest), `unauthenticated-manifest` (manifest) |
-| Trade Manifest | `coseHex` | publisher unreadable | other text, absent, null, number, empty, garbage | false | conditional | `trust-key-unreadable` (manifest) | `counterparty-unbound`, `manifest-covers-no-receipt` (manifest) |
-| Rail Extract | `publicKeyPem` | rail usable | another key, absent, null, number, empty, garbage | false | conditional | `extract-key-mismatch` | `counterparty-unbound`, `settlement-comparison-skipped` |
-| Rail Extract | `publicKeyPem` | rail none | another key, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-extract` |
-| Rail Extract | `publicKeyPem` | rail unreadable | another key, absent, null, number, empty, garbage | false | conditional | `trust-key-unreadable` | `counterparty-unbound` |
-| Rail Extract | `signature` | rail usable | other text, absent, null, number, empty, garbage | false | conditional | `extract-key-mismatch` | `counterparty-unbound`, `settlement-comparison-skipped` |
-| Rail Extract | `signature` | rail none | other text, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-extract` |
-| Rail Extract | `signature` | rail unreadable | other text, absent, null, number, empty, garbage | false | conditional | `trust-key-unreadable` | `counterparty-unbound` |
-| Witness receipt | `issuerPublicKeyPem` | witness usable | another key, absent, null, number, empty, garbage | true | conditional | - | `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised` |
-| Witness receipt | `issuerPublicKeyPem` | witness none, unreadable | another key, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised` |
-| Witness receipt | `statementHash`, `treeHead` | witness usable | another hash, absent, null, number, empty, garbage | true | conditional | - | `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised` |
-| Witness receipt | `statementHash`, `treeHead`, `leafHash` | witness none, unreadable | another hash, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised` |
-| Witness receipt | `index` | witness usable | plus one, absent, null, number, empty, garbage | true | conditional | - | `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised` |
-| Witness receipt | `index` | witness none, unreadable | plus one, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised` |
-| Witness receipt | `alg` | witness usable | other text, absent, null, number, empty, garbage | true | conditional | - | `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised` |
-| Witness receipt | `alg` | witness none, unreadable | other text, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised` |
-| Witness receipt | `treeSize` | witness usable | plus three, absent, null, number, empty, garbage | true | conditional | - | `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised` |
-| Witness receipt | `treeSize` | witness none, unreadable | plus three, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised` |
-| Witness receipt | `leafHash` | witness usable | another hash, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `witness-inclusion-not-exercised` |
-| Witness body | `publicKeyPem` | witness usable | another key, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `witness-inclusion-not-exercised` |
-| Witness body | `publicKeyPem` | witness none, unreadable | another key, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised` |
-| Witness body | `claims` | witness usable | receiptCount plus one, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `witness-inclusion-not-exercised` |
-| Witness body | `claims` | witness none, unreadable | receiptCount plus one, absent, null, number, empty, garbage | true | conditional | - | `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised` |
+| # | Object | ok | guarantee |
+|---|---|---|---|
+| 1 | Spend Receipt | true | conditional |
+| 2 | Spend Receipt | true | unconditional |
+| 3 | Spend Receipt | false | conditional |
+| 4 | Spend Receipt | true | conditional |
+| 5 | Spend Receipt | false | conditional |
+| 6 | Spend Receipt | true | unconditional |
+| 7 | Spend Receipt | true | conditional |
+| 8 | Spend Receipt | false | conditional |
+| 9 | Epoch checkpoint | true | conditional |
+| 10 | Epoch checkpoint | true | unconditional |
+| 11 | Epoch checkpoint | false | conditional |
+| 12 | Epoch checkpoint | true | conditional |
+| 13 | Epoch checkpoint | false | conditional |
+| 14 | Epoch checkpoint | false | conditional |
+| 15 | Epoch checkpoint | false | conditional |
+| 16 | Epoch checkpoint | false | conditional |
+| 17 | Epoch checkpoint | false | conditional |
+| 18 | Anchor | true | conditional |
+| 19 | Anchor | true | unconditional |
+| 20 | Anchor | false | conditional |
+| 21 | Anchor | false | conditional |
+| 22 | Anchor | false | conditional |
+| 23 | Anchor | false | conditional |
+| 24 | Anchor | false | conditional |
+| 25 | Countersignature | true | conditional |
+| 26 | Countersignature | true | unconditional |
+| 27 | Countersignature | true | conditional |
+| 28 | Countersignature | true | conditional |
+| 29 | Countersignature | true | conditional |
+| 30 | Countersignature | true | conditional |
+| 31 | Trade Manifest | true | conditional |
+| 32 | Trade Manifest | true | unconditional |
+| 33 | Trade Manifest | true | conditional |
+| 34 | Trade Manifest | false | conditional |
+| 35 | Trade Manifest | true | conditional |
+| 36 | Trade Manifest | true | conditional |
+| 37 | Trade Manifest | false | conditional |
+| 38 | Trade Manifest | true | unconditional |
+| 39 | Trade Manifest | true | conditional |
+| 40 | Trade Manifest | false | conditional |
+| 41 | Trade Manifest | false | conditional |
+| 42 | Trade Manifest | true | conditional |
+| 43 | Trade Manifest | true | conditional |
+| 44 | Trade Manifest | false | conditional |
+| 45 | Trade Manifest | false | conditional |
+| 46 | Rail Extract | false | conditional |
+| 47 | Rail Extract | true | unconditional |
+| 48 | Rail Extract | true | conditional |
+| 49 | Rail Extract | false | conditional |
+| 50 | Rail Extract | false | conditional |
+| 51 | Rail Extract | true | conditional |
+| 52 | Rail Extract | false | conditional |
+| 53 | Witness receipt | true | conditional |
+| 54 | Witness receipt | true | conditional |
+| 55 | Witness receipt | true | conditional |
+| 56 | Witness receipt | true | conditional |
+| 57 | Witness receipt | true | conditional |
+| 58 | Witness receipt | true | conditional |
+| 59 | Witness receipt | true | conditional |
+| 60 | Witness receipt | true | conditional |
+| 61 | Witness receipt | true | conditional |
+| 62 | Witness receipt | true | conditional |
+| 63 | Witness receipt | true | conditional |
+| 64 | Witness receipt | true | conditional |
+| 65 | Witness body | true | conditional |
+| 66 | Witness body | true | conditional |
+| 67 | Witness body | true | conditional |
+| 68 | Witness body | true | conditional |
+
+1
+: Member: `publicKeyPem`. Pin: issuer usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch`, `counterparty-unbound`.
+
+2
+: Member: `publicKeyPem`. Pin: issuer usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+3
+: Member: `publicKeyPem`. Pin: issuer none. Value: another key, absent, null, number, empty, garbage.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+4
+: Member: `publicKeyPem`. Pin: issuer none. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+5
+: Member: `publicKeyPem`. Pin: issuer unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+6
+: Member: `signature`. Pin: issuer usable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+7
+: Member: `signature`. Pin: issuer none. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+8
+: Member: `signature`. Pin: issuer unreadable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+9
+: Member: `publicKeyPem`. Pin: issuer usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch` (epoch-0), `counterparty-unbound`.
+
+10
+: Member: `publicKeyPem`, `claims`. Pin: issuer usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+11
+: Member: `publicKeyPem`. Pin: issuer none. Value: another key, absent, null, number, empty, garbage.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0).
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+12
+: Member: `publicKeyPem`, `claims`. Pin: issuer none. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+13
+: Member: `publicKeyPem`. Pin: issuer unreadable. Value: another key, absent, null, number, empty, garbage.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+14
+: Member: `publicKeyPem`, `claims`. Pin: issuer unreadable. Value: untouched.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+15
+: Member: `claims`. Pin: issuer usable. Value: receiptCount plus one, absent, null, number, empty, garbage.
+: Findings: `issuer-key-mismatch` (epoch-0), `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+16
+: Member: `claims`. Pin: issuer none. Value: receiptCount plus one, absent, null, number, empty, garbage.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0).
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+17
+: Member: `claims`. Pin: issuer unreadable. Value: receiptCount plus one, absent, null, number, empty, garbage.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+18
+: Member: `publicKeyPem`. Pin: issuer usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch` (anchor), `counterparty-unbound`.
+
+19
+: Member: `publicKeyPem`, `claims`. Pin: issuer usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+20
+: Member: `publicKeyPem`. Pin: issuer none. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+21
+: Member: `publicKeyPem`. Pin: issuer unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+22
+: Member: `claims`. Pin: issuer usable. Value: receiptCount plus one, absent, null, number, empty, garbage.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `issuer-key-mismatch` (anchor), `receipt-chain-break`.
+: Warnings: `counterparty-unbound`.
+
+23
+: Member: `claims`. Pin: issuer none. Value: receiptCount plus one, absent, null, number, empty, garbage, untouched.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+24
+: Member: `claims`. Pin: issuer unreadable. Value: receiptCount plus one, absent, null, number, empty, garbage, untouched.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+25
+: Member: `payeePublicKeyPem`. Pin: payee usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch`, `counterparty-unbound`.
+
+26
+: Member: `payeePublicKeyPem`. Pin: payee usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+27
+: Member: `payeePublicKeyPem`. Pin: payee none. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `countersign-bad`, `unauthenticated-countersigner`.
+
+28
+: Member: `payeePublicKeyPem`. Pin: payee none. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-countersigner`.
+
+29
+: Member: `payeePublicKeyPem`. Pin: payee unreadable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `countersign-bad`, `countersign-missing`.
+
+30
+: Member: `payeePublicKeyPem`. Pin: payee unreadable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `countersign-key-mismatch`, `countersign-missing`.
+
+31
+: Member: `publicKeyPem`. Pin: publisher usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch` (manifest), `counterparty-unbound`.
+
+32
+: Member: `publicKeyPem`, `body`, `coseHex`. Pin: publisher usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+33
+: Member: `publicKeyPem`. Pin: publisher none. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-manifest` (manifest).
+
+34
+: Member: `publicKeyPem`. Pin: publisher unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`.
+
+35
+: Member: `body`. Pin: publisher usable. Value: amount 2, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `manifest-body-mismatch` (manifest).
+
+36
+: Member: `body`. Pin: publisher none. Value: amount 2, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-manifest` (manifest).
+
+37
+: Member: `body`. Pin: publisher unreadable. Value: amount 2, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`.
+
+38
+: Member: `signature`. Pin: publisher usable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+39
+: Member: `signature`. Pin: publisher none. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-manifest` (manifest).
+
+40
+: Member: `signature`. Pin: publisher unreadable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`.
+
+41
+: Member: `coseHex`. Pin: publisher usable. Value: other text, absent, null, number, empty, garbage, signed by another key.
+: Findings: `manifest-key-mismatch` (manifest).
+: Warnings: `counterparty-unbound`, `manifest-covers-no-receipt` (manifest).
+
+42
+: Member: `coseHex`. Pin: publisher none. Value: other text, absent, null, number, empty, garbage, signed by another key.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `manifest-covers-no-receipt` (manifest), `unauthenticated-manifest` (manifest).
+
+43
+: Member: `coseHex`. Pin: publisher none. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-manifest` (manifest).
+
+44
+: Member: `coseHex`. Pin: publisher unreadable. Value: other text, absent, null, number, empty, garbage, signed by another key.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`, `manifest-covers-no-receipt` (manifest).
+
+45
+: Member: `coseHex`. Pin: publisher unreadable. Value: untouched.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`.
+
+46
+: Member: `publicKeyPem`. Pin: rail usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: `extract-key-mismatch`.
+: Warnings: `counterparty-unbound`, `settlement-comparison-skipped`.
+
+47
+: Member: `publicKeyPem`, `signature`. Pin: rail usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+48
+: Member: `publicKeyPem`. Pin: rail none. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-extract`.
+
+49
+: Member: `publicKeyPem`. Pin: rail unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+50
+: Member: `signature`. Pin: rail usable. Value: other text, absent, null, number, empty, garbage.
+: Findings: `extract-key-mismatch`.
+: Warnings: `counterparty-unbound`, `settlement-comparison-skipped`.
+
+51
+: Member: `signature`. Pin: rail none. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-extract`.
+
+52
+: Member: `signature`. Pin: rail unreadable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+53
+: Member: `issuerPublicKeyPem`. Pin: witness usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+54
+: Member: `issuerPublicKeyPem`, `statementHash`, `index`, `treeHead`, `alg`, `treeSize`. Pin: witness usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+55
+: Member: `issuerPublicKeyPem`. Pin: witness none, unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+56
+: Member: `statementHash`, `treeHead`. Pin: witness usable. Value: another hash, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+57
+: Member: `statementHash`, `treeHead`, `leafHash`. Pin: witness none, unreadable. Value: another hash, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+58
+: Member: `index`. Pin: witness usable. Value: plus one, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+59
+: Member: `index`. Pin: witness none, unreadable. Value: plus one, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+60
+: Member: `alg`. Pin: witness usable. Value: other text, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+61
+: Member: `alg`. Pin: witness none, unreadable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+62
+: Member: `treeSize`. Pin: witness usable. Value: plus three, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+63
+: Member: `treeSize`. Pin: witness none, unreadable. Value: plus three, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+64
+: Member: `leafHash`. Pin: witness usable. Value: another hash, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+65
+: Member: `publicKeyPem`. Pin: witness usable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+66
+: Member: `publicKeyPem`. Pin: witness none, unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+67
+: Member: `claims`. Pin: witness usable. Value: receiptCount plus one, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+68
+: Member: `claims`. Pin: witness none, unreadable. Value: receiptCount plus one, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
 
 <!-- /cedulon:generated-unsigned-surfaces -->
 
@@ -881,76 +1253,387 @@ A Spend Receipt `claims` value is not one of those rows. Each claim
 is measured on its own: a value that stays inside that claim's
 grammar, a value outside it, a missing member, and a `claims` value
 that is not the signed object do not share a result just because they
-share a name. The fixture is that same receipt.
+share a name. The fixture is that same receipt. The columns, and the
+list after the table, are the same shape as {{unsigned-surfaces}}.
 
 ### Spend Receipt claims {#claims-results}
 
 <!-- cedulon:generated-claims-rows -->
 
-| Object | Member | Pin | Value | ok | guarantee | Findings | Warnings |
-|---|---|---|---|---|---|---|---|
-| Spend Receipt | `amount` | issuer usable | 2, number, leading zero, empty, null, other text, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `currency` | issuer usable | EUR, usd, null, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `payer` | issuer usable | other, null, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `payee` | issuer usable | other, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `nonce` | issuer usable | other, short, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `timestampMs` | issuer usable | inside the window, string, null, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `policyHash`, `prevReceiptHash` | issuer usable | another hash | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `policyHash` | issuer usable | uppercase, abcd, null, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-policy-hash`, `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `manifestHash` | issuer usable | hash and noManifest stays true, hash and noManifest false | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `manifestHash` | issuer usable | other text, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `noManifest` | issuer usable | false, text, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `extra` | issuer usable | added | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `x402PaymentRef` | issuer usable | other ref, empty, number, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `x402PaymentRef` | issuer usable | null | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settled-without-ref`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `outcome` | issuer usable | aborted, other text, null, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `prevReceiptHash` | issuer usable | other text, uppercase, absent | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `claims` | issuer usable | absent, null, number, empty, text, true, array | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `claims` | issuer usable | empty object | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound` |
-| Spend Receipt | `amount` | issuer none | 2 | false | conditional | `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-mismatch` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `amount` | issuer none | number, leading zero, empty, null, other text, absent | false | conditional | `malformed-amount` (epoch-0), `receipt-chain-break`, `settlement-mismatch` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `currency` | issuer none | EUR, usd, null, absent | false | conditional | `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-mismatch` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `payer` | issuer none | other, null, absent | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `payee` | issuer none | other, absent | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `nonce` | issuer none | other, short, absent | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `timestampMs` | issuer none | inside the window, string | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `timestampMs` | issuer none | null, absent | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `window-coverage` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `policyHash` | issuer none | another hash | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `policyHash` | issuer none | uppercase, abcd, null, absent | false | conditional | `malformed-policy-hash`, `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `manifestHash` | issuer none | hash and noManifest stays true, hash and noManifest false | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `manifestHash` | issuer none | other text, absent | false | conditional | `malformed-manifest-hash`, `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `noManifest` | issuer none | false, text, absent | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `extra` | issuer none | added | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `x402PaymentRef` | issuer none | other ref, empty, number, absent | false | conditional | `receipt-chain-break`, `receipt-without-settlement`, `settlement-without-receipt` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `x402PaymentRef` | issuer none | null | false | conditional | `receipt-chain-break`, `receipt-without-settlement`, `settled-without-ref`, `settlement-without-receipt` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `outcome` | issuer none | aborted | false | conditional | `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `outcome` | issuer none | other text, null, absent | false | conditional | `receipt-chain-break`, `settlement-without-receipt` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `prevReceiptHash` | issuer none | another hash | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `prevReceiptHash` | issuer none | other text, uppercase, absent | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `malformed-prev-receipt-hash`, `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `claims` | issuer none | absent, null, number, empty, text, true, array | false | conditional | `receipt-chain-break` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `claims` | issuer none | empty object | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt`, `window-coverage` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Spend Receipt | `amount` | issuer unreadable | 2 | false | conditional | `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `amount` | issuer unreadable | number, leading zero, empty, null, other text, absent | false | conditional | `malformed-amount` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `currency` | issuer unreadable | EUR, usd, null, absent | false | conditional | `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `payer` | issuer unreadable | other, null, absent | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `payee` | issuer unreadable | other, absent | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `nonce` | issuer unreadable | other, short, absent | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `timestampMs` | issuer unreadable | inside the window, string | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `timestampMs` | issuer unreadable | null, absent | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage` | `counterparty-unbound` |
-| Spend Receipt | `policyHash` | issuer unreadable | another hash | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `policyHash` | issuer unreadable | uppercase, abcd, null, absent | false | conditional | `malformed-policy-hash`, `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `manifestHash` | issuer unreadable | hash and noManifest stays true, hash and noManifest false | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `manifestHash` | issuer unreadable | other text, absent | false | conditional | `malformed-manifest-hash`, `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `noManifest` | issuer unreadable | false, text, absent | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `extra` | issuer unreadable | added | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `x402PaymentRef` | issuer unreadable | other ref, empty, number, absent | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `x402PaymentRef` | issuer unreadable | null | false | conditional | `settled-without-ref`, `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `outcome` | issuer unreadable | aborted | false | conditional | `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `outcome` | issuer unreadable | other text, null, absent | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `prevReceiptHash` | issuer unreadable | another hash | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `prevReceiptHash` | issuer unreadable | other text, uppercase, absent | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `malformed-prev-receipt-hash`, `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `claims` | issuer unreadable | absent, null, number, empty, text, true, array | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Spend Receipt | `claims` | issuer unreadable | empty object | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage` | `counterparty-unbound` |
+| # | Object | ok | guarantee |
+|---|---|---|---|
+| 1 | Spend Receipt | false | unconditional |
+| 2 | Spend Receipt | false | unconditional |
+| 3 | Spend Receipt | false | unconditional |
+| 4 | Spend Receipt | false | unconditional |
+| 5 | Spend Receipt | false | unconditional |
+| 6 | Spend Receipt | false | unconditional |
+| 7 | Spend Receipt | false | unconditional |
+| 8 | Spend Receipt | false | unconditional |
+| 9 | Spend Receipt | false | unconditional |
+| 10 | Spend Receipt | false | unconditional |
+| 11 | Spend Receipt | false | unconditional |
+| 12 | Spend Receipt | false | unconditional |
+| 13 | Spend Receipt | false | unconditional |
+| 14 | Spend Receipt | false | unconditional |
+| 15 | Spend Receipt | false | unconditional |
+| 16 | Spend Receipt | false | unconditional |
+| 17 | Spend Receipt | false | unconditional |
+| 18 | Spend Receipt | false | unconditional |
+| 19 | Spend Receipt | false | conditional |
+| 20 | Spend Receipt | false | conditional |
+| 21 | Spend Receipt | false | conditional |
+| 22 | Spend Receipt | false | conditional |
+| 23 | Spend Receipt | false | conditional |
+| 24 | Spend Receipt | false | conditional |
+| 25 | Spend Receipt | false | conditional |
+| 26 | Spend Receipt | false | conditional |
+| 27 | Spend Receipt | false | conditional |
+| 28 | Spend Receipt | false | conditional |
+| 29 | Spend Receipt | false | conditional |
+| 30 | Spend Receipt | false | conditional |
+| 31 | Spend Receipt | false | conditional |
+| 32 | Spend Receipt | false | conditional |
+| 33 | Spend Receipt | false | conditional |
+| 34 | Spend Receipt | false | conditional |
+| 35 | Spend Receipt | false | conditional |
+| 36 | Spend Receipt | false | conditional |
+| 37 | Spend Receipt | false | conditional |
+| 38 | Spend Receipt | false | conditional |
+| 39 | Spend Receipt | false | conditional |
+| 40 | Spend Receipt | false | conditional |
+| 41 | Spend Receipt | false | conditional |
+| 42 | Spend Receipt | false | conditional |
+| 43 | Spend Receipt | false | conditional |
+| 44 | Spend Receipt | false | conditional |
+| 45 | Spend Receipt | false | conditional |
+| 46 | Spend Receipt | false | conditional |
+| 47 | Spend Receipt | false | conditional |
+| 48 | Spend Receipt | false | conditional |
+| 49 | Spend Receipt | false | conditional |
+| 50 | Spend Receipt | false | conditional |
+| 51 | Spend Receipt | false | conditional |
+| 52 | Spend Receipt | false | conditional |
+| 53 | Spend Receipt | false | conditional |
+| 54 | Spend Receipt | false | conditional |
+| 55 | Spend Receipt | false | conditional |
+| 56 | Spend Receipt | false | conditional |
+| 57 | Spend Receipt | false | conditional |
+| 58 | Spend Receipt | false | conditional |
+| 59 | Spend Receipt | false | conditional |
+| 60 | Spend Receipt | false | conditional |
+| 61 | Spend Receipt | false | conditional |
+| 62 | Spend Receipt | false | conditional |
+
+1
+: Member: `amount`. Pin: issuer usable. Value: 2, number, leading zero, empty, null, other text, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+2
+: Member: `currency`. Pin: issuer usable. Value: EUR, usd, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+3
+: Member: `payer`. Pin: issuer usable. Value: other, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+4
+: Member: `payee`. Pin: issuer usable. Value: other, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+5
+: Member: `nonce`. Pin: issuer usable. Value: other, short, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+6
+: Member: `timestampMs`. Pin: issuer usable. Value: inside the window, string, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+7
+: Member: `policyHash`, `prevReceiptHash`. Pin: issuer usable. Value: another hash.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+8
+: Member: `policyHash`. Pin: issuer usable. Value: uppercase, abcd, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-policy-hash`, `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+9
+: Member: `manifestHash`. Pin: issuer usable. Value: hash and noManifest stays true, hash and noManifest false.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+10
+: Member: `manifestHash`. Pin: issuer usable. Value: other text, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+11
+: Member: `noManifest`. Pin: issuer usable. Value: false, text, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+12
+: Member: `extra`. Pin: issuer usable. Value: added.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+13
+: Member: `x402PaymentRef`. Pin: issuer usable. Value: other ref, empty, number, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+14
+: Member: `x402PaymentRef`. Pin: issuer usable. Value: null.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settled-without-ref`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+15
+: Member: `outcome`. Pin: issuer usable. Value: aborted, other text, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+16
+: Member: `prevReceiptHash`. Pin: issuer usable. Value: other text, uppercase, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+17
+: Member: `claims`. Pin: issuer usable. Value: absent, null, number, empty, text, true, array.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+18
+: Member: `claims`. Pin: issuer usable. Value: empty object.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+19
+: Member: `amount`. Pin: issuer none. Value: 2.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-mismatch`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+20
+: Member: `amount`. Pin: issuer none. Value: number, leading zero, empty, null, other text, absent.
+: Findings: `malformed-amount` (epoch-0), `receipt-chain-break`, `settlement-mismatch`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+21
+: Member: `currency`. Pin: issuer none. Value: EUR, usd, null, absent.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-mismatch`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+22
+: Member: `payer`. Pin: issuer none. Value: other, null, absent.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+23
+: Member: `payee`. Pin: issuer none. Value: other, absent.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+24
+: Member: `nonce`. Pin: issuer none. Value: other, short, absent.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+25
+: Member: `timestampMs`. Pin: issuer none. Value: inside the window, string.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+26
+: Member: `timestampMs`. Pin: issuer none. Value: null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `window-coverage`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+27
+: Member: `policyHash`. Pin: issuer none. Value: another hash.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+28
+: Member: `policyHash`. Pin: issuer none. Value: uppercase, abcd, null, absent.
+: Findings: `malformed-policy-hash`, `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+29
+: Member: `manifestHash`. Pin: issuer none. Value: hash and noManifest stays true, hash and noManifest false.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+30
+: Member: `manifestHash`. Pin: issuer none. Value: other text, absent.
+: Findings: `malformed-manifest-hash`, `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+31
+: Member: `noManifest`. Pin: issuer none. Value: false, text, absent.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+32
+: Member: `extra`. Pin: issuer none. Value: added.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+33
+: Member: `x402PaymentRef`. Pin: issuer none. Value: other ref, empty, number, absent.
+: Findings: `receipt-chain-break`, `receipt-without-settlement`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+34
+: Member: `x402PaymentRef`. Pin: issuer none. Value: null.
+: Findings: `receipt-chain-break`, `receipt-without-settlement`, `settled-without-ref`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+35
+: Member: `outcome`. Pin: issuer none. Value: aborted.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+36
+: Member: `outcome`. Pin: issuer none. Value: other text, null, absent.
+: Findings: `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+37
+: Member: `prevReceiptHash`. Pin: issuer none. Value: another hash.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+38
+: Member: `prevReceiptHash`. Pin: issuer none. Value: other text, uppercase, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `malformed-prev-receipt-hash`, `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+39
+: Member: `claims`. Pin: issuer none. Value: absent, null, number, empty, text, true, array.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+40
+: Member: `claims`. Pin: issuer none. Value: empty object.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt`, `window-coverage`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+41
+: Member: `amount`. Pin: issuer unreadable. Value: 2.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+42
+: Member: `amount`. Pin: issuer unreadable. Value: number, leading zero, empty, null, other text, absent.
+: Findings: `malformed-amount` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+43
+: Member: `currency`. Pin: issuer unreadable. Value: EUR, usd, null, absent.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+44
+: Member: `payer`. Pin: issuer unreadable. Value: other, null, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+45
+: Member: `payee`. Pin: issuer unreadable. Value: other, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+46
+: Member: `nonce`. Pin: issuer unreadable. Value: other, short, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+47
+: Member: `timestampMs`. Pin: issuer unreadable. Value: inside the window, string.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+48
+: Member: `timestampMs`. Pin: issuer unreadable. Value: null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+49
+: Member: `policyHash`. Pin: issuer unreadable. Value: another hash.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+50
+: Member: `policyHash`. Pin: issuer unreadable. Value: uppercase, abcd, null, absent.
+: Findings: `malformed-policy-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+51
+: Member: `manifestHash`. Pin: issuer unreadable. Value: hash and noManifest stays true, hash and noManifest false.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+52
+: Member: `manifestHash`. Pin: issuer unreadable. Value: other text, absent.
+: Findings: `malformed-manifest-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+53
+: Member: `noManifest`. Pin: issuer unreadable. Value: false, text, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+54
+: Member: `extra`. Pin: issuer unreadable. Value: added.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+55
+: Member: `x402PaymentRef`. Pin: issuer unreadable. Value: other ref, empty, number, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+56
+: Member: `x402PaymentRef`. Pin: issuer unreadable. Value: null.
+: Findings: `settled-without-ref`, `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+57
+: Member: `outcome`. Pin: issuer unreadable. Value: aborted.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+58
+: Member: `outcome`. Pin: issuer unreadable. Value: other text, null, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+59
+: Member: `prevReceiptHash`. Pin: issuer unreadable. Value: another hash.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+60
+: Member: `prevReceiptHash`. Pin: issuer unreadable. Value: other text, uppercase, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `malformed-prev-receipt-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+61
+: Member: `claims`. Pin: issuer unreadable. Value: absent, null, number, empty, text, true, array.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+62
+: Member: `claims`. Pin: issuer unreadable. Value: empty object.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage`.
+: Warnings: `counterparty-unbound`.
 
 <!-- /cedulon:generated-claims-rows -->
 
@@ -1487,9 +2170,10 @@ stays in the approved set. A signature that fails the pin and
 verifies under the carried key is `countersign-key-mismatch` and is
 not approval. A signature that fails both is `countersign-bad`.
 When the pin cannot be read, the carried key is what is tried. That
-is not reported as `trust-key-unreadable`. A carried key that is not
-the unread pin text is `countersign-key-mismatch`, and
-`countersign-missing` stays open.
+is not reported as `trust-key-unreadable`. A signature that verifies
+under the carried key is `countersign-key-mismatch`, one that does
+not is `countersign-bad`, and `countersign-missing` stays open either
+way ({{unsigned-surfaces}}).
 
 ## The decision root {#decision-root}
 
@@ -2029,20 +2713,25 @@ object does not verify, and the row of the table in {{issuer-root}}
 that its `kid` selects applies. The refusal identifiers are listed in
 {{refusals}}.
 
-A finding that puts the extract itself in doubt (`extract-key-mismatch`,
-`trust-key-unreadable`, `extract-scope-mismatch`, or
-`extract-settlement-mismatch`) MUST also prevent an unconditional
-guarantee, not merely fail the audit. A finding that puts a presented
-Trade Manifest in doubt (`manifest-key-mismatch`, or
-`trust-key-unreadable` on the manifest pin) does the same.
+A finding that blocks an unconditional guarantee is
+`extract-key-mismatch`, `trust-key-unreadable`,
+`extract-scope-mismatch`, `extract-settlement-mismatch`,
+`issuer-key-mismatch`, `manifest-key-mismatch`, or
+`presented-object-malformed`. The first four put the extract itself
+in doubt. `manifest-key-mismatch`, and `trust-key-unreadable` on the
+manifest pin, put a presented Trade Manifest in doubt.
+`issuer-key-mismatch` puts a receipt, a checkpoint, or an anchor in
+doubt. `presented-object-malformed` means the input could not be read
+as a report at all. Any finding in that list MUST prevent an
+unconditional guarantee, not merely fail the audit.
 
 An unconditional guarantee therefore requires all of: an extract, a
 pinned rail key the extract's signature verifies against, a stated
 account, a stated rail, a stated
 period the extract covers, an issuer root for whatever receipts and
 checkpoints are presented, a manifest root for whatever Trade Manifest
-is presented, no finding that puts the extract in
-doubt, and no warning that withholds part of the comparison. A scope
+is presented, none of the findings named above, and no warning
+that withholds part of the comparison. A scope
 record such as `counterparty-unbound` is not one of those warnings. A
 checkpoint whose totals were signed as withheld
 (`checkpoint-totals-redacted`) removes a comparison the guarantee
@@ -2217,7 +2906,7 @@ Narrative: {{CEDULON-THREATS}}.
 | MUST-T4-12 | A verifier MUST accept an issuer, publisher, witness, or rail root comprising more than one key, so that a key rotation inside the audited window does not require it to abandon pinning. |
 | MUST-T4-13 | A payee countersignature MUST NOT be treated as evidence of payee approval unless it verifies against a payee key the verifier obtained out of band. |
 | MUST-T4-14 | Where a verifier has pinned a key for a payee, a settled receipt naming that payee and carrying no attributable countersignature MUST be reported. |
-| MUST-T4-15 | A verifier that is presented with a Trade Manifest MUST obtain the publisher public key out of band and MUST verify the manifest signature against that key, not against a key the manifest carries. A pin that cannot be read, a readable pin the signature does not verify under, a carried PEM that differs, and a presented body that differs are {{unsigned-surfaces}}. A verifier without such a key that is presented with a Trade Manifest MUST report the completeness guarantee as conditional. An audit presented with no Trade Manifest is not made conditional by this requirement. |
+| MUST-T4-15 | A verifier that is presented with a Trade Manifest MUST obtain the publisher public key out of band and MUST verify the manifest signature against that key, not against a key the manifest carries. A pin that cannot be read, a readable pin the signature does not verify under (the value `signed by another key`), a carried PEM that differs, and a presented body that differs are {{unsigned-surfaces}}. A verifier without such a key that is presented with a Trade Manifest MUST report the completeness guarantee as conditional. An audit presented with no Trade Manifest is not made conditional by this requirement. |
 | MUST-T4-16 | A policy decision point presented with a Trade Manifest it cannot verify against a key supplied out of band MUST refuse the payment. |
 | MUST-T4-17 | A verifier presented with a Trade Manifest MUST compare the manifest hash against the `manifestHash` of the receipts presented to the audit, including aborted ones, before any extract window is applied and before any issuer key is applied, and MUST report a presented manifest that no presented receipt references. An audit presented with no Trade Manifest is not made conditional by this requirement. |
 | MUST-T4-18 | A decoder MUST refuse a CBOR map that carries a duplicate encoded key. |
@@ -2736,6 +3425,7 @@ The codes of Appendix B are the core algorithm's.
 - The countersignature is a separate Sign1, not RFC 9338 label 11 or label 12.
 - The one-to-one comparison reads no amount as a number.
 - An unconditional guarantee requires a stated account and a stated rail, and a scope record does not withhold it.
+- The findings that block an unconditional guarantee are the list in {{verification}}, which includes `issuer-key-mismatch` and `presented-object-malformed`.
 
 # Implementation Status {#impl-status}
 
@@ -2806,7 +3496,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1259 cases, 4 skipped with a stated reason rather than passing
+  1262 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -3095,8 +3785,8 @@ ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
 | extract-key-mismatch | audit fails | The carried Ed25519 key's SubjectPublicKeyInfo differs from the pinned rail key, or the signature does not verify under the carried key. A difference stands even when the signature bytes would verify under the pin, and the rows are not reconciled |
 | settlement-comparison-skipped | guarantee conditional | The pinned rail key refused the presented extract, or, with or without a pin, a refusal of the table below refused its body, so its rows were not reconciled against the receipts (`MUST-T10-20`). The code says what did not run; a key refusal itself is reported as `extract-key-mismatch`, and a refusal of the body is named in this code's detail |
 | trust-key-unreadable | audit fails | A pinned key - rail, issuer, or manifest publisher - could not be decoded; the verifier's configuration is at fault, and nothing falls back to the keys the objects carry. An unreadable witness pin is `unauthenticated-witness` in {{CEDULON-CHECKPOINT}}, not this code |
-| issuer-key-mismatch | audit fails | An object is signed by a key other than the pinned issuer key, or does not verify under it at all, so it is not coverage for anything it names. A checkpoint reaches this code by either route: unlike a receipt, which is named in the chain walk as `receipt-chain-break` when it claims the pin and fails, a checkpoint that claims the pin and fails is reported here and leaves its window uncovered |
-| countersign-key-mismatch | conditional | A countersignature verifies under a key other than the one pinned for that payee; unattributable, discarded as approval evidence, and the receipt it rode beside is unaffected ({{countersign}}). An unreadable payee pin is not `trust-key-unreadable`: the carried key is tried, and a carried key that is not that unread text is this code, with `countersign-missing` still open |
+| issuer-key-mismatch | audit fails | An object is signed by a key other than the pinned issuer key, or does not verify under it at all, so it is not coverage for anything it names. A checkpoint reaches this code by either route: unlike a receipt, which is named in the chain walk as `receipt-chain-break` when it claims the pin and fails, a checkpoint that claims the pin and fails is reported here and leaves its window uncovered. This finding also prevents an unconditional guarantee |
+| countersign-key-mismatch | conditional | A countersignature verifies under a key other than the one pinned for that payee; unattributable, discarded as approval evidence, and the receipt it rode beside is unaffected ({{countersign}}). An unreadable payee pin is not `trust-key-unreadable`. The carried key is what is tried: a signature that verifies under it is `countersign-key-mismatch`, one that does not is `countersign-bad`, and `countersign-missing` stays open either way ({{unsigned-surfaces}}) |
 | countersign-missing | conditional | A payee key is pinned and a settled receipt for that payee carries no attributable countersignature; a discarded garbage or foreign-key object leaves this open |
 | unauthenticated-issuer | conditional | No verifier-supplied issuer key and at least one receipt or checkpoint presented; their signatures are checked against the keys the objects carry ({{presentation}}), which establishes that each object is internally consistent and not that the named issuer produced it. Identified by `anchor`, it is also reported for an anchor checkpoint presented with no issuer key pinned: there is no issuer root for it to answer to, so it anchors nothing (`MUST-T11-20`) |
 | unauthenticated-countersigner | conditional | No verifier-supplied payee key; a countersignature is present but proves no approval |

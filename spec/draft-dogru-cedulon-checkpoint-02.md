@@ -441,9 +441,13 @@ identifiers are not an interoperability surface.
    With no usable issuer pin, a receipt whose signature does not
    verify can still be read and can satisfy the count. An empty coverage set
    MUST NOT make those checks report a mismatch against diagnostic
-   checkpoints. The identifier `checkpoint-total-mismatch`
-   SHOULD be used for a failed signature, a wrong `receiptCount`,
-   or totals that disagree, and `checkpoint-head-mismatch` for a
+   checkpoints.    The identifier `checkpoint-total-mismatch`
+   SHOULD be used for a wrong `receiptCount`
+   or totals that disagree. A main checkpoint that does not verify
+   is not that comparison. The codes for a flipped signature, a
+   `coseHex` the decoder refuses, and a checkpoint signed by another
+   key, under each pin state, are {{diagnostic-results}}.
+   The identifier `checkpoint-head-mismatch` SHOULD be used for a
    `chainHeadHash` that is not the last link, in issuer order
    (step 6 of {{CEDULON-CORE}}), of the chain inside `[startMs, endMs)` - "last
    receipt" binds to the chain, not to presentation or to
@@ -597,49 +601,260 @@ appear in operator-facing output (`MUST-T10-14`).
 | witness-inclusion-invalid | audit fails | Tier 2 failed even when a root matches: the candidate hash, the index, the size, the algorithm, or the pin. Also a tier-2 input missing either member (`MUST-T11-18`). The audit does not check that the candidate octets are a checkpoint |
 | witness-inclusion-not-exercised | conditional | Witness receipts were supplied and no tier-2 pair was, so log membership was not proven (`MUST-T11-19`). The code says nothing about whether any of those receipts verified: it is reported on presentation, and an unpinned or unverifiable inclusion receipt reaches it alongside `unauthenticated-witness` |
 
-With no usable pin the anchor anchors nothing, its decoder refusal is not named, and its presented hash claims are still held to the grammar. An anchor row below is an empty epoch beside a following checkpoint whose `prevCheckpointHash` is null, with no extract. A checkpoint row is that checkpoint's own signed hash claim, with the extract that covers its window.
-
 ### Diagnostic results {#diagnostic-results}
+
+With no usable pin the anchor anchors nothing, its decoder refusal is not named, and its presented hash claims are still held to the grammar. An anchor row is an empty epoch beside a following checkpoint whose `prevCheckpointHash` is null, with no extract. A presented hash and the same hash re-signed are both measured, for the anchor and for the main checkpoint. A checkpoint row is also a flipped signature, a `coseHex` the decoder refuses, and a checkpoint signed by another key, each under the three pin states, with the extract that covers its window. The columns are a row number, the object, `ok`, and the guarantee. The member, the pin, the value, and the codes follow the table, one entry per row.
 
 <!-- cedulon:generated-diagnostic-cells -->
 
-| Object | Member | Pin | Value | ok | guarantee | Findings | Warnings |
-|---|---|---|---|---|---|---|---|
-| Anchor | `anchor` | issuer usable | absent | true | conditional | - | `unauthenticated-extract` |
-| Anchor | `anchor` | issuer usable | sound | false | conditional | `window-coverage` (anchor) | `unauthenticated-extract` |
-| Anchor | `chainHeadHash` | issuer usable | presented ZZ | false | conditional | `issuer-key-mismatch` (anchor), `malformed-chain-head-hash` (anchor) | `unauthenticated-extract` |
-| Anchor | `prevCheckpointHash` | issuer usable | presented uppercase | false | conditional | `issuer-key-mismatch` (anchor), `malformed-prev-checkpoint-hash` (anchor) | `unauthenticated-extract` |
-| Anchor | `coseHex` | issuer usable | presented uppercase | false | conditional | `checkpoint-total-mismatch` (anchor) | `unauthenticated-extract` |
-| Anchor | `claims` | issuer usable | number | false | conditional | `issuer-key-mismatch` (anchor) | `unauthenticated-extract` |
-| Anchor | `anchor` | issuer usable | empty object | false | conditional | `issuer-key-mismatch` (anchor), `malformed-chain-head-hash` (anchor), `malformed-prev-checkpoint-hash` (anchor) | `unauthenticated-extract` |
-| Anchor | `anchor` | issuer none | absent | true | conditional | - | `unauthenticated-extract`, `unauthenticated-issuer` |
-| Anchor | `anchor` | issuer none | sound | true | conditional | - | `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor) |
-| Anchor | `chainHeadHash` | issuer none | presented ZZ | false | conditional | `malformed-chain-head-hash` (anchor) | `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor) |
-| Anchor | `prevCheckpointHash` | issuer none | presented uppercase | false | conditional | `malformed-prev-checkpoint-hash` (anchor) | `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor) |
-| Anchor | `coseHex` | issuer none | presented uppercase | true | conditional | - | `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor) |
-| Anchor | `claims` | issuer none | number | true | conditional | - | `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor) |
-| Anchor | `anchor` | issuer none | empty object | false | conditional | `malformed-chain-head-hash` (anchor), `malformed-prev-checkpoint-hash` (anchor) | `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor) |
-| Anchor | `anchor` | issuer unreadable | absent, sound | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `unauthenticated-extract` |
-| Anchor | `chainHeadHash` | issuer unreadable | presented ZZ | false | conditional | `malformed-chain-head-hash` (anchor), `settlement-without-receipt`, `trust-key-unreadable` | `unauthenticated-extract` |
-| Anchor | `prevCheckpointHash` | issuer unreadable | presented uppercase | false | conditional | `malformed-prev-checkpoint-hash` (anchor), `settlement-without-receipt`, `trust-key-unreadable` | `unauthenticated-extract` |
-| Anchor | `coseHex` | issuer unreadable | presented uppercase | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `unauthenticated-extract` |
-| Anchor | `claims` | issuer unreadable | number | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `unauthenticated-extract` |
-| Anchor | `anchor` | issuer unreadable | empty object | false | conditional | `malformed-chain-head-hash` (anchor), `malformed-prev-checkpoint-hash` (anchor), `settlement-without-receipt`, `trust-key-unreadable` | `unauthenticated-extract` |
-| Epoch checkpoint | `checkpoint` | issuer usable | absent; one receipt | false | unconditional | `window-coverage` | `counterparty-unbound` |
-| Epoch checkpoint | `chainHeadHash` | issuer usable | signed uppercase; one receipt, signed uppercase; two receipts | false | conditional | `issuer-key-mismatch` (epoch-0), `malformed-chain-head-hash` (epoch-0), `window-coverage` | `counterparty-unbound` |
-| Epoch checkpoint | `prevCheckpointHash` | issuer usable | signed abcd; one receipt | false | conditional | `issuer-key-mismatch` (epoch-0), `malformed-prev-checkpoint-hash` (epoch-0), `window-coverage` | `counterparty-unbound` |
-| Epoch checkpoint | `checkpoint` | issuer usable | sound over one receipt; two presented | false | unconditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count) | `counterparty-unbound` |
-| Epoch checkpoint | `checkpoint` | issuer usable | sound; two receipts | true | unconditional | - | `counterparty-unbound` |
-| Epoch checkpoint | `checkpoint` | issuer none | absent; one receipt | false | conditional | `window-coverage` | `counterparty-unbound`, `unauthenticated-issuer` |
-| Epoch checkpoint | `chainHeadHash` | issuer none | signed uppercase; one receipt, signed uppercase; two receipts | false | conditional | `checkpoint-total-mismatch`, `checkpoint-total-mismatch` (epoch-0), `malformed-chain-head-hash` (epoch-0) | `counterparty-unbound`, `unauthenticated-issuer` |
-| Epoch checkpoint | `prevCheckpointHash` | issuer none | signed abcd; one receipt | false | conditional | `checkpoint-total-mismatch`, `checkpoint-total-mismatch` (epoch-0), `malformed-prev-checkpoint-hash` (epoch-0) | `counterparty-unbound`, `unauthenticated-issuer` |
-| Epoch checkpoint | `checkpoint` | issuer none | sound over one receipt; two presented | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count) | `counterparty-unbound`, `unauthenticated-issuer` |
-| Epoch checkpoint | `checkpoint` | issuer none | sound; two receipts | true | conditional | - | `counterparty-unbound`, `unauthenticated-issuer` |
-| Epoch checkpoint | `checkpoint` | issuer unreadable | absent; one receipt | false | conditional | `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage` | `counterparty-unbound` |
-| Epoch checkpoint | `chainHeadHash` | issuer unreadable | signed uppercase; one receipt, signed uppercase; two receipts | false | conditional | `checkpoint-total-mismatch`, `checkpoint-total-mismatch` (epoch-0), `malformed-chain-head-hash` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Epoch checkpoint | `prevCheckpointHash` | issuer unreadable | signed abcd; one receipt | false | conditional | `checkpoint-total-mismatch`, `checkpoint-total-mismatch` (epoch-0), `malformed-prev-checkpoint-hash` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Epoch checkpoint | `checkpoint` | issuer unreadable | sound over one receipt; two presented | false | conditional | `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
-| Epoch checkpoint | `checkpoint` | issuer unreadable | sound; two receipts | false | conditional | `settlement-without-receipt`, `trust-key-unreadable` | `counterparty-unbound` |
+| # | Object | ok | guarantee |
+|---|---|---|---|
+| 1 | Anchor | true | conditional |
+| 2 | Anchor | false | conditional |
+| 3 | Anchor | false | conditional |
+| 4 | Anchor | false | conditional |
+| 5 | Anchor | false | conditional |
+| 6 | Anchor | false | conditional |
+| 7 | Anchor | false | conditional |
+| 8 | Anchor | true | conditional |
+| 9 | Anchor | true | conditional |
+| 10 | Anchor | false | conditional |
+| 11 | Anchor | false | conditional |
+| 12 | Anchor | true | conditional |
+| 13 | Anchor | true | conditional |
+| 14 | Anchor | false | conditional |
+| 15 | Anchor | false | conditional |
+| 16 | Anchor | false | conditional |
+| 17 | Anchor | false | conditional |
+| 18 | Anchor | false | conditional |
+| 19 | Anchor | false | conditional |
+| 20 | Anchor | false | conditional |
+| 21 | Epoch checkpoint | false | unconditional |
+| 22 | Epoch checkpoint | false | conditional |
+| 23 | Epoch checkpoint | false | conditional |
+| 24 | Epoch checkpoint | false | unconditional |
+| 25 | Epoch checkpoint | true | unconditional |
+| 26 | Epoch checkpoint | false | conditional |
+| 27 | Epoch checkpoint | false | conditional |
+| 28 | Epoch checkpoint | false | conditional |
+| 29 | Epoch checkpoint | false | conditional |
+| 30 | Epoch checkpoint | false | conditional |
+| 31 | Epoch checkpoint | false | conditional |
+| 32 | Epoch checkpoint | true | conditional |
+| 33 | Epoch checkpoint | false | conditional |
+| 34 | Epoch checkpoint | false | conditional |
+| 35 | Epoch checkpoint | false | conditional |
+| 36 | Epoch checkpoint | false | conditional |
+| 37 | Epoch checkpoint | false | conditional |
+| 38 | Epoch checkpoint | false | conditional |
+| 39 | Epoch checkpoint | false | conditional |
+| 40 | Epoch checkpoint | false | conditional |
+| 41 | Epoch checkpoint | false | conditional |
+
+1
+: Member: `anchor`. Pin: issuer usable. Value: absent.
+: Findings: -.
+: Warnings: `unauthenticated-extract`.
+
+2
+: Member: `anchor`. Pin: issuer usable. Value: sound.
+: Findings: `window-coverage` (anchor).
+: Warnings: `unauthenticated-extract`.
+
+3
+: Member: `chainHeadHash`. Pin: issuer usable. Value: presented ZZ, signed uppercase.
+: Findings: `issuer-key-mismatch` (anchor), `malformed-chain-head-hash` (anchor).
+: Warnings: `unauthenticated-extract`.
+
+4
+: Member: `prevCheckpointHash`. Pin: issuer usable. Value: presented uppercase, signed uppercase.
+: Findings: `issuer-key-mismatch` (anchor), `malformed-prev-checkpoint-hash` (anchor).
+: Warnings: `unauthenticated-extract`.
+
+5
+: Member: `coseHex`. Pin: issuer usable. Value: presented uppercase.
+: Findings: `checkpoint-total-mismatch` (anchor).
+: Warnings: `unauthenticated-extract`.
+
+6
+: Member: `claims`. Pin: issuer usable. Value: number.
+: Findings: `issuer-key-mismatch` (anchor).
+: Warnings: `unauthenticated-extract`.
+
+7
+: Member: `anchor`. Pin: issuer usable. Value: empty object.
+: Findings: `issuer-key-mismatch` (anchor), `malformed-chain-head-hash` (anchor), `malformed-prev-checkpoint-hash` (anchor).
+: Warnings: `unauthenticated-extract`.
+
+8
+: Member: `anchor`. Pin: issuer none. Value: absent.
+: Findings: -.
+: Warnings: `unauthenticated-extract`, `unauthenticated-issuer`.
+
+9
+: Member: `anchor`. Pin: issuer none. Value: sound.
+: Findings: -.
+: Warnings: `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+10
+: Member: `chainHeadHash`. Pin: issuer none. Value: presented ZZ, signed uppercase.
+: Findings: `malformed-chain-head-hash` (anchor).
+: Warnings: `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+11
+: Member: `prevCheckpointHash`. Pin: issuer none. Value: presented uppercase, signed uppercase.
+: Findings: `malformed-prev-checkpoint-hash` (anchor).
+: Warnings: `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+12
+: Member: `coseHex`. Pin: issuer none. Value: presented uppercase.
+: Findings: -.
+: Warnings: `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+13
+: Member: `claims`. Pin: issuer none. Value: number.
+: Findings: -.
+: Warnings: `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+14
+: Member: `anchor`. Pin: issuer none. Value: empty object.
+: Findings: `malformed-chain-head-hash` (anchor), `malformed-prev-checkpoint-hash` (anchor).
+: Warnings: `unauthenticated-extract`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+15
+: Member: `anchor`. Pin: issuer unreadable. Value: absent, sound.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `unauthenticated-extract`.
+
+16
+: Member: `chainHeadHash`. Pin: issuer unreadable. Value: presented ZZ, signed uppercase.
+: Findings: `malformed-chain-head-hash` (anchor), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `unauthenticated-extract`.
+
+17
+: Member: `prevCheckpointHash`. Pin: issuer unreadable. Value: presented uppercase, signed uppercase.
+: Findings: `malformed-prev-checkpoint-hash` (anchor), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `unauthenticated-extract`.
+
+18
+: Member: `coseHex`. Pin: issuer unreadable. Value: presented uppercase.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `unauthenticated-extract`.
+
+19
+: Member: `claims`. Pin: issuer unreadable. Value: number.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `unauthenticated-extract`.
+
+20
+: Member: `anchor`. Pin: issuer unreadable. Value: empty object.
+: Findings: `malformed-chain-head-hash` (anchor), `malformed-prev-checkpoint-hash` (anchor), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `unauthenticated-extract`.
+
+21
+: Member: `checkpoint`. Pin: issuer usable. Value: one receipt, absent.
+: Findings: `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+22
+: Member: `chainHeadHash`. Pin: issuer usable. Value: one receipt, signed uppercase; one receipt, presented ZZ; two receipts, signed uppercase.
+: Findings: `issuer-key-mismatch` (epoch-0), `malformed-chain-head-hash` (epoch-0), `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+23
+: Member: `prevCheckpointHash`. Pin: issuer usable. Value: one receipt, signed abcd; one receipt, presented uppercase.
+: Findings: `issuer-key-mismatch` (epoch-0), `malformed-prev-checkpoint-hash` (epoch-0), `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+24
+: Member: `checkpoint`. Pin: issuer usable. Value: two presented, sound over one.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count).
+: Warnings: `counterparty-unbound`.
+
+25
+: Member: `checkpoint`. Pin: issuer usable. Value: two receipts, sound.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+26
+: Member: `coseHex`. Pin: issuer usable. Value: one receipt, flipped signature; one receipt, uppercase.
+: Findings: `issuer-key-mismatch` (epoch-0), `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+27
+: Member: `checkpoint`. Pin: issuer usable. Value: one receipt, signed by another key.
+: Findings: `issuer-key-mismatch` (epoch-0), `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+28
+: Member: `checkpoint`. Pin: issuer none. Value: one receipt, absent.
+: Findings: `window-coverage`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+29
+: Member: `chainHeadHash`. Pin: issuer none. Value: one receipt, signed uppercase; one receipt, presented ZZ; two receipts, signed uppercase.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `malformed-chain-head-hash` (epoch-0).
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+30
+: Member: `prevCheckpointHash`. Pin: issuer none. Value: one receipt, signed abcd; one receipt, presented uppercase.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `malformed-prev-checkpoint-hash` (epoch-0).
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+31
+: Member: `checkpoint`. Pin: issuer none. Value: two presented, sound over one.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count).
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+32
+: Member: `checkpoint`. Pin: issuer none. Value: two receipts, sound; one receipt, signed by another key.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+33
+: Member: `coseHex`. Pin: issuer none. Value: one receipt, flipped signature.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0).
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+34
+: Member: `coseHex`. Pin: issuer none. Value: one receipt, uppercase.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `window-coverage`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+35
+: Member: `checkpoint`. Pin: issuer unreadable. Value: one receipt, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+36
+: Member: `chainHeadHash`. Pin: issuer unreadable. Value: one receipt, signed uppercase; one receipt, presented ZZ; two receipts, signed uppercase.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `malformed-chain-head-hash` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+37
+: Member: `prevCheckpointHash`. Pin: issuer unreadable. Value: one receipt, signed abcd; one receipt, presented uppercase.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `malformed-prev-checkpoint-hash` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+38
+: Member: `checkpoint`. Pin: issuer unreadable. Value: two presented, sound over one.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+39
+: Member: `checkpoint`. Pin: issuer unreadable. Value: two receipts, sound; one receipt, signed by another key.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+40
+: Member: `coseHex`. Pin: issuer unreadable. Value: one receipt, flipped signature.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+41
+: Member: `coseHex`. Pin: issuer unreadable. Value: one receipt, uppercase.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage`.
+: Warnings: `counterparty-unbound`.
 
 <!-- /cedulon:generated-diagnostic-cells -->
 
@@ -821,7 +1036,7 @@ pins.
 - The checkpoint steps do not consume the core ref index; epoch succession and window adjacency are stated in step 2.
 - endMs less than or equal to startMs is not window-coverage by itself.
 - A body that does not verify under the issuer root has no owner the witness step may name.
-- Decoder refusals, an anchor the decoder refused, and an anchor whose presented hash is outside the grammar are {{diagnostic-results}}. With no usable pin the anchor anchors nothing, its decoder refusal is not named, and its presented hash claims are still held to the grammar. A pin-matching anchor with no follower is `window-coverage`. `malformed-amount` is reported when the signed totals are null. A tier-2 failure is reported despite a matching root.
+- A main checkpoint that does not verify, an anchor the decoder refused, and a presented hash outside the grammar are {{diagnostic-results}}. With no usable pin the anchor anchors nothing, its decoder refusal is not named, and its presented hash claims are still held to the grammar. A pin-matching anchor with no follower is `window-coverage`. `malformed-amount` is reported when the signed totals are null. A tier-2 failure is reported despite a matching root.
 - Revocation is the pin-set holder's job; the audit sees the pin set it is given.
 - An empty epoch does not carry the previous receipt head.
 - The three pin states select different sets; the chain walk reports the first break; more than ten foreign receipts collapse under one issuer-key-mismatch.
@@ -832,7 +1047,8 @@ pins.
 - Step 6 still anchors matching hashes; unattributable records with no counterpart in the working set or the anchor of step 6 share one warning.
 - Tier 2 is membership at one signed tree size, not an append-only history.
 - A checkpoint or one receipt is not freshness and is not a complete log; an unconditional T10 guarantee can stand with no witness.
-- A pinless anchor is ignored on this revision and was used by 0.18.0; withholding and equivocation from a witness body require a usable issuer pin. Its presented hash claims are still held to the grammar, and its decoder refusal is not named ({{diagnostic-results}}).
+- A pinless anchor is ignored on this revision and was used by 0.18.0; withholding and equivocation from a witness body require a usable issuer pin. The anchor's presented hash claims are still held to the grammar, and its decoder refusal is not named ({{diagnostic-results}}).
+- MUST-T11-9 is stated as core-06 states it: a report is not to be read as settling suppression when no witness was consulted.
 - {{CEDULON-CORE}} is a normative reference pinned to draft-dogru-cedulon-core-06.
 
 # IANA Considerations {#iana}
