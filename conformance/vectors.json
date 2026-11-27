@@ -314,7 +314,7 @@
       "id": "V-C5-step5-silent-previous-hardens",
       "must": "MUST-T10-17",
       "doc": "draft-dogru-cedulon-core-06",
-      "draft": "each hardens into the completeness finding when that adjacent extract is presented, verifies, abuts the window, and does not name the `ref`.",
+      "draft": "A signed neighbour extract that verifies, abuts, and carries no row hardens the deferred receipt to `receipt-without-settlement`.",
       "kind": "facing-band",
       "adjacent": "previous",
       "windowStartMs": 1700000000000,
