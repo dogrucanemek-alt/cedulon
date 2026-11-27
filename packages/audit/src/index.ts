@@ -27,7 +27,7 @@ import {
   type InclusionReceipt,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
-import { manifestHash, manifestSignedBody, verifyManifest, type SignedManifest } from "@cedulon/manifest";
+import { manifestBodyDiffers, manifestHash, manifestSignedBody, verifyManifest, type SignedManifest } from "@cedulon/manifest";
 import {
   countersignDeliveredHashHex,
   hashClaimRefusal,
@@ -100,6 +100,7 @@ export const FINDING_CODES = [
   "countersign-key-mismatch",
   "extract-key-mismatch",
   "manifest-key-mismatch",
+  "manifest-body-mismatch",
   "manifest-covers-no-receipt",
   "manifest-terms-mismatch",
   "extract-scope-mismatch",
@@ -2156,15 +2157,26 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
                 ? `the presented Trade Manifest was refused: ${refusal} - a named refusal of the presented object, not a key verdict`
                 : "the presented Trade Manifest is signed by a key other than the pinned manifest key, or does not verify against it",
           });
-        } else if (!pems.some((pem) => sameSpkiKey(input.manifest!.publicKeyPem, pem))) {
-          // The pin verified the COSE. The unsigned PEM is not that key.
-          warnings.push({
-            code: "carried-key-mismatch",
-            id: "manifest",
-            severity: "warn",
-            detail:
-              "the Trade Manifest verifies under the pinned publisher key but the key carried beside it differs; the unsigned surface was rewritten and the manifest stays attributed",
-          });
+        } else {
+          // The pin verified the COSE. Neither unsigned surface decides that.
+          if (!pems.some((pem) => sameSpkiKey(input.manifest!.publicKeyPem, pem))) {
+            warnings.push({
+              code: "carried-key-mismatch",
+              id: "manifest",
+              severity: "warn",
+              detail:
+                "the Trade Manifest verifies under the pinned publisher key but the key carried beside it differs; the unsigned surface was rewritten and the manifest stays attributed",
+            });
+          }
+          if (manifestBodyDiffers(input.manifest!)) {
+            warnings.push({
+              code: "manifest-body-mismatch",
+              id: "manifest",
+              severity: "warn",
+              detail:
+                "the Trade Manifest verifies under the pinned publisher key but the presented body differs from the decoded payload; the unsigned surface was rewritten, the manifest stays attributed, and the terms are the payload",
+            });
+          }
         }
       }
     }
@@ -2279,13 +2291,19 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
       for (const cp of namesMismatches ? input.checkpoints : []) {
         if (!attestsCheckpoint(cp)) {
           const refusal = coseDecodeRefusalHex(cp.coseHex);
+          const grammar = [
+            hashClaimRefusal("chainHeadHash", cp.claims.chainHeadHash, true),
+            hashClaimRefusal("prevCheckpointHash", cp.claims.prevCheckpointHash, true),
+          ].filter((name): name is string => name !== null);
           findings.push({
             code: "issuer-key-mismatch",
             id: `epoch-${cp.claims.epoch}`,
             detail:
               refusal !== null
                 ? `checkpoint epoch ${cp.claims.epoch} refused: ${refusal} - not a key verdict, so it covers no window`
-                : `checkpoint epoch ${cp.claims.epoch} is signed by a key other than the pinned ${w.issuer} key`,
+                : grammar.length > 0
+                  ? `checkpoint epoch ${cp.claims.epoch} does not verify under the pinned ${w.issuer} key: ${grammar.join(", ")}, so it covers no window`
+                  : `checkpoint epoch ${cp.claims.epoch} is signed by a key other than the pinned ${w.issuer} key`,
           });
         }
       }
@@ -2363,10 +2381,17 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
           detail: `anchor refused: ${refusal} - a named refusal of the presented object, not a signature verdict`,
         });
       } else if (!attestsCheckpoint(anchor)) {
+        const grammar = [
+          hashClaimRefusal("chainHeadHash", anchor.claims.chainHeadHash, true),
+          hashClaimRefusal("prevCheckpointHash", anchor.claims.prevCheckpointHash, true),
+        ].filter((name): name is string => name !== null);
         findings.push({
           code: "issuer-key-mismatch",
           id: "anchor",
-          detail: `anchor checkpoint is signed by a key other than the pinned ${w.issuer} key`,
+          detail:
+            grammar.length > 0
+              ? `anchor checkpoint does not verify under the pinned ${w.issuer} key: ${grammar.join(", ")}, so it anchors nothing`
+              : `anchor checkpoint is signed by a key other than the pinned ${w.issuer} key`,
         });
       } else {
         signatureOk = true;

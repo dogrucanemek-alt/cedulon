@@ -168,6 +168,17 @@ previous tree reported `manifest-key-mismatch` and failed the audit.
 A signature that does not verify under the pin is still
 `manifest-key-mismatch`.
 
+A Trade Manifest whose COSE signature verifies under the pinned
+publisher key stays attributed when the presented JSON body differs
+from the decoded payload. The difference is the warning
+`manifest-body-mismatch`, identified by `manifest`. Terms, expiry, and
+the payee a gate compares are that payload. `verifyManifest` does not
+treat the difference as a signature failure, including when the JSON
+body cannot be canonicalized (a lone surrogate). 0.18.0 and the previous
+tree returned false from `verifyManifest` and the audit failed as
+`manifest-key-mismatch`. With no publisher pin the difference is not
+reported; the payload is still what the comparison reads.
+
 Terms, a manifest `payee`, and `acceptanceCriteriaHash` are read from
 the COSE payload. A JSON body that differs from that payload does not
 raise `manifest-terms-mismatch`, `delivery-mismatch`, or the
@@ -186,7 +197,16 @@ grammar (null remains allowed). A witness-only body with that grammar
 no longer verifies and no longer sources `checkpoint-withheld`; when
 the receipt itself verifies, the report carries
 `witness-entry-unattributable`. A top-level checkpoint or anchor with
-that grammar is still `malformed-chain-head-hash`. 0.18.0's
+that grammar is still `malformed-chain-head-hash` (or
+`malformed-prev-checkpoint-hash`). Under a usable issuer pin the same
+checkpoint also leaves the coverage set as `issuer-key-mismatch`, and
+the detail names the grammar rather than saying the key was a different
+one; receipts of its window can be `window-coverage`. An anchor with
+that grammar is `issuer-key-mismatch`, identified by `anchor`, beside
+the malformed-hash finding. With no issuer pin the checkpoint chain
+walk can report `checkpoint-total-mismatch` for it. 0.18.0 reported
+`checkpoint-head-mismatch` for the top-level grammar and
+`window-coverage`, identified by `anchor`, for the anchor, and
 `verifyCheckpoint` returned true for a signed body whose hash text was
 not in grammar.
 
@@ -207,6 +227,8 @@ at `windowEndMs`, or that expected a rewritten manifest PEM under a correct publ
 pin to fail as `manifest-key-mismatch`, or that expected a JSON body
 different from the manifest COSE payload to raise
 `manifest-terms-mismatch` or `delivery-mismatch`, or that expected a
+presented JSON body different from a payload that still verifies under
+the publisher pin to fail as `manifest-key-mismatch`, or that expected a
 valid anchor's own witness receipt to fail as `checkpoint-withheld`,
 or that expected `verifyCheckpoint` to accept a hash claim outside
 the 64-lowercase-hex grammar, or that expected

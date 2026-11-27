@@ -12,6 +12,7 @@ import {
   encodingTermFailures,
   genesisParityFailures,
   publishedPackagesFailures,
+  settleEngineFailures,
   strayAnchorTargets,
   strayGenesisTargets,
   windowCoverageScopeFailures,
@@ -417,5 +418,17 @@ describe("the published-package sentence follows the workspace", () => {
     assert.deepEqual(publishedPackagesFailures(drifted, packages), [
       "the core document does not say how many workspace packages are published at which version",
     ]);
+  });
+});
+
+describe("gatedSettle is not the path with no policy engine", () => {
+  it("the living core document does not put gatedSettle in that sentence", () => {
+    assert.deepEqual(settleEngineFailures(core), []);
+  });
+
+  it("RED: the old sentence is caught", () => {
+    const drifted =
+      "The reference audit, and `gatedSettle` called with no policy engine, can settle a payment without a Decision Token.";
+    assert.equal(settleEngineFailures(drifted).length, 1);
   });
 });

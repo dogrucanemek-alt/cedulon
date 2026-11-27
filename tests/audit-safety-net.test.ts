@@ -649,7 +649,7 @@ const MASTER_EQUIV: Record<string, ReturnType<typeof snap>> = {
 describe("audit safety net", () => {
   it("lists presented-object-malformed once among finding codes", () => {
     assert.equal(FINDING_CODES.filter((c) => c === "presented-object-malformed").length, 1);
-    assert.equal(FINDING_CODES.length, 56);
+    assert.equal(FINDING_CODES.length, 57);
   });
 
   it("returns the fixed report for crashing evidence shapes", () => {

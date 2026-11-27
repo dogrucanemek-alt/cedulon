@@ -125,6 +125,7 @@
             "countersign-key-mismatch",
             "extract-key-mismatch",
             "manifest-key-mismatch",
+            "manifest-body-mismatch",
             "manifest-covers-no-receipt",
             "manifest-terms-mismatch",
             "extract-scope-mismatch",

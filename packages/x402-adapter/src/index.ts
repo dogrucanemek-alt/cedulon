@@ -10,6 +10,7 @@ import { coseDecodeRefusalHex, pemSigner } from "@cedulon/cose";
 import {
   isManifestExpired,
   manifestHash,
+  manifestTerms,
   sha256Hex,
   verifyManifest,
   type SignedManifest,
@@ -36,10 +37,11 @@ function manifestVerdict(
 }
 
 function manifestTermsMismatch(manifest: SignedManifest, req: SpendRequest): boolean {
+  const terms = manifestTerms(manifest);
   return (
-    manifest.body.amount !== req.amount.toString() ||
-    manifest.body.currency !== req.currency ||
-    (typeof manifest.body.payee === "string" && manifest.body.payee !== req.payee)
+    terms.amount !== req.amount.toString() ||
+    terms.currency !== req.currency ||
+    (typeof terms.payee === "string" && terms.payee !== req.payee)
   );
 }
 

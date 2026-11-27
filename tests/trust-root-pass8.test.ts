@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 
 import { audit, type AuditInput } from "@cedulon/audit";
 import { buildCheckpointClaims, signCheckpoint, verifyCheckpoint } from "@cedulon/checkpoint";
-import { signDecisionToken, verifyDecisionToken } from "@cedulon/core";
+import { PolicyEngine, signDecisionToken, verifyDecisionToken } from "@cedulon/core";
 import {
   generateManifestKeys,
   manifestHash,
@@ -22,6 +22,7 @@ import {
   type SignedReceipt,
 } from "@cedulon/receipts";
 import {
+  gatedSettle,
   generateExtractKeys,
   signRailExtract,
   verifyRailExtract,
@@ -245,6 +246,88 @@ describe("the manifest root", () => {
       false,
       report.findings.map((f) => f.code).join(","),
     );
+  });
+
+  it("a publisher pin that verifies the COSE keeps a rewritten JSON body attributed", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const shapes: Record<string, SignedManifest["body"]> = {
+      amount: { ...signed.body, amount: "2" },
+      extra: { ...signed.body, extra: true } as SignedManifest["body"],
+      ap2Null: { ...signed.body, ap2MandateHash: null },
+      payee: { ...signed.body, payee: "someone-else" },
+    };
+    for (const [name, body] of Object.entries(shapes)) {
+      const tampered = { ...signed, body };
+      assert.equal(verifyManifest(tampered, merchant.publicKeyPem), true, name);
+      const pinned = audit(withManifest(balancedUnder(honest, rail, signed), tampered, merchant.publicKeyPem));
+      assert.equal(
+        pinned.findings.some((f) => f.code === "manifest-key-mismatch"),
+        false,
+        `${name}: ${pinned.findings.map((f) => f.code).join(",")}`,
+      );
+      assert.equal(pinned.ok, true, `${name}: ${pinned.findings.map((f) => f.code).join(",")}`);
+      assert.ok(
+        pinned.warnings.some((w) => w.code === "manifest-body-mismatch" && w.id === "manifest"),
+        `${name}: ${pinned.warnings.map((w) => w.code).join(",")}`,
+      );
+      assert.equal(pinned.guarantee, "conditional", name);
+      const pinless = audit(withManifest(balancedUnder(honest, rail, signed), tampered));
+      assert.equal(pinless.ok, true, `${name} pinless: ${pinless.findings.map((f) => f.code).join(",")}`);
+      assert.equal(
+        pinless.warnings.some((w) => w.code === "manifest-body-mismatch"),
+        false,
+        name,
+      );
+      assert.ok(pinless.warnings.some((w) => w.code === "unauthenticated-manifest"), name);
+      assert.equal(
+        pinless.findings.some((f) => f.code === "manifest-terms-mismatch" || f.code === "delivery-mismatch"),
+        false,
+        name,
+      );
+    }
+    const upper = { ...signed, coseHex: signed.coseHex.toUpperCase() };
+    const refused = audit(withManifest(balancedUnder(honest, rail, signed), upper, merchant.publicKeyPem));
+    assert.equal(refused.ok, false);
+    assert.ok(refused.findings.some((f) => f.code === "manifest-key-mismatch"));
+
+    const engine = new PolicyEngine({
+      maxAmount: 10n,
+      maxCumulative: 10n,
+      maxPayments: 3,
+      windowMs: 10_000,
+    });
+    const keys = { receiptPrivatePem: honest.privateKeyPem, receiptPublicPem: honest.publicKeyPem };
+    const req = { amount: 1n, currency: "USD", payee: "payee", nonce: "body".padEnd(16, "-"), nowMs: NOW };
+    const settled = gatedSettle(
+      engine,
+      {
+        req,
+        payer: "p",
+        paymentHeader: "mock",
+        manifest: { ...signed, body: { ...signed.body, amount: "2" } },
+        manifestTrust: merchant.publicKeyPem,
+      },
+      keys,
+      NOW,
+    );
+    assert.equal(settled.status, 200, settled.status === 402 ? settled.reason : "settled");
+    const lied = gatedSettle(
+      new PolicyEngine({ maxAmount: 10n, maxCumulative: 10n, maxPayments: 3, windowMs: 10_000 }),
+      {
+        req: { ...req, amount: 2n, nonce: "lied".padEnd(16, "-") },
+        payer: "p",
+        paymentHeader: "mock",
+        manifest: { ...signed, body: { ...signed.body, amount: "2" } },
+        manifestTrust: merchant.publicKeyPem,
+      },
+      keys,
+      NOW,
+    );
+    assert.equal(lied.status, 402);
+    if (lied.status === 402) assert.equal(lied.reason, "manifest-mismatch");
   });
 
   it("93 GREEN on arrival once 90 is closed: a pinned honest manifest stays silent", () => {

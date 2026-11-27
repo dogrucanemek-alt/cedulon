@@ -152,9 +152,9 @@ export function manifestSignedBody(signed: SignedManifest): TradeManifestBody | 
 /**
  * `expectedIssuerKeyPem` is the key the caller holds for whoever was entitled to
  * publish this manifest. The signature is checked against that key. The unsigned
- * `publicKeyPem` is not that key: a rewrite of it does not change the answer.
- * Omitted, the manifest is checked against the key it carries, which any minted
- * key satisfies.
+ * `publicKeyPem` is not that key, and the unsigned JSON body is not the payload:
+ * a rewrite of either does not change this answer. Omitted, the manifest is
+ * checked against the key it carries, which any minted key satisfies.
  */
 export function verifyManifest(signed: SignedManifest, expectedIssuerKeyPem?: string): boolean {
   if (!signed.coseHex) {
@@ -166,10 +166,25 @@ export function verifyManifest(signed: SignedManifest, expectedIssuerKeyPem?: st
     if (!verifyCoseSign1(bytes, key, CTY_MANIFEST)) {
       return false;
     }
-    const decoded = manifestSignedBody(signed);
-    return decoded !== null && canonical(decoded) === canonical(signed.body);
+    return manifestSignedBody(signed) !== null;
   } catch {
     return false;
+  }
+}
+
+/** Terms an audit or a gate may charge. The JSON body is not that map when it differs. */
+export function manifestTerms(signed: SignedManifest): TradeManifestBody {
+  return manifestSignedBody(signed) ?? signed.body;
+}
+
+/** True when the presented JSON body is not the decoded payload. A signature verdict does not read this. */
+export function manifestBodyDiffers(signed: SignedManifest): boolean {
+  const decoded = manifestSignedBody(signed);
+  if (decoded === null) return false;
+  try {
+    return canonical(decoded) !== canonical(signed.body);
+  } catch {
+    return true;
   }
 }
 
@@ -178,7 +193,7 @@ export function manifestHash(signed: SignedManifest): string {
 }
 
 export function isManifestExpired(signed: SignedManifest, nowMs: number): boolean {
-  return nowMs > signed.body.expiresAtMs;
+  return nowMs > manifestTerms(signed).expiresAtMs;
 }
 
 export function flipCanonicalByte(text: string): string {

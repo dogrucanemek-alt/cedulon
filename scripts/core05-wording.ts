@@ -591,3 +591,10 @@ export function publishedPackagesFailures(
   }
   return failures;
 }
+
+/** A sentence that names `gatedSettle` as the path with no policy engine. That path is `unguardedSettle`. */
+export function settleEngineFailures(text: string): string[] {
+  return sentences(text)
+    .filter((s) => /gatedSettle/.test(s) && /no policy engine/.test(s))
+    .map((s) => `gatedSettle is named beside no policy engine: ${s}`);
+}

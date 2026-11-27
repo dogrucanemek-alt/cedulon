@@ -205,7 +205,9 @@ describe("lone surrogate (RFC 8785 §3.2.2.2 / Tiago 561)", () => {
     assert.equal(verifyReceipt(coseBad), false);
     assert.equal(verifyRailExtract(extractBad), false);
     assert.equal(verifyCheckpoint(cpBad), false);
-    assert.equal(verifyManifest(manifestBad), false);
+    // The lone surrogate is in the unsigned JSON body. The COSE payload is intact, so the signature still verifies.
+    assert.equal(verifyManifest(manifestBad), true);
+    assert.equal(jcsEncodeRefusal(manifestBad.body), "lone-surrogate");
     assert.equal(verifyDecisionToken(tokenBad, 1), false);
     assert.equal(verifyCounterSignature({ ...cose, counterCoseHex: "00", payeePublicKeyPem: k.publicKeyPem }), false);
     assert.equal(verifyInclusionEnvelope(inclusion as never), false);
