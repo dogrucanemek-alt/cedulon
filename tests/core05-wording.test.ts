@@ -12,6 +12,7 @@ import {
   encodingTermFailures,
   genesisParityFailures,
   publishedPackagesFailures,
+  literalJsonNullFailures,
   settleEngineFailures,
   strayAnchorTargets,
   strayGenesisTargets,
@@ -430,5 +431,17 @@ describe("gatedSettle is not the path with no policy engine", () => {
     const drifted =
       "The reference audit, and `gatedSettle` called with no policy engine, can settle a payment without a Decision Token.";
     assert.equal(settleEngineFailures(drifted).length, 1);
+  });
+});
+
+describe("a literal JSON null in a manifest body differs from the payload", () => {
+  it("the living core document does not say that null does not verify", () => {
+    assert.deepEqual(literalJsonNullFailures(core), []);
+  });
+
+  it("RED: the old sentence pattern is caught", () => {
+    const drifted = `${core}\n\nA literal JSON null in the presented object does not verify.\n`;
+    const failures = literalJsonNullFailures(drifted);
+    assert.ok(failures.some((f) => /does not verify/.test(f)), failures.join(" | "));
   });
 });

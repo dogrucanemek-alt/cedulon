@@ -1334,6 +1334,8 @@ function inclusionFromPinnedLog(
   rec: InclusionReceipt,
   witnessKeyPem?: string | readonly string[],
 ): boolean {
+  const presented = rec as unknown;
+  if (presented === null || typeof presented !== "object") return false;
   // A named decoder refusal makes the receipt unverifiable, and an
   // unverifiable receipt is left out (MUST-T11-15) - it must not become an
   // uncaught exception that takes the whole audit down with it.
@@ -1869,15 +1871,6 @@ function findMalformedHashClaims(input: AuditInput): Finding[] {
     pushHashRefusal(findings, "chainHeadHash", input.anchorCheckpoint.claims.chainHeadHash, "anchor", true);
     pushHashRefusal(findings, "prevCheckpointHash", input.anchorCheckpoint.claims.prevCheckpointHash, "anchor", true);
   }
-  if (input.manifest) {
-    pushHashRefusal(
-      findings,
-      "acceptanceCriteriaHash",
-      input.manifest.body.acceptanceCriteriaHash,
-      "manifest",
-    );
-    pushHashRefusal(findings, "ap2MandateHash", input.manifest.body.ap2MandateHash ?? null, "manifest", true);
-  }
   return findings;
 }
 
@@ -2178,6 +2171,18 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
             });
           }
         }
+      }
+    }
+
+    // The hash grammar is the signed payload. The JSON body is unsigned, so
+    // reading it would let a rewrite found a failure or hide one. A payload
+    // that does not decode, or a pin that has refused the manifest, founds
+    // nothing: the same rule as a terms charge taken from a refused document.
+    if (!manifestRejected) {
+      const payload = manifestSignedBody(input.manifest);
+      if (payload !== null) {
+        pushHashRefusal(findings, "acceptanceCriteriaHash", payload.acceptanceCriteriaHash, "manifest");
+        pushHashRefusal(findings, "ap2MandateHash", payload.ap2MandateHash ?? null, "manifest", true);
       }
     }
 
@@ -2867,7 +2872,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
 
   if (input.layer2) {
     const proof = input.layer2.inclusionProof;
-    if (proof === undefined) {
+    if (proof == null) {
       findings.push({
         code: "witness-inclusion-invalid",
         id: "witness-layer2",
@@ -2920,6 +2925,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         } else {
           let hit = false;
           for (const rec of input.inclusionReceipts ?? []) {
+            if (rec == null || typeof rec !== "object") continue;
             if (
               rec.statementHash !== statementHash ||
               proof.leafIndex !== rec.index ||

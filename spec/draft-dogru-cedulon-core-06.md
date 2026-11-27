@@ -477,7 +477,8 @@ travel booking, whose delivery is not a byte string.
 It MAY include `ap2MandateHash`. The corresponding CBOR label is
 always present; a missing mandate is encoded as CBOR null. The
 presented JSON omits that member when the CBOR value is null. A
-literal JSON null in the presented object does not verify.
+literal JSON null there is a body that differs from the payload
+({{presentation}}).
 
 It MAY name a `payee`. An offer that is specific to one counterparty
 carries that party's payee identifier; when present, every receipt
@@ -796,7 +797,7 @@ same question.
 | Spend Receipt | the COSE signature under the pinned issuer key. `encoding` MUST be `cose` | `carried-key-mismatch`, a warning; the receipt stays attested |
 | Epoch checkpoint, including an anchor | the COSE signature under the pinned issuer key | `carried-key-mismatch`, a warning; the checkpoint stays attested. An anchor with no usable issuer pin anchors nothing |
 | Countersignature | the COSE signature under the pinned payee key | `carried-key-mismatch`, a warning; the approval stands, and `countersign-missing` does not open |
-| Trade Manifest | the COSE signature under the pinned publisher key | `carried-key-mismatch`, a warning, identified by `manifest`, when the carried PEM differs; `manifest-body-mismatch`, a warning, identified by `manifest`, when the presented body differs from the decoded payload. The manifest stays attributed and the terms are the payload. `manifest-key-mismatch` is only a signature that does not verify under the pin. With no pin the body difference is not reported |
+| Trade Manifest | the COSE signature under the pinned publisher key | Three unsigned surfaces. The carried PEM, when it differs and the signature would verify under the pin: `carried-key-mismatch`, a warning, identified by `manifest`, and the manifest stays attributed. The JSON body, when it differs from the decoded payload: `manifest-body-mismatch`, a warning, identified by `manifest`; the manifest stays attributed, and the terms and the hash grammar are the payload. With no pin that body difference is not reported. `coseHex`, when the signature does not verify under the pin or a named refusal rejects the object: `manifest-key-mismatch`, and the refusal is named in the detail |
 | Decision Token | the COSE signature under the carried key, and that key's SubjectPublicKeyInfo equals the expected key | the token does not verify |
 | Rail Extract | the signature under the carried Ed25519 key, and that key's SubjectPublicKeyInfo equals the pin | `extract-key-mismatch`; the rows are not reconciled, even when the signature bytes would verify under the pin |
 | Witness receipt | the signature under the carried key, and that key's SubjectPublicKeyInfo equals the witness pin | the receipt does not verify. {{CEDULON-CHECKPOINT}} states the copies |
@@ -805,7 +806,7 @@ With no pin held, a Spend Receipt, an epoch checkpoint, or a Rail
 Extract is checked against the key it carries: the check says the
 object is internally consistent and says nothing about who signed it.
 A Trade Manifest with no pinned key is not checked against its carried
-key at all ({{finding-code-table}}, `unauthenticated-manifest`). The
+key at all, nor is its content type read ({{finding-code-table}}, `unauthenticated-manifest`). The
 terms, the acceptance hash, and a manifest `payee` that an audit
 compares are still the COSE payload, not a JSON body that differs from
 it (`MUST-T4-2`).
@@ -1359,14 +1360,18 @@ own configuration and MUST be reported as `trust-key-unreadable`
 rather than as a mismatch, on the same terms as `MUST-T4-11`. A
 manifest whose COSE signature does not verify against a readable
 pin MUST be reported as `manifest-key-mismatch` and MUST fail the
-audit. A signature that does verify, while the unsigned PEM differs,
+audit. A named refusal of that object is the same code, and the
+refusal is named in the detail. A signature that does verify, while the unsigned PEM differs,
 is `carried-key-mismatch` and the manifest stays attributed
 ({{presentation}}). A signature that does verify, while the presented
 body differs from the decoded payload, is `manifest-body-mismatch`,
 a warning: the manifest stays attributed and the terms are the
 payload. With no pin, amount, currency, expiry, payee and
 `acceptanceCriteriaHash` are read from the COSE payload, and that
-body difference is not reported. A JSON body
+body difference is not reported, nor is its content type read. The
+hash grammar of `acceptanceCriteriaHash` and `ap2MandateHash` is that
+payload. It is not checked when the payload does not decode, or when
+a stated publisher pin refuses the manifest. A JSON body
 that differs from that payload does not raise `manifest-terms-mismatch`
 or `delivery-mismatch`.
 
@@ -1639,7 +1644,7 @@ identifiers are not an interoperability surface.
    `MUST-T4-14`). Where a Trade Manifest is presented, {{manifest-root}}
    governs it (`MUST-T4-15`): with no publisher key pinned the verifier
    reports `unauthenticated-manifest` and the guarantee is conditional;
-   with a pin that cannot be read, `trust-key-unreadable`;    with a pin
+   with a pin that cannot be read, `trust-key-unreadable`; with a pin
    the COSE signature does not verify under, `manifest-key-mismatch`;
    a signature that verifies while the unsigned carried PEM differs is
    the warning `carried-key-mismatch` and the manifest stays attributed;
@@ -2057,7 +2062,7 @@ Narrative: {{CEDULON-THREATS}}.
 | MUST-T4-12 | A verifier MUST accept an issuer, publisher, witness, or rail root comprising more than one key, so that a key rotation inside the audited window does not require it to abandon pinning. |
 | MUST-T4-13 | A payee countersignature MUST NOT be treated as evidence of payee approval unless it verifies against a payee key the verifier obtained out of band. |
 | MUST-T4-14 | Where a verifier has pinned a key for a payee, a settled receipt naming that payee and carrying no attributable countersignature MUST be reported. |
-| MUST-T4-15 | A verifier that is presented with a Trade Manifest MUST obtain the publisher public key out of band and MUST verify the manifest signature against that key, not against a key the manifest carries. A pin that cannot be read MUST be reported as `trust-key-unreadable`; a readable pin the COSE signature does not verify under MUST be reported as `manifest-key-mismatch` and MUST fail the audit. A signature that verifies under that pin while the unsigned carried PEM differs is the warning `carried-key-mismatch` and the manifest stays attributed. A signature that verifies under that pin while the presented body differs from the decoded payload is the warning `manifest-body-mismatch`; the manifest stays attributed and the terms are the payload. With no pin that body difference is not reported. A verifier without such a key that is presented with a Trade Manifest MUST report the completeness guarantee as conditional. An audit presented with no Trade Manifest is not made conditional by this requirement. |
+| MUST-T4-15 | A verifier that is presented with a Trade Manifest MUST obtain the publisher public key out of band and MUST verify the manifest signature against that key, not against a key the manifest carries. A pin that cannot be read MUST be reported as `trust-key-unreadable`; a readable pin the COSE signature does not verify under, or that names a refusal of the object, MUST be reported as `manifest-key-mismatch` and MUST fail the audit. The refusal is named in the detail. A signature that verifies under that pin while the unsigned carried PEM differs is the warning `carried-key-mismatch` and the manifest stays attributed. A signature that verifies under that pin while the presented body differs from the decoded payload is the warning `manifest-body-mismatch`; the manifest stays attributed and the terms are the payload. With no pin that body difference is not reported. A verifier without such a key that is presented with a Trade Manifest MUST report the completeness guarantee as conditional. An audit presented with no Trade Manifest is not made conditional by this requirement. |
 | MUST-T4-16 | A policy decision point presented with a Trade Manifest it cannot verify against a key supplied out of band MUST refuse the payment. |
 | MUST-T4-17 | A verifier presented with a Trade Manifest MUST compare the manifest hash against the `manifestHash` of the receipts presented to the audit, including aborted ones, before any extract window is applied and before any issuer key is applied, and MUST report a presented manifest that no presented receipt references. An audit presented with no Trade Manifest is not made conditional by this requirement. |
 | MUST-T4-18 | A decoder MUST refuse a CBOR map that carries a duplicate encoded key. |
@@ -2543,7 +2548,7 @@ The codes of Appendix B are the core algorithm's.
 - A countersignature that verifies under the pinned payee key stays approval when the carried PEM is rewritten; the rewrite is `carried-key-mismatch` and is not `countersign-missing`.
 - A countersignature that fails the pin and verifies under the carried key is `countersign-key-mismatch` and is not approval; failing both is `countersign-bad`.
 - `deliveredHash` is compared with the acceptance hash in the manifest COSE payload. Where a publisher pin is held, both ends were checked under a signature. Where no pin is held, the manifest signature is not checked and the hash is still read from the payload the receipt's `manifestHash` names. A JSON body that differs does not raise `delivery-mismatch` or `manifest-terms-mismatch`.
-- Under a publisher pin, a JSON body that differs from the COSE payload is `manifest-body-mismatch`, a warning, and the manifest stays attributed. `manifest-key-mismatch` is only a signature that does not verify. With no pin the body difference is not reported.
+- Under a publisher pin, a JSON body that differs from the COSE payload is `manifest-body-mismatch`, a warning, and the manifest stays attributed. The three unsigned surfaces are the carried PEM (`carried-key-mismatch`), the JSON body (`manifest-body-mismatch`; the terms and the hash grammar are the payload), and `coseHex` (`manifest-key-mismatch` when the signature does not verify or a named refusal rejects the object; the refusal is named in the detail). With no pin the body difference is not reported, nor is the content type read. The hash grammar is skipped when the payload does not decode or the pin refuses the manifest.
 - A malformed hash fails the audit and does not remove the receipt from the match set. On a checkpoint the same grammar removes the object from the working set.
 - `encoding` is an acceptance condition of a Spend Receipt (`receipt-not-cose`) and is not read on a checkpoint, a manifest, or a Decision Token. An outer signature copy is not an acceptance condition; unpadded base64 still verifies.
 - A high surrogate that is the last code unit is `lone-surrogate`.
@@ -2562,7 +2567,7 @@ The codes of Appendix B are the core algorithm's.
 - An empty epoch does not carry the previous receipt head.
 - The witness payload, the hash grammar, and the RFC 9942 separation are in checkpoint-02.
 - Appendix C's extract row carries `timestampMs` and no beneficiary, and the card anecdote is not this document's reconciliation.
-- CBOR null for `ap2MandateHash` is omitted from the presented JSON; a literal JSON null does not verify.
+- CBOR null for `ap2MandateHash` is omitted from the presented JSON; a literal JSON null there is a body that differs from the payload ({{presentation}}).
 - `trust-key-unreadable` is the rail, the issuer, or the publisher; an unreadable witness pin is `unauthenticated-witness`.
 - `renamed-settlement-timestampMs` is a missing `timestampMs` or one that is not a JSON number. `malformed-settlement-timestampMs` is a number that is not a safe integer. This tree names `non-finite-number`.
 - `counterparty-unbound` fires when an extract is presented and neither the signed payload names a payee nor a row names a beneficiary, including when the comparison was skipped or the audit failed. It does not fire with no extract, and it does not change the verdict or the guarantee.
@@ -2571,7 +2576,7 @@ The codes of Appendix B are the core algorithm's.
 - The escrow actor and an x402 STARK proof have no labels in the objects this document defines. They are carried, if at all, outside those objects.
 - Durable T12 applies when persistence is enabled.
 - Hosted Linux and macOS refuse to run as root; the Windows workflow does not check that; the 1086 figure is commit 068861e.
-- The posted series is not all in 0.9.0; private packages sit beside the nine public packages at 0.18.0.
+- The posted series is not all in 0.9.0; private packages sit beside the nine public packages at 0.18.0 on npm.
 - Appendix A's `policyHash` is SHA-256 of the raw ASCII string, and the key is the RFC 8032 Section 7.1 TEST 1 seed.
 - The countersignature is a separate Sign1, not RFC 9338 label 11 or label 12.
 - The one-to-one comparison reads no amount as a number.
@@ -2646,14 +2651,13 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1237 cases, 4 skipped with a stated reason rather than passing
-  silently.   A count of three hosted runners, none skipped, is written
+  1245 cases, 4 skipped with a stated reason rather than passing
+  silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
   draft-dogru-cedulon-checkpoint-02. That Internet-Draft is not in the
   IETF archive. The two drafts are submitted together, and this
-  revision does not claim that post. A count of unposted drafts is
-  that fact.
+  revision does not claim that post.
 
 Licensing:
 : Apache-2.0.
@@ -2996,7 +3000,7 @@ ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
 | unauthenticated-issuer | conditional | No verifier-supplied issuer key and at least one receipt or checkpoint presented; their signatures are checked against the keys the objects carry ({{presentation}}), which establishes that each object is internally consistent and not that the named issuer produced it. Identified by `anchor`, it is also reported for an anchor checkpoint presented with no issuer key pinned: there is no issuer root for it to answer to, so it anchors nothing (`MUST-T11-20`) |
 | unauthenticated-countersigner | conditional | No verifier-supplied payee key; a countersignature is present but proves no approval |
 | unauthenticated-manifest | conditional | No verifier-supplied manifest key and a Trade Manifest was presented; its signature is not checked at all, because the check that exists under a pin (`manifest-key-mismatch`) has no key to run against and the key the manifest carries is not a fallback for one. An audit presented with no Trade Manifest is not this condition |
-| manifest-key-mismatch | audit fails | The COSE signature does not verify under the pinned publisher key. A carried PEM that differs while the signature still verifies under the pin is `carried-key-mismatch`, not this code, and the manifest stays attributed. A presented body that differs from the decoded payload while the signature verifies is `manifest-body-mismatch`, not this code |
+| manifest-key-mismatch | audit fails | The COSE signature does not verify under the pinned publisher key, or a named refusal rejects the object. The refusal is named in the detail. A carried PEM that differs while the signature still verifies under the pin is `carried-key-mismatch`, not this code, and the manifest stays attributed. A presented body that differs from the decoded payload while the signature verifies is `manifest-body-mismatch`, not this code |
 | manifest-body-mismatch | conditional | The Trade Manifest verifies under the pinned publisher key and the presented JSON body differs from the decoded payload. The unsigned surface was rewritten. The manifest stays attributed and the terms are the payload. With no publisher pin the difference is not reported |
 | manifest-covers-no-receipt | conditional | A presented Trade Manifest is referenced by no presented receipt, including aborted ones and those outside the extract window; the manifest states terms no presented receipt names. It is reported on what was presented, not on whether the manifest was attributed, so it appears beside `manifest-key-mismatch` as well |
 | manifest-terms-mismatch | audit fails under a usable issuer pin; warning without one | A receipt names this Trade Manifest but departs from the COSE payload in amount, currency, settlement time, or, where that payload states one, payee. The JSON body is not the terms when it differs from the payload. A manifest refused by a stated publisher pin is not compared at all; a gate applying `MUST-T8-2` and `MUST-T3-3` would have refused the payment. The two severities are the two branches of `MUST-T8-9` |
@@ -3011,7 +3015,7 @@ ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
 | beneficiary-mismatch | audit fails | A settlement record declares a `beneficiary` and the matched receipt's `payee` differs |
 | counterparty-unbound | scope record; verdict and guarantee unchanged | An extract was presented, the signed manifest payload names no `payee`, and no settlement row declares a string `beneficiary`. Raised even when the comparison was skipped or the audit failed. Not raised when no extract was presented. It does not prove identity and does not say the reconciliation closed |
 | delivery-mismatch | audit fails | An attributable countersignature carries `deliveredHash`, its receipt names a Trade Manifest the audit did not refuse, and the digest differs from the acceptance-criteria hash in that manifest's COSE payload (`MAY-T8-11`). Where a usable publisher pin is held, that payload's signature was checked. Where no publisher pin is held, the manifest signature is not checked; the hash is the one in the payload the receipt's `manifestHash` names. The JSON body's hash is not the comparison when it differs from the payload. A receipt that names no manifest, or another one, is not compared. Where a stated publisher pin refuses the manifest, its acceptance hash founds nothing and this comparison is not made (`MUST-T8-9`) |
-| malformed-policy-hash (and its family: malformed-request-hash, malformed-acceptance-criteria-hash, malformed-manifest-hash, malformed-receipt-hash, malformed-prev-receipt-hash, malformed-chain-head-hash, malformed-prev-checkpoint-hash, malformed-ap-two-mandate-hash) | audit fails | A hash-shaped claim does not match the 64-lowercase-hex grammar of {{receipt-labels}}; the claim is named in the code. On a receipt the object stays in the match set. On a checkpoint the same grammar removes the object from the working set |
+| malformed-policy-hash (and its family: malformed-acceptance-criteria-hash, malformed-manifest-hash, malformed-prev-receipt-hash, malformed-chain-head-hash, malformed-prev-checkpoint-hash, malformed-ap-two-mandate-hash) | audit fails | A hash-shaped claim does not match the 64-lowercase-hex grammar of {{receipt-labels}}; the claim is named in the code. On a receipt the object stays in the match set. On a checkpoint the same grammar removes the object from the working set. On a Trade Manifest the grammar is the signed payload, and it is not read when that payload does not decode or a stated publisher pin refuses the manifest. `malformed-request-hash` and `malformed-receipt-hash` name claims the audit does not read |
 | presented-object-malformed | audit fails | the audit input or its configuration could not be read; no report could be computed |
 
 ## Refusals {#refusals}

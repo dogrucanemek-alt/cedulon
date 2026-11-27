@@ -598,3 +598,20 @@ export function settleEngineFailures(text: string): string[] {
     .filter((s) => /gatedSettle/.test(s) && /no policy engine/.test(s))
     .map((s) => `gatedSettle is named beside no policy engine: ${s}`);
 }
+
+/**
+ * A literal JSON null in the presented manifest is a body that differs
+ * from the payload. The old sentence said that null does not verify.
+ */
+export function literalJsonNullFailures(text: string): string[] {
+  const failures: string[] = [];
+  for (const s of sentences(text)) {
+    if (/literal JSON null/.test(s) && /does not verify/.test(s)) {
+      failures.push(`a literal JSON null is still said not to verify: ${s}`);
+    }
+  }
+  if (!/literal JSON null there is a body that differs from the payload/.test(flatten(text))) {
+    failures.push("a literal JSON null is not described as a body that differs from the payload");
+  }
+  return failures;
+}

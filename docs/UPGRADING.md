@@ -186,6 +186,16 @@ suppression of `counterparty-unbound`. With no publisher pin the
 signature is still not an origin check (`unauthenticated-manifest`);
 the payload is what the comparison reads.
 
+`acceptanceCriteriaHash` and `ap2MandateHash` are read from that COSE
+payload, not from the JSON body. A body outside the 64-lowercase-hex
+grammar does not raise `malformed-acceptance-criteria-hash` or
+`malformed-ap-two-mandate-hash` when the payload is in grammar. A
+payload outside that grammar does, including when the body has been
+rewritten into grammar. The check is skipped when the payload does not
+decode, and when a stated publisher pin refuses the manifest. 0.18.0
+read the unsigned JSON body, so a rewritten body could found the
+finding or hide one that belonged to the payload.
+
 A valid anchor counts as presented for `checkpoint-withheld`. An
 inclusion receipt whose statement is that anchor no longer fails the
 audit. A body that does not verify under the issuer pin is not an
@@ -200,15 +210,28 @@ the receipt itself verifies, the report carries
 that grammar is still `malformed-chain-head-hash` (or
 `malformed-prev-checkpoint-hash`). Under a usable issuer pin the same
 checkpoint also leaves the coverage set as `issuer-key-mismatch`, and
-the detail names the grammar rather than saying the key was a different
+the detail names the grammar of the presented claims, when those claims
+are outside it, rather than saying the key was a different
 one; receipts of its window can be `window-coverage`. An anchor with
 that grammar is `issuer-key-mismatch`, identified by `anchor`, beside
 the malformed-hash finding. With no issuer pin the checkpoint chain
-walk can report `checkpoint-total-mismatch` for it. 0.18.0 reported
-`checkpoint-head-mismatch` for the top-level grammar and
-`window-coverage`, identified by `anchor`, for the anchor, and
-`verifyCheckpoint` returned true for a signed body whose hash text was
-not in grammar.
+walk can report `checkpoint-total-mismatch` for it. 0.18.0 accepted
+such an anchor; the report carried the malformed-hash finding and, for
+a head outside the grammar, `receipt-chain-break` and
+`checkpoint-head-mismatch` on the following window. A top-level
+`prevCheckpointHash` outside the grammar was `checkpoint-total-mismatch`
+on the chain walk. A top-level `chainHeadHash` outside the grammar was
+`checkpoint-head-mismatch`. `verifyCheckpoint` returned true for a
+signed body whose hash text was not in grammar.
+
+A witness receipt whose statement body is not a checkpoint object is
+not a verifying checkpoint. The body is ignored and the receipt stays
+usable for the hash comparison, which is what 0.18.0 did. A list item
+that is not an object, or whose `issuerPublicKeyPem` is missing or not
+text, is omitted, and the rest of the list is still read. 0.18.0 failed the whole audit as
+`presented-object-malformed` on that item. A tier-2 `inclusionProof`
+of JSON null is `witness-inclusion-invalid`, the missing-member code.
+0.18.0 failed the whole audit as `presented-object-malformed`.
 
 What breaks: any consumer that assumed `attested` counted the pinless coverage
 set, that parsed the receipts counts line without a `covering=` field, that
@@ -231,7 +254,13 @@ presented JSON body different from a payload that still verifies under
 the publisher pin to fail as `manifest-key-mismatch`, or that expected a
 valid anchor's own witness receipt to fail as `checkpoint-withheld`,
 or that expected `verifyCheckpoint` to accept a hash claim outside
-the 64-lowercase-hex grammar, or that expected
+the 64-lowercase-hex grammar, or that expected a JSON body outside
+the 64-lowercase-hex grammar to fail the audit when the COSE payload
+is in grammar, or that expected a payload outside that grammar to pass
+because the JSON body was rewritten into grammar, or that expected a
+witness-list item that is not a receipt, or a tier-2 `inclusionProof`
+of JSON null, to fail the whole audit as `presented-object-malformed`,
+or that expected
 `settled-without-ref` to be the only finding for an in-scope settled receipt
 with a null rail ref that enters the extract comparison, with no issuer pin
 when the receipt is not refused by name, or under a usable issuer pin it

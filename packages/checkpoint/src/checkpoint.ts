@@ -231,11 +231,22 @@ export function redactCheckpointTotals(claims: CheckpointClaims): CheckpointClai
   return { ...claims, totals: null };
 }
 
-/** Hash claims are part of verifying, the same grammar the signer refuses. */
-function checkpointHashGrammarOk(claims: CheckpointClaims): boolean {
+/** A presented checkpoint object. Anything else does not verify and must not throw. */
+function isPresentedCheckpoint(value: unknown): value is SignedCheckpoint {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Hash claims are part of verifying, the same grammar the signer refuses.
+ * A body that is not a claim object does not verify. It must not throw:
+ * a witness receipt keeps its hash when the body beside it is unusable.
+ */
+function checkpointHashGrammarOk(claims: unknown): boolean {
+  if (claims === null || typeof claims !== "object" || Array.isArray(claims)) return false;
+  const record = claims as CheckpointClaims;
   return (
-    hashClaimRefusal("chainHeadHash", claims.chainHeadHash, true) === null &&
-    hashClaimRefusal("prevCheckpointHash", claims.prevCheckpointHash, true) === null
+    hashClaimRefusal("chainHeadHash", record.chainHeadHash, true) === null &&
+    hashClaimRefusal("prevCheckpointHash", record.prevCheckpointHash, true) === null
   );
 }
 
@@ -245,6 +256,7 @@ function checkpointHashGrammarOk(claims: CheckpointClaims): boolean {
  * consistency and nothing about who published the epoch.
  */
 export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?: string): boolean {
+  if (!isPresentedCheckpoint(signed)) return false;
   if (!checkpointHashGrammarOk(signed.claims)) return false;
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
     return false;
@@ -264,6 +276,7 @@ export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?
 
 /** Signature under this pin, ignoring the carried PEM. Same question as receipts. */
 export function verifyCheckpointUnderPin(signed: SignedCheckpoint, pinPem: string): boolean {
+  if (!isPresentedCheckpoint(signed)) return false;
   if (!checkpointHashGrammarOk(signed.claims)) return false;
   const bytes = strictHexBytes(signed.coseHex);
   if (!bytes || !verifyCoseSign1(bytes, pinPem, CTY_CHECKPOINT)) {

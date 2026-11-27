@@ -490,6 +490,11 @@ export function verifyInclusionEnvelope(
   receipt: InclusionReceipt,
   expectedWitnessKeyPem?: string,
 ): boolean {
+  // A list item that is not a receipt is not evidence. Reading a missing or
+  // non-text key used to throw and take the rest of the audit with it.
+  const presented = receipt as unknown;
+  if (presented === null || typeof presented !== "object") return false;
+  if (typeof (presented as InclusionReceipt).issuerPublicKeyPem !== "string") return false;
   if (receipt.alg !== undefined && receipt.alg !== RFC9162_ALG) {
     return false;
   }

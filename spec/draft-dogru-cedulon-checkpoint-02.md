@@ -545,9 +545,9 @@ identifiers are not an interoperability surface.
     chain (`MUST-T11-11`). For each checkpoint of the working set
     with no surviving record, report that it is not anchored; the
     identifier `checkpoint-not-anchored` SHOULD be used. An anchor
-    is presented only for `checkpoint-withheld`. It is not checked
+    is presented for `checkpoint-withheld` and for the unattributable count. It is not checked
     for `checkpoint-not-anchored`, and verification under the usable
-    issuer pin is enough for that count: the four conditions of
+    issuer pin is enough for that count: the other three conditions of
     {{genesis}} are not required here. The anchor's window is not
     this audit. This is a
     warning: a witness may have been configured after the
@@ -631,7 +631,7 @@ The remaining T11 identities are defined here.
 | MUST-T11-8 | Checkpoint epochs of the working set of {{CEDULON-CORE}} MUST be consecutive and adjacent windows of that set MUST meet at `endMs = next.startMs`. |
 | MUST-T11-9 | Prefix-deletion and suppression claims that go beyond the presented chain are conditional on an external transparency witness. A report MUST NOT present a completeness guarantee as settling suppression when no witness was consulted. |
 | MUST-T11-10 | Witness receipts are an optional, separate input. A verifier given none MUST behave as it did without this input. A receipt MUST have its signature verified before it counts for anything. Where a receipt also carries the statement body, that body MUST NOT be relied on unless its statement hash equals the one the receipt binds and it verifies as a checkpoint; a discarded body does not discard its receipt. |
-| MUST-T11-11 | A receipt whose statement body verifies under a usable issuer root (`MUST-T11-16`) and that binds a checkpoint absent from the presented chain MUST be reported as a withheld checkpoint, and MUST NOT be reported as a window coverage failure. A presented checkpoint with no verified receipt, where a witness was supplied, MUST be reported and makes the guarantee conditional. |
+| MUST-T11-11 | A receipt whose statement body verifies under a usable issuer root (`MUST-T11-16`) and that binds a checkpoint absent from the presented chain MUST be reported as a withheld checkpoint, and MUST NOT be reported as a window coverage failure. A checkpoint of the working set with no verified receipt, where a witness was supplied, MUST be reported and makes the guarantee conditional. An anchor is not checked. |
 | MUST-T11-13 | A redaction asserted outside the signed payload MUST NOT be honoured, and structural claims MUST NOT be redacted. A checkpoint that fails verification MUST NOT be treated as redacted. |
 | MUST-T11-14 | An epoch checkpoint MUST be registrable as a Signed Statement carrying the checkpoint COSE object with content type `application/cedulon-checkpoint+cbor`. |
 | MUST-T11-15 | A verifier MUST obtain the transparency service public key out of band and MUST verify inclusion receipts against it. Receipts that cannot be checked that way MUST NOT be used as evidence in either direction, and the verifier SHOULD report that they were left out. |
@@ -711,12 +711,17 @@ a witness-only body does not verify as a checkpoint and does not
 source `checkpoint-withheld`. The top-level and anchor reports of
 that grammar remain `malformed-chain-head-hash`. Under a usable issuer
 pin the checkpoint also leaves the coverage set as `issuer-key-mismatch`,
-and the detail names the grammar; receipts of its window can be
+and the detail names the grammar of the presented claims when those
+claims are outside it; receipts of its window can be
 `window-coverage`. With no issuer pin the checkpoint chain walk can
 report `checkpoint-total-mismatch`. On an anchor the same grammar is
-`issuer-key-mismatch`, identified by `anchor`. Version 0.18.0 reported
-`checkpoint-head-mismatch` for the top-level cases and `window-coverage`
-for the anchor.
+`issuer-key-mismatch`, identified by `anchor`. 0.18.0 accepted such an
+anchor; the report carried the malformed-hash finding and, for a head
+outside the grammar, `receipt-chain-break` and
+`checkpoint-head-mismatch` on the following window. A top-level
+`prevCheckpointHash` outside the grammar was `checkpoint-total-mismatch`
+on the chain walk. A top-level `chainHeadHash` outside the grammar was
+`checkpoint-head-mismatch`.
 
 `receiptCount` and the totals use the diagnostic in-window records.
 A receipt that failed its signature and can still be read can
@@ -728,7 +733,8 @@ compare the exact decimal text, so the text `01` is not the text
 
 Step 6 anchors a checkpoint whose hash matches a surviving record.
 Only an unattributable record with no counterpart in the working set
-is counted, and those records share one warning. Matching hashes
+or the anchor of step 6 is counted, and those records share one
+warning. Matching hashes
 still anchor.
 
 A checkpoint, or one receipt, does not give freshness and does not
@@ -750,12 +756,6 @@ rules are its Verification algorithm, its Terminology, its issuer
 root, and its Finding codes, in the core-06 text this bibliography
 pins.
 
-The section skeleton of this revision is the skeleton of -01. A render
-leaves some boilerplate sections as [nil], and the IANA template can
-read "See Section 3.1". Those lines are not rules the code reads. This
-revision does not re-slice the skeleton to fill them, because that is
-a publication change and nothing in the code reads it.
-
 # Changes since -01 {#changes-01}
 
 - The hashed witness object is the bare checkpoint COSE_Sign1; a SCITT Signed Statement remains registrable and is not that object.
@@ -765,11 +765,10 @@ a publication change and nothing in the code reads it.
 - The carried witness key must equal the pin, and the signature is checked against the carried key.
 - Unsigned statementHash, index, and treeHead must equal the signed labels; proof tree size must equal signed label 4. On a five-entry receipt the unsigned `alg` and `treeSize` copies are required, and proof alg is required. A three-entry receipt omits those copies, and a legacy proof without alg still verifies. `leafHash` is checked only when present, and only on a five-entry receipt at tier 2.
 - A further signed checkpoint label is ignored. An unknown label on the witness payload does not verify.
-- "This revision" is the working tree whose packages are prepared at 0.19.0 and are 0.18.0 on npm. The differences are listed in `docs/UPGRADING.md`.
+- "This revision" is the working tree whose packages are prepared at 0.19.0 and are not the 0.18.0 release on npm. The differences are listed in `docs/UPGRADING.md`.
 - The audit reads the tier-2 input's proof. A proof carried on a witness receipt is not read.
-- A three-entry receipt must omit the unsigned `alg` and `treeSize` copies.
 - Numeric claims and the witness index are 0 to 2^53-1; signed tree size and an RFC 9162 proof size are 1 to 2^32-1; the leaf index must be less than the tree size.
-- An empty witness list warns witness-inclusion-not-exercised, including when zero receipts verified, and that warning does not fail the audit; 0.18.0 warned only on a non-empty list.
+- An empty witness list warns witness-inclusion-not-exercised when no tier-2 input was supplied, including when zero receipts verified, and that warning does not fail the audit; 0.18.0 warned only on a non-empty list.
 - A tier-2 input missing either member is witness-inclusion-invalid. The audit does not check that the candidate is a checkpoint.
 - unauthenticated-witness is a supplied list and no usable witness pin, not a bad signature and not a readable pin that simply matches nothing.
 - The checkpoint steps do not consume the core ref index; epoch succession and window adjacency are stated in step 2.
@@ -781,9 +780,9 @@ a publication change and nothing in the code reads it.
 - The three pin states select different sets; the chain walk reports the first break; more than ten foreign receipts collapse under one issuer-key-mismatch.
 - A readable signature-failed checkpoint can still supply a pinless window; 0.18.0 did not apply the wide refusal list.
 - Equivocation starts from the coverage set, reports the epoch that entered the pool first, and can pair two issuers when no pin is given.
-- The witness list is not filtered by epoch, window, account, or stream. An anchor that verifies under the usable issuer pin is presented for checkpoint-withheld (step 6) and is not checked for checkpoint-not-anchored. A broken envelope can still source checkpoint-withheld. A witness-only body outside the hash grammar does not verify and does not source checkpoint-withheld. Under a usable pin a top-level or anchor hash outside that grammar is also issuer-key-mismatch; 0.18.0 reported checkpoint-head-mismatch, or window-coverage on the anchor.
+- The witness list is not filtered by epoch, window, account, or stream. An anchor that verifies under the usable issuer pin is presented for checkpoint-withheld (step 6) and is not checked for checkpoint-not-anchored. A broken envelope can still source checkpoint-withheld. A witness-only body outside the hash grammar does not verify and does not source checkpoint-withheld. Under a usable pin a top-level or anchor hash outside the grammar of the presented claims is also issuer-key-mismatch, and the detail names that grammar when the presented claims are outside it. 0.18.0 accepted such an anchor; the report carried the malformed-hash finding and, for a head outside the grammar, receipt-chain-break and checkpoint-head-mismatch on the following window. A top-level prevCheckpointHash outside the grammar was checkpoint-total-mismatch on the chain walk. A top-level chainHeadHash outside the grammar was checkpoint-head-mismatch.
 - Count and totals use diagnostic in-window records and exact decimal text; the head uses the placed chain segment.
-- Step 6 still anchors matching hashes; unattributable records with no working-set counterpart share one warning.
+- Step 6 still anchors matching hashes; unattributable records with no counterpart in the working set or the anchor of step 6 share one warning.
 - Tier 2 is membership at one signed tree size, not an append-only history.
 - A checkpoint or one receipt is not freshness and is not a complete log; an unconditional T10 guarantee can stand with no witness.
 - A pinless anchor is ignored on this revision and was used by 0.18.0; withholding and equivocation from a witness body require a usable issuer pin.
