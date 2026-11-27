@@ -1,6 +1,9 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { audit, type AuditInput, type AuditReport } from "@cedulon/audit";
 import { MemoryTransparencyService, buildCheckpointClaims, checkpointHash, signCheckpoint } from "@cedulon/checkpoint";
@@ -8,16 +11,20 @@ import { generateManifestKeys, manifestHash, signManifest } from "@cedulon/manif
 import { counterSign, generateReceiptKeys, receiptHash, signReceipt } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
 
+import {
+  MARKERS,
+  betweenMarkers,
+  claimsRowsTable,
+  diagnosticCellsTable,
+  unsignedSurfacesTable,
+} from "../scripts/draft-result-tables.ts";
 import { TEST_HASH } from "./hash-fixtures.ts";
 
 /**
  * core-06 presentation: an unsigned member is outside the signed octets.
  * Missing, null, a number, an empty string, or garbage is the same named
- * result as a value that differs, under a usable pin, no pin, and an
- * unreadable pin. It is not presented-object-malformed. Spend Receipt
- * claims are named per claim. With no usable issuer pin the findings
- * depend on which claim differs, and a non-object claims value is the
- * payer row. The row names are the table in {{presentation}}.
+ * result as a value that differs, except a Spend Receipt's claims, where
+ * the generated table is the list. It is not presented-object-malformed.
  */
 const H = 3_600_000;
 const S0 = 1_700_000_000_000;
@@ -250,25 +257,32 @@ describe("unsigned member shape", () => {
         const host = hostOf(pinned, row.slot);
         const differsInput = place(pinned, row.slot, apply(host, row.key, "differs", row.differs));
         const expected = run(differsInput);
-        const named = claimsFindings(row.row, pin);
-        if (named && join(expected.findings) !== join(named.differs)) {
-          failures.push(
-            `${row.row} ${pin} differs: got F=[${expected.findings}] expected F=[${named.differs}]`,
-          );
+        const namedSpend = row.row.startsWith("Spend Receipt claims");
+        if (namedSpend) {
+          if (expected.ok !== false || expected.findings.includes("presented-object-malformed")) {
+            failures.push(`${row.row} ${pin} differs: ok=${expected.ok} F=[${expected.findings}]`);
+          }
+          for (const shape of BAD) {
+            const got = run(place(pinned, row.slot, apply(host, row.key, shape, row.differs)));
+            if (got.ok !== false || got.findings.includes("presented-object-malformed")) {
+              failures.push(
+                `${row.row} ${pin} ${shape}: ok=${got.ok} F=[${got.findings}]`,
+              );
+            }
+          }
+          continue;
         }
         for (const shape of BAD) {
           const got = run(place(pinned, row.slot, apply(host, row.key, shape, row.differs)));
-          const wantFindings = named ? named.shape : expected.findings;
           const malformed = got.findings.includes("presented-object-malformed");
           if (
             malformed ||
             got.ok !== expected.ok ||
-            (named ? got.ok !== false : false) ||
-            join(got.findings) !== join(wantFindings) ||
-            join(got.warnings) !== join(expected.warnings)
+            joinCodes(got.findings) !== joinCodes(expected.findings) ||
+            joinCodes(got.warnings) !== joinCodes(expected.warnings)
           ) {
             failures.push(
-              `${row.row} ${pin} ${shape}: got ok=${got.ok} F=[${got.findings}] W=[${got.warnings}] expected ok=${expected.ok} F=[${wantFindings}] W=[${expected.warnings}]`,
+              `${row.row} ${pin} ${shape}: got ok=${got.ok} F=[${got.findings}] W=[${got.warnings}] expected ok=${expected.ok} F=[${expected.findings}] W=[${expected.warnings}]`,
             );
           }
         }
@@ -337,70 +351,7 @@ function applyPin(input: AuditInput, kind: PinKind, state: PinState): AuditInput
   return { ...input, witnessTrust: { publicKeyPem: "garbage" } };
 }
 
-/** Finding codes the presentation table names where the pin states differ. */
-function claimsFindings(row: string, pin: PinState): { differs: string[]; shape: string[] } | null {
-  const usable = [
-    "checkpoint-head-mismatch",
-    "checkpoint-total-mismatch",
-    "checkpoint-total-mismatch",
-    "receipt-chain-break",
-    "settlement-without-receipt",
-  ];
-  const shapeNone = ["receipt-chain-break"];
-  const shapeUnreadable = ["settlement-without-receipt", "trust-key-unreadable"];
-  const spend = (differsNone: string[], differsUnreadable: string[]) => {
-    if (pin === "usable") return { differs: usable, shape: usable };
-    if (pin === "none") return { differs: differsNone, shape: shapeNone };
-    return { differs: differsUnreadable, shape: shapeUnreadable };
-  };
-  if (row.startsWith("Spend Receipt claims amount or currency")) {
-    return spend(
-      ["checkpoint-total-mismatch", "receipt-chain-break", "settlement-mismatch"],
-      ["checkpoint-total-mismatch", "settlement-without-receipt", "trust-key-unreadable"],
-    );
-  }
-  if (row.startsWith("Spend Receipt claims payer, payee, nonce, timestampMs, policyHash, manifestHash, or noManifest")) {
-    return spend(shapeNone, shapeUnreadable);
-  }
-  if (row.startsWith("Spend Receipt claims x402PaymentRef")) {
-    return spend(
-      ["receipt-chain-break", "receipt-without-settlement", "settlement-without-receipt"],
-      shapeUnreadable,
-    );
-  }
-  if (row.startsWith("Spend Receipt claims outcome")) {
-    return spend(
-      ["checkpoint-total-mismatch", "receipt-chain-break", "settlement-without-receipt"],
-      ["checkpoint-total-mismatch", "settlement-without-receipt", "trust-key-unreadable"],
-    );
-  }
-  if (row.startsWith("Spend Receipt claims prevReceiptHash")) {
-    return spend(
-      ["checkpoint-head-mismatch", "receipt-chain-break"],
-      ["checkpoint-head-mismatch", "settlement-without-receipt", "trust-key-unreadable"],
-    );
-  }
-  if (row === "Epoch checkpoint claims") {
-    if (pin === "usable") {
-      const differs = ["issuer-key-mismatch", "window-coverage"];
-      return { differs, shape: differs };
-    }
-    if (pin === "none") {
-      const differs = ["checkpoint-total-mismatch", "checkpoint-total-mismatch"];
-      return { differs, shape: differs };
-    }
-    const differs = [
-      "checkpoint-total-mismatch",
-      "checkpoint-total-mismatch",
-      "settlement-without-receipt",
-      "trust-key-unreadable",
-    ];
-    return { differs, shape: differs };
-  }
-  return null;
-}
-
-function join(codes: string[]) {
+function joinCodes(codes: string[]) {
   return codes.join(",");
 }
 
@@ -424,3 +375,25 @@ function place(input: AuditInput, slot: string, value: Record<string, unknown>):
   const rec = input.inclusionReceipts![0] as unknown as Record<string, unknown>;
   return { ...input, inclusionReceipts: [{ ...rec, checkpoint: value } as never] };
 }
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+describe("generated draft tables", () => {
+  it("the text between the markers is the table the reference cases print now", () => {
+    const core = readFileSync(join(root, "spec", "draft-dogru-cedulon-core-06.md"), "utf8");
+    const checkpoint = readFileSync(join(root, "spec", "draft-dogru-cedulon-checkpoint-02.md"), "utf8");
+    assert.equal(betweenMarkers(core, MARKERS.unsigned[0], MARKERS.unsigned[1]), unsignedSurfacesTable());
+    assert.equal(betweenMarkers(core, MARKERS.claims[0], MARKERS.claims[1]), claimsRowsTable());
+    assert.equal(betweenMarkers(checkpoint, MARKERS.diagnostic[0], MARKERS.diagnostic[1]), diagnosticCellsTable());
+    assert.equal(unsignedSurfacesTable().includes("presented-object-malformed"), false);
+    assert.equal(claimsRowsTable().includes("presented-object-malformed"), false);
+    assert.equal(diagnosticCellsTable().includes("presented-object-malformed"), false);
+    const coreFlat = core.replace(/\s+/g, " ");
+    const checkpointFlat = checkpoint.replace(/\s+/g, " ");
+    assert.equal(coreFlat.includes("or a member added or removed"), false);
+    assert.equal(coreFlat.includes("removes the object from the working set"), false);
+    assert.equal(checkpointFlat.includes("the anchor is not read"), false);
+    assert.match(checkpoint, /A report MUST NOT be read as settling suppression when no witness was consulted/);
+    assert.equal(checkpoint.includes("MUST NOT present a completeness guarantee as settling suppression"), false);
+  });
+});
