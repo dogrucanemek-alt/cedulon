@@ -146,7 +146,10 @@ export function verifyEffectExtract(
   if (effectExtractShapeRefusal(signed.body) !== null) {
     return false;
   }
-  if (expectedSignerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedSignerKeyPem)) {
+  if (
+    expectedSignerKeyPem !== undefined &&
+    (typeof signed.publicKeyPem !== "string" || !sameSpkiKey(signed.publicKeyPem, expectedSignerKeyPem))
+  ) {
     return false;
   }
   try {

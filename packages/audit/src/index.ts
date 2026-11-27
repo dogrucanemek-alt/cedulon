@@ -10,6 +10,7 @@ import {
 } from "@cedulon/cose";
 import {
   applyInclusionProof,
+  checkpointFromCbor,
   checkpointHash,
   decodeInclusionPayload,
   findCheckpointChainBreak,
@@ -29,6 +30,7 @@ import {
 } from "@cedulon/checkpoint";
 import { manifestBodyDiffers, manifestHash, manifestSignedBody, verifyManifest, type SignedManifest } from "@cedulon/manifest";
 import {
+  claimsFromCbor,
   countersignDeliveredHashHex,
   hashClaimRefusal,
   receiptEncodeRefusal,
@@ -206,6 +208,51 @@ function pinPemsOf(pin: string | readonly string[]): string[] {
   return typeof pin === "string" ? [pin] : [...pin];
 }
 
+/**
+ * A carried key is unsigned. Text that is not a key differs; a value that is
+ * not text differs the same way. This does not read a pin: a non-string pin
+ * still throws in `toSpkiDer` and the safety net keeps that report.
+ */
+function carriedMatches(carried: unknown, pinPem: string): boolean {
+  return typeof carried === "string" && sameSpkiKey(carried, pinPem);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+/**
+ * A JSON body that is not an object is not the decoded claim set. Rebuild a
+ * claim set from the signed octets and change one field so verification fails
+ * the way a differing object fails, and field reads do not throw.
+ */
+function receiptUnsignedClaims(r: PresentedRecord): PresentedRecord {
+  if (isPlainObject(r.claims)) return r;
+  try {
+    if (typeof r.coseHex !== "string") return { ...r, claims: Object.create(null) } as PresentedRecord;
+    const decoded = claimsFromCbor(decodeCoseSign1(hexToBytes(r.coseHex)).payload);
+    return { ...r, claims: { ...decoded, payer: `${decoded.payer}\u0000` } } as PresentedRecord;
+  } catch {
+    return { ...r, claims: Object.create(null) } as PresentedRecord;
+  }
+}
+
+function checkpointUnsignedClaims(cp: SignedCheckpoint): SignedCheckpoint {
+  if (isPlainObject(cp.claims)) return cp;
+  try {
+    if (typeof cp.coseHex !== "string") return { ...cp, claims: Object.create(null) as SignedCheckpoint["claims"] };
+    const decoded = checkpointFromCbor(decodeCoseSign1(hexToBytes(cp.coseHex)).payload);
+    return { ...cp, claims: { ...decoded, receiptCount: decoded.receiptCount + 1 } };
+  } catch {
+    return { ...cp, claims: Object.create(null) as SignedCheckpoint["claims"] };
+  }
+}
+
 function receiptAttestedByPins(r: SignedReceipt, pins: readonly string[]): boolean {
   return pins.some((pem) => toSpkiDer(pem) !== null && verifyReceiptUnderPin(r, pem));
 }
@@ -227,7 +274,7 @@ function kidMatchesPin(coseHex: string, pinPem: string): boolean {
 function receiptBelongsToPin(r: SignedReceipt, pins: readonly string[]): boolean {
   for (const pem of pins) {
     if (toSpkiDer(pem) === null) continue;
-    if (sameSpkiKey(r.publicKeyPem, pem)) return true;
+    if (carriedMatches(r.publicKeyPem, pem)) return true;
     if (r.coseHex && kidMatchesPin(r.coseHex, pem)) return true;
   }
   return false;
@@ -1518,7 +1565,7 @@ function findCountersignFindings(input: {
       const underPin = verifiesOrRefusal(() => verifyCounterSignature(r, pinned), r.counterCoseHex);
       if (underPin.ok) {
         const carried = r.payeePublicKeyPem;
-        if (carried === undefined || !sameSpkiKey(carried, pinned)) {
+        if (!carriedMatches(carried, pinned)) {
           warnings.push({
             code: "carried-key-mismatch",
             id: r.claims.nonce,
@@ -1568,7 +1615,7 @@ function findCountersignFindings(input: {
       continue;
     }
     const carried = r.payeePublicKeyPem;
-    if (carried === undefined || !sameSpkiKey(carried, pinned)) {
+    if (!carriedMatches(carried, pinned)) {
       warnings.push({
         code: "countersign-key-mismatch",
         id: r.claims.nonce,
@@ -1908,7 +1955,23 @@ function auditDetailed(input: AuditInput): AuditDetailed {
   });
 }
 
-function auditDetailedBody(input: AuditInput): AuditDetailed {
+function auditDetailedBody(raw: AuditInput): AuditDetailed {
+  // Unsigned JSON bodies that are not objects take the "differs" path. The
+  // caller's object is left as it was presented.
+  const input: AuditInput = {
+    ...raw,
+    receipts: raw.receipts.map(receiptUnsignedClaims),
+    checkpoints: raw.checkpoints.map(checkpointUnsignedClaims),
+    ...(raw.anchorCheckpoint ? { anchorCheckpoint: checkpointUnsignedClaims(raw.anchorCheckpoint) } : {}),
+    ...(raw.inclusionReceipts
+      ? {
+          inclusionReceipts: raw.inclusionReceipts.map((rec) => {
+            if (!rec || typeof rec !== "object" || !isPlainObject(rec.checkpoint)) return rec;
+            return { ...rec, checkpoint: checkpointUnsignedClaims(rec.checkpoint) };
+          }),
+        }
+      : {}),
+  };
   const profile = (input.profile ?? SPEND_PROFILE) as ReconciliationProfile<PresentedRecord, PresentedRow>;
   const pop = populationOf(profile);
   const w = profile.words;
@@ -2012,7 +2075,8 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
               : `${withArticle(w.extractKey)} was pinned but the extract signature does not verify against the key it carries`,
         });
       } else if (extractDers.length > 0) {
-        const carriedDer = toSpkiDer(input.extract.publicKeyPem);
+        const carriedPem = input.extract.publicKeyPem;
+        const carriedDer = typeof carriedPem === "string" ? toSpkiDer(carriedPem) : null;
         if (carriedDer === null || !extractDers.some((der) => der.equals(carriedDer))) {
           extractRejected = true;
           findings.push({
@@ -2152,7 +2216,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
           });
         } else {
           // The pin verified the COSE. Neither unsigned surface decides that.
-          if (!pems.some((pem) => sameSpkiKey(input.manifest!.publicKeyPem, pem))) {
+          if (!pems.some((pem) => carriedMatches(input.manifest!.publicKeyPem, pem))) {
             warnings.push({
               code: "carried-key-mismatch",
               id: "manifest",
@@ -2270,7 +2334,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         : [];
       const foreign = rejected.filter((r) =>
         isDecisionRecord(r, pop)
-          ? !issuerPins.some((pem) => sameSpkiKey(r.publicKeyPem, pem))
+          ? !issuerPins.some((pem) => carriedMatches(r.publicKeyPem, pem))
           : !receiptBelongsToPin(r, issuerPins),
       );
       const NAMED_LIMIT = 10;
@@ -2317,7 +2381,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         const verifying = issuerPins.filter((pem) =>
           isDecisionRecord(r, pop) ? verifyDecisionRecord(r, pem) : verifyReceiptUnderPin(r, pem),
         );
-        if (verifying.length > 0 && !verifying.some((pem) => sameSpkiKey(r.publicKeyPem, pem))) {
+        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(r.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: r.claims.nonce,
@@ -2328,7 +2392,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
       }
       for (const cp of input.checkpoints.filter((c) => attestsCheckpoint!(c))) {
         const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(cp, pem));
-        if (verifying.length > 0 && !verifying.some((pem) => sameSpkiKey(cp.publicKeyPem, pem))) {
+        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(cp.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: `epoch-${cp.claims.epoch}`,
@@ -2403,7 +2467,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
       }
       if (signatureOk) {
         const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(anchor, pem));
-        if (verifying.length > 0 && !verifying.some((pem) => sameSpkiKey(anchor.publicKeyPem, pem))) {
+        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(anchor.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: "anchor",
@@ -2760,7 +2824,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         (r) =>
           recordAttestedByPins(r, issuerPins, pop) ||
           (isDecisionRecord(r, pop)
-            ? issuerPins.some((pem) => sameSpkiKey(r.publicKeyPem, pem))
+            ? issuerPins.some((pem) => carriedMatches(r.publicKeyPem, pem))
             : receiptBelongsToPin(r, issuerPins)),
       )
     : // With no issuer key stated, the walk also takes the receipts outside

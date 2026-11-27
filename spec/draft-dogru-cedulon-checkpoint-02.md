@@ -547,7 +547,7 @@ identifiers are not an interoperability surface.
     identifier `checkpoint-not-anchored` SHOULD be used. An anchor
     is presented for `checkpoint-withheld` and for the unattributable count. It is not checked
     for `checkpoint-not-anchored`, and verification under the usable
-    issuer pin is enough for that count: the other three conditions of
+    issuer pin is enough for both: the other three conditions of
     {{genesis}} are not required here. The anchor's window is not
     this audit. This is a
     warning: a witness may have been configured after the
@@ -614,7 +614,9 @@ among the media types {{iana}} asks to have registered and which,
 until then, is a placeholder like the rest. Nothing else about
 registration differs from a receipt.
 
-## T11: Checkpoint suppression or rollback {#security}
+# Security Considerations {#security}
+
+Checkpoint suppression and rollback are the subject of this section.
 
 MUST-T11-1 (the checkpoint label set) and MUST-T11-12 (totals
 conditionality) are defined in the core document {{CEDULON-CORE}}.
@@ -678,7 +680,11 @@ set.
 A usable issuer pin attests objects that verify under it. No pin at
 all uses the diagnostic set: presented objects whose signatures are
 checked against the keys they carry. A pin that cannot be read
-attests nothing. The receipt chain walk then walks an empty coverage list,
+attests nothing. Step 6 reads the diagnostic set. Under a pin that
+cannot be read, a presented checkpoint with no surviving record is
+still `checkpoint-not-anchored`, and a record that matches one is not
+counted as unattributable. 0.18.0 gave step 6 the attested set, which
+is empty there. The receipt chain walk then walks an empty coverage list,
 so some decoder refusals are never named. The walk reports the first
 break and stops. More than ten foreign receipts collapse under one
 `issuer-key-mismatch`, and the individual refusal names are not
@@ -717,7 +723,7 @@ claims are outside it; receipts of its window can be
 report `checkpoint-total-mismatch`. On an anchor the same grammar is
 `issuer-key-mismatch`, identified by `anchor`. 0.18.0 accepted such an
 anchor; the report carried the malformed-hash finding and, for a head
-outside the grammar, `receipt-chain-break` and
+outside the grammar where the following window held a receipt, `receipt-chain-break` and
 `checkpoint-head-mismatch` on the following window. A top-level
 `prevCheckpointHash` outside the grammar was `checkpoint-total-mismatch`
 on the chain walk. A top-level `chainHeadHash` outside the grammar was
@@ -780,7 +786,7 @@ pins.
 - The three pin states select different sets; the chain walk reports the first break; more than ten foreign receipts collapse under one issuer-key-mismatch.
 - A readable signature-failed checkpoint can still supply a pinless window; 0.18.0 did not apply the wide refusal list.
 - Equivocation starts from the coverage set, reports the epoch that entered the pool first, and can pair two issuers when no pin is given.
-- The witness list is not filtered by epoch, window, account, or stream. An anchor that verifies under the usable issuer pin is presented for checkpoint-withheld (step 6) and is not checked for checkpoint-not-anchored. A broken envelope can still source checkpoint-withheld. A witness-only body outside the hash grammar does not verify and does not source checkpoint-withheld. Under a usable pin a top-level or anchor hash outside the grammar of the presented claims is also issuer-key-mismatch, and the detail names that grammar when the presented claims are outside it. 0.18.0 accepted such an anchor; the report carried the malformed-hash finding and, for a head outside the grammar, receipt-chain-break and checkpoint-head-mismatch on the following window. A top-level prevCheckpointHash outside the grammar was checkpoint-total-mismatch on the chain walk. A top-level chainHeadHash outside the grammar was checkpoint-head-mismatch.
+- The witness list is not filtered by epoch, window, account, or stream. An anchor that verifies under the usable issuer pin is presented for checkpoint-withheld (step 6) and is not checked for checkpoint-not-anchored. A broken envelope can still source checkpoint-withheld. A witness-only body outside the hash grammar does not verify and does not source checkpoint-withheld. Under a usable pin a top-level or anchor hash outside the grammar of the presented claims is also issuer-key-mismatch, and the detail names that grammar when the presented claims are outside it. 0.18.0 accepted such an anchor; the report carried the malformed-hash finding and, for a head outside the grammar where the following window held a receipt, receipt-chain-break and checkpoint-head-mismatch on the following window. A top-level prevCheckpointHash outside the grammar was checkpoint-total-mismatch on the chain walk. A top-level chainHeadHash outside the grammar was checkpoint-head-mismatch.
 - Count and totals use diagnostic in-window records and exact decimal text; the head uses the placed chain segment.
 - Step 6 still anchors matching hashes; unattributable records with no counterpart in the working set or the anchor of step 6 share one warning.
 - Tier 2 is membership at one signed tree size, not an append-only history.
@@ -816,7 +822,7 @@ Security considerations:
 : See {{security}} of this document. A checkpoint does not by itself
   carry the suppression guarantee for its window. `guarantee` equal
   to `unconditional` is the core T10 field and can be unconditional
-  with a verified extract and no witness ({{witness}}). Its evidentiary
+  with a verified extract and no witness ({{reference-behaviour}}). Its evidentiary
   weight depends on a pinned issuer key ({{CEDULON-CORE}} (The issuer root)) and never on
   the key it carries; where no such key is held the signature is still
   checked against the carried key, which establishes internal

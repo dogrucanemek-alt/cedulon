@@ -126,8 +126,12 @@ export function signManifest(
   if (!isUintClaim(body.expiresAtMs)) throw new Error("malformed-expiresAtMs");
   const cose = signCoseSign1(manifestToCbor(body), privateKeyPem, CTY_MANIFEST);
   const msg = decodeCoseSign1(cose);
+  // CBOR null for ap2MandateHash is omitted from the presented JSON. A literal
+  // null left on the body would differ from that payload.
+  const presented = { ...body };
+  if (presented.ap2MandateHash == null) delete presented.ap2MandateHash;
   return {
-    body,
+    body: presented,
     signature: Buffer.from(msg.signature).toString("base64"),
     publicKeyPem,
     encoding: "cose",

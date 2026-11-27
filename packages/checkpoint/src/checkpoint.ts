@@ -258,6 +258,9 @@ function checkpointHashGrammarOk(claims: unknown): boolean {
 export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?: string): boolean {
   if (!isPresentedCheckpoint(signed)) return false;
   if (!checkpointHashGrammarOk(signed.claims)) return false;
+  // The carried PEM is unsigned. A non-string value differs; it must not throw
+  // before the signature question is asked. The pin path does not read it.
+  if (typeof signed.publicKeyPem !== "string") return false;
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
     return false;
   }

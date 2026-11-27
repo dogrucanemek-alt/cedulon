@@ -35,7 +35,7 @@ verifies under a usable witness pin, can now return conditional with no
 failing finding from that body alone. Under a usable issuer pin the same
 bodies still fail as `checkpoint-withheld` / `equivocation`.
 
-Coverage and diagnostic sets are separated. A checkpoint the usable pin
+Coverage and diagnostic sets are separated. Step 6 reads the diagnostic set. Under a pin that cannot be read, a presented checkpoint with no surviving record is still `checkpoint-not-anchored`, and a record that matches one is not counted as unattributable. 0.18.0 gave step 6 the attested set, which is empty there. A checkpoint the usable pin
 rejects leaves the coverage set and the coverage chain walk; it is named as
 `issuer-key-mismatch` (or a decoder refusal) and does not cover a window. A
 stated pin that cannot be read reports `trust-key-unreadable`, keeps
@@ -48,6 +48,8 @@ never on a refused or merely diagnostic one. Without a usable issuer
 root the prior window does not become an anchor: as with an
 `anchorCheckpoint` presented with no `issuerTrust`, the chain is walked
 from genesis.
+
+An unsigned member that is missing, null, a number, an empty string, or other text that is not the signed value takes the same named result as a member that differs. A carried key on a receipt, checkpoint, anchor, countersignature, or manifest is `carried-key-mismatch`. A Rail Extract key is `extract-key-mismatch`, and the rows are not reconciled. A manifest body is `manifest-body-mismatch`, and the terms stay the payload. A JSON body that is not an object means the object does not verify. `signManifest` omits a null `ap2MandateHash` from the presented claims. 0.18.0 failed the whole audit as `presented-object-malformed` for a carried key or a JSON body that was missing, null, or a number, and it wrote a null `ap2MandateHash` into the presented manifest body.
 
 A presented object refused by name (decoder / shape / hex) is not coverage:
 it leaves `covering` (and under a usable pin, `attested`), covers no
@@ -196,7 +198,7 @@ decode, and when a stated publisher pin refuses the manifest. 0.18.0
 read the unsigned JSON body, so a rewritten body could found the
 finding or hide one that belonged to the payload.
 
-A valid anchor counts as presented for `checkpoint-withheld`. An
+An anchor that verifies under the usable issuer pin counts as presented for `checkpoint-withheld`. An
 inclusion receipt whose statement is that anchor no longer fails the
 audit. A body that does not verify under the issuer pin is not an
 anchor for this purpose.
@@ -217,7 +219,7 @@ that grammar is `issuer-key-mismatch`, identified by `anchor`, beside
 the malformed-hash finding. With no issuer pin the checkpoint chain
 walk can report `checkpoint-total-mismatch` for it. 0.18.0 accepted
 such an anchor; the report carried the malformed-hash finding and, for
-a head outside the grammar, `receipt-chain-break` and
+a head outside the grammar where the following window held a receipt, `receipt-chain-break` and
 `checkpoint-head-mismatch` on the following window. A top-level
 `prevCheckpointHash` outside the grammar was `checkpoint-total-mismatch`
 on the chain walk. A top-level `chainHeadHash` outside the grammar was
@@ -228,7 +230,7 @@ A witness receipt whose statement body is not a checkpoint object is
 not a verifying checkpoint. The body is ignored and the receipt stays
 usable for the hash comparison, which is what 0.18.0 did. A list item
 that is not an object, or whose `issuerPublicKeyPem` is missing or not
-text, is omitted, and the rest of the list is still read. 0.18.0 failed the whole audit as
+text, is omitted, and the rest of the list is still read. Under a usable witness pin, 0.18.0 failed the whole audit as
 `presented-object-malformed` on that item. A tier-2 `inclusionProof`
 of JSON null is `witness-inclusion-invalid`, the missing-member code.
 0.18.0 failed the whole audit as `presented-object-malformed`.

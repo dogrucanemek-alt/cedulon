@@ -802,6 +802,34 @@ same question.
 | Rail Extract | the signature under the carried Ed25519 key, and that key's SubjectPublicKeyInfo equals the pin | `extract-key-mismatch`; the rows are not reconciled, even when the signature bytes would verify under the pin |
 | Witness receipt | the signature under the carried key, and that key's SubjectPublicKeyInfo equals the witness pin | the receipt does not verify. {{CEDULON-CHECKPOINT}} states the copies |
 
+An unsigned member is not inside the signed octets. A member that is
+missing, null, a number, an empty string, or other text that is not
+the signed value has the same result as a member that differs. That
+result is not `presented-object-malformed`. The pin the verifier
+holds is not a row of this table.
+
+| Object | Unsigned member | Result when the member differs or has one of those shapes |
+|---|---|---|
+| Spend Receipt | `publicKeyPem` | `carried-key-mismatch`, a warning; the receipt stays attested |
+| Spend Receipt | `claims` | the receipt does not verify |
+| Spend Receipt | `signature` | the copy is not an acceptance condition; the verdict is unchanged |
+| Epoch checkpoint | `publicKeyPem` | `carried-key-mismatch`, a warning; the checkpoint stays attested |
+| Epoch checkpoint | `claims` | the checkpoint does not verify |
+| Anchor | `publicKeyPem` | `carried-key-mismatch`, a warning; the anchor stays attested |
+| Anchor | `claims` | the anchor does not verify |
+| Countersignature | `payeePublicKeyPem` | `carried-key-mismatch`, a warning; the approval stands |
+| Trade Manifest | `publicKeyPem` | `carried-key-mismatch`, a warning; the manifest stays attributed |
+| Trade Manifest | `body` | `manifest-body-mismatch`, a warning; the terms stay the payload |
+| Trade Manifest | `signature` | the copy is not an acceptance condition; the verdict is unchanged |
+| Trade Manifest | `coseHex` | `manifest-key-mismatch` when those octets are not a signature that verifies under the pin |
+| Rail Extract | `publicKeyPem` | `extract-key-mismatch`; the rows are not reconciled |
+| Rail Extract | `signature` | `extract-key-mismatch` |
+| Witness receipt | `issuerPublicKeyPem` | the receipt does not verify |
+| Witness receipt | `statementHash`, `index`, `treeHead`, `alg`, `treeSize` | the receipt does not verify |
+| Witness receipt | `leafHash` | a tier-1 receipt still anchors |
+| Witness body | `publicKeyPem` | the body is checked under the issuer pin; the carried key is not that check |
+| Witness body | `claims` | the body does not verify and is ignored; the receipt stays usable |
+
 With no pin held, a Spend Receipt, an epoch checkpoint, or a Rail
 Extract is checked against the key it carries: the check says the
 object is internally consistent and says nothing about who signed it.
@@ -1357,7 +1385,9 @@ this requirement.
 
 A pinned manifest key the verifier cannot decode is a fault in its
 own configuration and MUST be reported as `trust-key-unreadable`
-rather than as a mismatch, on the same terms as `MUST-T4-11`. A
+rather than as a mismatch, on the same terms as `MUST-T4-11`. Under a
+pin that cannot be read, the terms and the hash grammar continue to
+be read from the payload. A
 manifest whose COSE signature does not verify against a readable
 pin MUST be reported as `manifest-key-mismatch` and MUST fail the
 audit. A named refusal of that object is the same code, and the
@@ -1731,7 +1761,10 @@ identifiers are not an interoperability surface.
    is presented, MUST equal its `chainHeadHash`. That hash is null
    when the anchor's own window contains no receipt; it is not null
    merely because this window's first receipt has no predecessor in
-   the presented bag. Each later `prevReceiptHash` MUST
+   the presented bag. An honest uninterrupted chain anchored on that
+   empty epoch yields `receipt-chain-break`: the anchor's
+   `chainHeadHash` is null and does not carry the previous receipt
+   head ({{CEDULON-CHECKPOINT}}). Each later `prevReceiptHash` MUST
    equal `receiptHash` of the previous receipt. A miss, and a
    receipt the links cannot place, MUST be reported as a break in
    the receipt chain. The identifier `receipt-chain-break` SHOULD be
@@ -2491,7 +2524,7 @@ chain walks an empty coverage list, so some decoder refusals are
 never named.
 
 A pinless anchor is ignored on this revision, and the chain break is
-reported. Version 0.18.0 used a valid-looking pinless anchor. This
+reported. Its presented hash claims are still held to the grammar. Version 0.18.0 used a valid-looking pinless anchor. This
 revision does not derive `checkpoint-withheld` or `equivocation`
 from a witness body without a usable issuer pin. Version 0.18.0
 did. An empty inclusion list warns `witness-inclusion-not-exercised`.
@@ -2544,7 +2577,7 @@ The codes of Appendix B are the core algorithm's.
 - A rail signature is checked against the carried Ed25519 key, and a carried key that differs from the pin is `extract-key-mismatch` with the rows not reconciled, even when the bytes would verify under the pin.
 - A rail key that is not Ed25519 does not verify.
 - PEM and bare base64 SubjectPublicKeyInfo of the same Ed25519 key verify the same COSE object.
-- For a Spend Receipt, an epoch checkpoint, a countersignature, and a Trade Manifest, the audit verifies the COSE under the pin and a differing carried key is `carried-key-mismatch`. A Rail Extract and a witness receipt require the carried SubjectPublicKeyInfo to equal the pin.
+- For a Spend Receipt, an epoch checkpoint, a countersignature, and a Trade Manifest, the audit verifies the COSE under the pin and a differing carried key is `carried-key-mismatch`. A missing, null, or non-text carried key is that same warning, not `presented-object-malformed`. A Rail Extract key in any of those shapes is `extract-key-mismatch`. A witness receipt requires the carried SubjectPublicKeyInfo to equal the pin.
 - A countersignature that verifies under the pinned payee key stays approval when the carried PEM is rewritten; the rewrite is `carried-key-mismatch` and is not `countersign-missing`.
 - A countersignature that fails the pin and verifies under the carried key is `countersign-key-mismatch` and is not approval; failing both is `countersign-bad`.
 - `deliveredHash` is compared with the acceptance hash in the manifest COSE payload. Where a publisher pin is held, both ends were checked under a signature. Where no pin is held, the manifest signature is not checked and the hash is still read from the payload the receipt's `manifestHash` names. A JSON body that differs does not raise `delivery-mismatch` or `manifest-terms-mismatch`.
@@ -2563,8 +2596,8 @@ The codes of Appendix B are the core algorithm's.
 - An inner-edge row is closed from the facing band by ref, amount, and currency; the beneficiary is not part of that carried match.
 - `duplicate-ref` is reported before the time sieve, and step 9 sums the in-scope group.
 - An unreadable issuer pin still reports manifest departure and repeated refs; the chain walk returns the first break; more than ten foreign receipts collapse under one `issuer-key-mismatch`.
-- A pinless anchor is ignored; a witness body without a usable issuer pin does not withhold or equivocate; an empty inclusion list warns.
-- An empty epoch does not carry the previous receipt head.
+- A pinless anchor is ignored, and its presented hash claims are still held to the grammar; a witness body without a usable issuer pin does not withhold or equivocate; an empty inclusion list warns.
+- An empty epoch does not carry the previous receipt head. Anchoring an uninterrupted chain on that empty epoch is `receipt-chain-break`.
 - The witness payload, the hash grammar, and the RFC 9942 separation are in checkpoint-02.
 - Appendix C's extract row carries `timestampMs` and no beneficiary, and the card anecdote is not this document's reconciliation.
 - CBOR null for `ap2MandateHash` is omitted from the presented JSON; a literal JSON null there is a body that differs from the payload ({{presentation}}).
@@ -2651,7 +2684,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1245 cases, 4 skipped with a stated reason rather than passing
+  1258 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -2957,7 +2990,7 @@ ecbb47b80e62d7e775e8cae5b066c30c
 
 Manifest COSE_Sign1:
 
-Body: description=`fixture-goods`, amount=`1`, currency=`USD`,
+Claims: description=`fixture-goods`, amount=`1`, currency=`USD`,
 acceptanceCriteriaHash=
 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
 (the SHA-256 of an empty delivery; the field is a digest of the exact

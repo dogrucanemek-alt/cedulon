@@ -170,7 +170,10 @@ export function verifyRailExtract(signed: SignedRailExtract, expectedRailKeyPem?
   if (railExtractShapeRefusal(signed.body) !== null) {
     return false;
   }
-  if (expectedRailKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedRailKeyPem)) {
+  if (
+    expectedRailKeyPem !== undefined &&
+    (typeof signed.publicKeyPem !== "string" || !sameSpkiKey(signed.publicKeyPem, expectedRailKeyPem))
+  ) {
     return false;
   }
   try {
