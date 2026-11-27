@@ -158,6 +158,17 @@ approval.
 when unmatched, `settlement-without-receipt`. It is not `boundary-deferred`.
 A positive allowance is unchanged.
 
+A repeated `ref` whose other side has no record at all is
+`receipt-without-settlement` when the receipts are the side that exists,
+and `settlement-without-receipt` when the rows are, whatever the amounts,
+including `"0"`. The previous tree sent that ref to the step 9 sum, which
+reports nothing when both totals are 0 and reports `settlement-mismatch`
+when the receipt total is the only one and it is not 0. A repeated `ref`
+with records on both sides is still that amount comparison. A repeated
+`ref` inside the edge band is `boundary-deferred`, as a single ref is.
+Those one-sided records are counted in `unmatched` or `deferred`, not in
+`repeated`, so the two report-header identities still hold.
+
 A settled receipt with a null rail ref is reported as
 `receipt-without-settlement` as well as `settled-without-ref`, identified by
 the receipt's nonce (MUST-T10-3: a ref that is null is not on the extract).
@@ -296,7 +307,9 @@ or that expected
 `settled-without-ref` to be the only finding for an in-scope settled receipt
 with a null rail ref that enters the extract comparison, with no issuer pin
 when the receipt is not refused by name, or under a usable issuer pin it
-verifies under, or that expected a missing, null, or numeric manifest `coseHex` with no publisher pin to fail the whole audit as `presented-object-malformed`, or that expected `verifyReceipt` or `verifyDecisionToken` to throw when the carried PEM is missing, null, or a number and an expected key is passed, or that expected `verifyReceipt` to throw when `claims` is missing or null.
+verifies under, or that expected a missing, null, or numeric manifest `coseHex` with no publisher pin to fail the whole audit as `presented-object-malformed`, or that expected `verifyReceipt` or `verifyDecisionToken` to throw when the carried PEM is missing, null, or a number and an expected key is passed, or that expected `verifyReceipt` to throw when `claims` is missing or null,
+or that expected a repeated ref with no record on the other side, including
+amount `"0"`, to omit `receipt-without-settlement` or `settlement-without-receipt`.
 
 The launchers `cedulon` and `cedulon-mcp` move to 1.6.0 and depend on
 `^0.19.0`. `release.yml` publishes the nine `@cedulon/*` packages and does

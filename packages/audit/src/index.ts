@@ -51,6 +51,7 @@ import {
 import {
   decisionRecordHash,
   findDecisionRecordChainBreak,
+  isValidAmountText,
   verifyDecisionRecord,
   type SignedDecisionRecord,
 } from "@cedulon/core";
@@ -366,8 +367,10 @@ export type AuditCounts = {
     /** `receipt-without-settlement`, including a settled receipt that names no ref, which `settled-without-ref` also reports. */
     unmatched: number;
     /**
-     * Its ref repeats on one side, so it was taken to the aggregate comparison
-     * rather than matched by name; `malformed-amount` on that ref says the
+     * Its ref repeats and the other side also has a record, so it was taken
+     * to the aggregate comparison rather than matched by name. A repeated ref
+     * whose other side has no record is classed with a single ref: unmatched,
+     * deferred, or carried. `malformed-amount` on an aggregated ref says the
      * comparison could not finish.
      */
     repeated: number;
@@ -907,6 +910,24 @@ function adjacentNamesReceipt(
   });
 }
 
+function spendClaimAmount(record: PresentedRecord): unknown {
+  return "amount" in record.claims ? record.claims.amount : undefined;
+}
+
+function rowAmount(row: PresentedRow): unknown {
+  return "amount" in row ? row.amount : undefined;
+}
+
+/** Step 9 still names an amount outside the grammar when the other side is empty. */
+function noteUnreadableAmount(findings: Finding[], ref: string, amount: unknown): void {
+  if (isValidAmountText(amount)) return;
+  findings.push({
+    code: "malformed-amount",
+    id: ref,
+    detail: `ref ${ref} carries the amount ${JSON.stringify(amount)}, which is not an integer`,
+  });
+}
+
 function classifySettlementMatches(
   receipts: PresentedRecord[],
   settlements: PresentedRow[],
@@ -957,7 +978,7 @@ function classifySettlementMatches(
       // pair with; `settled-without-ref` and `receipt-without-settlement` name
       // it, and the class keeps the identity whole.
       unmatched: settled.length - receiptItems.length,
-      repeated: receiptItems.filter((item) => skip.has(item.ref)).length,
+      repeated: 0,
       unreconciled: 0,
     },
     settlements: {
@@ -965,30 +986,54 @@ function classifySettlementMatches(
       matched: 0,
       deferred: 0,
       unmatched: 0,
-      repeated: settlementItems.filter((item) => skip.has(item.ref)).length,
+      repeated: 0,
       unreconciled: 0,
     },
   };
 
-  // A ref that repeats is skipped by the ref-keyed match below, so compare the
-  // aggregate settled amount against the aggregate receipted amount instead.
-  // Otherwise a repeated ref hides the amount that is unaccounted for.
+  // A ref that repeats on both sides is skipped by the ref-keyed match below,
+  // and step 9 compares the totals. A repeated ref whose other side has no
+  // record at all is step 8's completeness finding, whatever the amounts;
+  // the boundary allowance applies to each of those records as it does to a
+  // single ref. Step 9 does not replace that finding. An amount outside the
+  // grammar is still `malformed-amount` on that ref. `===` cannot see NaN,
+  // so that ref stays in the repeated class and the sum reads nothing.
+  const countedRepeated = new Set<string>();
+  const oneSidedReceipts: Array<{ ref: string; receipt: PresentedRecord }> = [];
+  const oneSidedRows: Array<{ ref: string; settlement: PresentedRow }> = [];
   for (const ref of skip) {
-    const records = (receiptGroups.get(ref) ?? [])
-      .filter((item) => item.ref === ref)
-      .map((item) => item.receipt);
-    const rows = (settlementGroups.get(ref) ?? [])
-      .filter((item) => item.ref === ref)
-      .map((item) => item.settlement);
-    for (const f of profile.aggregate(ref, records, rows)) {
-      findings.push({
-        code: f.code as FindingCode,
-        id: f.id,
-        detail: f.detail,
-        ...(f.severity ? { severity: f.severity } : {}),
-      });
+    const recordGroup = (receiptGroups.get(ref) ?? []).filter((item) => item.ref === ref);
+    const rowGroup = (settlementGroups.get(ref) ?? []).filter((item) => item.ref === ref);
+    if (recordGroup.length > 0 && rowGroup.length > 0) {
+      countedRepeated.add(ref);
+      for (const f of profile.aggregate(
+        ref,
+        recordGroup.map((item) => item.receipt),
+        rowGroup.map((item) => item.settlement),
+      )) {
+        findings.push({
+          code: f.code as FindingCode,
+          id: f.id,
+          detail: f.detail,
+          ...(f.severity ? { severity: f.severity } : {}),
+        });
+      }
+    } else if (recordGroup.length > 0) {
+      if (profile.id === SPEND_PROFILE.id) {
+        for (const item of recordGroup) noteUnreadableAmount(findings, ref, spendClaimAmount(item.receipt));
+      }
+      for (const item of recordGroup) oneSidedReceipts.push({ ref, receipt: item.receipt });
+    } else if (rowGroup.length > 0) {
+      if (profile.id === SPEND_PROFILE.id) {
+        for (const item of rowGroup) noteUnreadableAmount(findings, ref, rowAmount(item.settlement));
+      }
+      for (const item of rowGroup) oneSidedRows.push({ ref, settlement: item.settlement });
+    } else {
+      countedRepeated.add(ref);
     }
   }
+  counts.receipts.repeated = receiptItems.filter((item) => countedRepeated.has(item.ref)).length;
+  counts.settlements.repeated = settlementItems.filter((item) => countedRepeated.has(item.ref)).length;
 
   const receiptsByRef = new Map<string, PresentedRecord>();
   for (const [ref, group] of receiptGroups) {
@@ -1018,38 +1063,42 @@ function classifySettlementMatches(
   const nearOpen = (ts: number) => skew > 0 && lowerCut !== null && ts < lowerCut;
   const nearClose = (ts: number) => skew > 0 && upperCut !== null && ts >= upperCut;
 
+  const classifyUnmatchedRow = (ref: string, s: PresentedRow): void => {
+    if (nearOpen(s.timestampMs) || nearClose(s.timestampMs)) {
+      counts.settlements.deferred += 1;
+      deferredRows.push({
+        ref,
+        edges: [
+          ...(nearOpen(s.timestampMs) ? (["opening"] as const) : []),
+          ...(nearClose(s.timestampMs) ? (["closing"] as const) : []),
+        ],
+      });
+      findings.push({
+        code: "boundary-deferred",
+        id: ref,
+        severity: "warn",
+        detail: nearOpen(s.timestampMs)
+          ? `${profile.words.row} ${s.ref} sits inside the opening δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`
+          : `${profile.words.row} ${s.ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`,
+        needs: { evidence: "receipts", ref },
+      });
+      return;
+    }
+    counts.settlements.unmatched += 1;
+    const againstRefusal = refusalRefs.has(ref);
+    findings.push({
+      code: (againstRefusal ? profile.codes.rowAgainstRefusal : profile.codes.rowWithoutRecord) as FindingCode,
+      id: ref,
+      detail: againstRefusal ? profile.rowAgainstRefusalDetail(s) : profile.rowWithoutRecordDetail(s),
+    });
+  };
+
+  for (const item of oneSidedRows) classifyUnmatchedRow(item.ref, item.settlement);
+
   for (const [ref, s] of settlementsByRef) {
     const r = receiptsByRef.get(ref);
     if (!r) {
-      if (nearOpen(s.timestampMs) || nearClose(s.timestampMs)) {
-        counts.settlements.deferred += 1;
-        deferredRows.push({
-          ref,
-          edges: [
-            ...(nearOpen(s.timestampMs) ? (["opening"] as const) : []),
-            ...(nearClose(s.timestampMs) ? (["closing"] as const) : []),
-          ],
-        });
-        findings.push({
-          code: "boundary-deferred",
-          id: ref,
-          severity: "warn",
-          detail: nearOpen(s.timestampMs)
-            ? `${profile.words.row} ${s.ref} sits inside the opening δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`
-            : `${profile.words.row} ${s.ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`,
-          needs: { evidence: "receipts", ref },
-        });
-      } else {
-        counts.settlements.unmatched += 1;
-        const againstRefusal = refusalRefs.has(ref);
-        findings.push({
-          code: (againstRefusal
-            ? profile.codes.rowAgainstRefusal
-            : profile.codes.rowWithoutRecord) as FindingCode,
-          id: ref,
-          detail: againstRefusal ? profile.rowAgainstRefusalDetail(s) : profile.rowWithoutRecordDetail(s),
-        });
-      }
+      classifyUnmatchedRow(ref, s);
       continue;
     }
     counts.settlements.matched += 1;
@@ -1077,76 +1126,82 @@ function classifySettlementMatches(
     }
   }
 
-  for (const [ref, r] of receiptsByRef) {
-    if (!settlementsByRef.has(ref)) {
-      const open = nearOpen(r.claims.timestampMs);
-      const close = nearClose(r.claims.timestampMs);
-      const namedByPrev =
-        consecutivePrev &&
-        adjacentNamesReceipt(r, ref, boundary!.prevRows, (row) => {
-          if (boundary!.prevWindowEndMs === undefined) return false;
-          const band = facingBand("prev", boundary!.prevWindowEndMs, boundary!.clockSkewMs);
-          return row.timestampMs >= band.rowFromMs;
-        });
-      const namedByNext =
-        consecutive &&
-        adjacentNamesReceipt(r, ref, boundary!.nextRows, (row) => {
-          if (boundary!.nextWindowStartMs === undefined) return false;
-          const band = facingBand("next", boundary!.nextWindowStartMs, boundary!.clockSkewMs);
-          return row.timestampMs < band.rowToMs;
-        });
-      if ((open && namedByPrev) || (close && namedByNext)) {
-        // The adjacent window carries this ref, so the row is that report's
-        // to reconcile. No finding here; the count is how a reader learns the
-        // row existed at all.
-        counts.receipts.carried += 1;
-        carried.push({ ref, edge: open && namedByPrev ? "opening" : "closing" });
-        continue;
-      }
-      if ((close && consecutive) || (open && consecutivePrev)) {
-        counts.receipts.unmatched += 1;
-        findings.push({
-          code: profile.codes.recordWithoutRow as FindingCode,
-          id: r.claims.nonce,
-          detail: profile.recordWithoutRowDetail(r, ref),
-        });
-      } else if (open || close) {
-        counts.receipts.deferred += 1;
-        const band = close
-          ? facingBand("next", boundary!.windowEndMs, boundary!.clockSkewMs)
-          : facingBand("prev", boundary!.windowStartMs, boundary!.clockSkewMs);
-        findings.push({
-          code: "boundary-deferred",
-          id: r.claims.nonce,
-          severity: "warn",
-          detail: close
-            ? `${profile.words.record} nonce=${r.claims.nonce} ref=${ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.recordWithoutRow}`
-            : `${profile.words.record} nonce=${r.claims.nonce} ref=${ref} sits inside the opening δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.recordWithoutRow}`,
-          needs: close
-            ? {
-                evidence: "nextExtract",
-                ref,
-                windowStartMs: boundary!.windowEndMs,
-                rowFromMs: band.rowFromMs,
-                rowToMs: band.rowToMs,
-              }
-            : {
-                evidence: "previousExtract",
-                ref,
-                windowEndMs: boundary!.windowStartMs,
-                rowFromMs: band.rowFromMs,
-                rowToMs: band.rowToMs,
-              },
-        });
-      } else {
-        counts.receipts.unmatched += 1;
-        findings.push({
-          code: profile.codes.recordWithoutRow as FindingCode,
-          id: r.claims.nonce,
-          detail: profile.recordWithoutRowDetail(r, ref),
-        });
-      }
+  const classifyUnmatchedReceipt = (ref: string, r: PresentedRecord): void => {
+    const open = nearOpen(r.claims.timestampMs);
+    const close = nearClose(r.claims.timestampMs);
+    const namedByPrev =
+      consecutivePrev &&
+      adjacentNamesReceipt(r, ref, boundary!.prevRows, (row) => {
+        if (boundary!.prevWindowEndMs === undefined) return false;
+        const band = facingBand("prev", boundary!.prevWindowEndMs, boundary!.clockSkewMs);
+        return row.timestampMs >= band.rowFromMs;
+      });
+    const namedByNext =
+      consecutive &&
+      adjacentNamesReceipt(r, ref, boundary!.nextRows, (row) => {
+        if (boundary!.nextWindowStartMs === undefined) return false;
+        const band = facingBand("next", boundary!.nextWindowStartMs, boundary!.clockSkewMs);
+        return row.timestampMs < band.rowToMs;
+      });
+    if ((open && namedByPrev) || (close && namedByNext)) {
+      // The adjacent window carries this ref, so the row is that report's
+      // to reconcile. No finding here; the count is how a reader learns the
+      // row existed at all.
+      counts.receipts.carried += 1;
+      carried.push({ ref, edge: open && namedByPrev ? "opening" : "closing" });
+      return;
     }
+    if ((close && consecutive) || (open && consecutivePrev)) {
+      counts.receipts.unmatched += 1;
+      findings.push({
+        code: profile.codes.recordWithoutRow as FindingCode,
+        id: r.claims.nonce,
+        detail: profile.recordWithoutRowDetail(r, ref),
+      });
+      return;
+    }
+    if (open || close) {
+      counts.receipts.deferred += 1;
+      const band = close
+        ? facingBand("next", boundary!.windowEndMs, boundary!.clockSkewMs)
+        : facingBand("prev", boundary!.windowStartMs, boundary!.clockSkewMs);
+      findings.push({
+        code: "boundary-deferred",
+        id: r.claims.nonce,
+        severity: "warn",
+        detail: close
+          ? `${profile.words.record} nonce=${r.claims.nonce} ref=${ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.recordWithoutRow}`
+          : `${profile.words.record} nonce=${r.claims.nonce} ref=${ref} sits inside the opening δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.recordWithoutRow}`,
+        needs: close
+          ? {
+              evidence: "nextExtract",
+              ref,
+              windowStartMs: boundary!.windowEndMs,
+              rowFromMs: band.rowFromMs,
+              rowToMs: band.rowToMs,
+            }
+          : {
+              evidence: "previousExtract",
+              ref,
+              windowEndMs: boundary!.windowStartMs,
+              rowFromMs: band.rowFromMs,
+              rowToMs: band.rowToMs,
+            },
+      });
+      return;
+    }
+    counts.receipts.unmatched += 1;
+    findings.push({
+      code: profile.codes.recordWithoutRow as FindingCode,
+      id: r.claims.nonce,
+      detail: profile.recordWithoutRowDetail(r, ref),
+    });
+  };
+
+  for (const item of oneSidedReceipts) classifyUnmatchedReceipt(item.ref, item.receipt);
+
+  for (const [ref, r] of receiptsByRef) {
+    if (!settlementsByRef.has(ref)) classifyUnmatchedReceipt(ref, r);
   }
 
   // A null ref is on no extract (MUST-T10-3), and no adjacent row can name it,

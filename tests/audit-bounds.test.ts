@@ -11,6 +11,7 @@ import {
 } from "@cedulon/audit";
 import { generateEffectExtractKeys, signEffectExtract } from "@cedulon/effect-extract";
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
+import { isValidAmountText } from "@cedulon/core";
 import { generateReceiptKeys, signReceipt, type SpendReceiptClaims, type SignedReceipt } from "@cedulon/receipts";
 import { TEST_HASH } from "./hash-fixtures.ts";
 
@@ -158,18 +159,42 @@ function masterStyleFindSettlementMatches(
   const dupeReceipt = masterStylePushDuplicateRefs(receiptItems, []);
   const dupeSettlement = masterStylePushDuplicateRefs(settlementItems, findings);
   const skip = new Set<unknown>([...dupeReceipt, ...dupeSettlement]);
+  const oneSidedReceipts: Array<{ ref: unknown; receipt: SignedReceipt }> = [];
+  const oneSidedRows: RowLike[] = [];
   for (const ref of skip) {
     const records = receiptItems.filter((item) => item.ref === ref).map((item) => item.receipt!);
-    const rows = settlementItems.filter((item) => item.ref === ref).map((item) => item.settlement!) as Parameters<
-      typeof profile.aggregate
-    >[2];
-    for (const f of profile.aggregate(ref as string, records, rows)) {
-      findings.push({
-        code: f.code as Finding["code"],
-        id: f.id,
-        detail: f.detail,
-        ...(f.severity ? { severity: f.severity } : {}),
-      });
+    const rows = settlementItems.filter((item) => item.ref === ref).map((item) => item.settlement!);
+    if (records.length > 0 && rows.length > 0) {
+      for (const f of profile.aggregate(ref as string, records, rows as Parameters<typeof profile.aggregate>[2])) {
+        findings.push({
+          code: f.code as Finding["code"],
+          id: f.id,
+          detail: f.detail,
+          ...(f.severity ? { severity: f.severity } : {}),
+        });
+      }
+    } else if (records.length > 0) {
+      for (const receipt of records) {
+        if (!isValidAmountText(receipt.claims.amount)) {
+          findings.push({
+            code: "malformed-amount",
+            id: ref as string,
+            detail: `ref ${String(ref)} carries the amount ${JSON.stringify(receipt.claims.amount)}, which is not an integer`,
+          });
+        }
+        oneSidedReceipts.push({ ref, receipt });
+      }
+    } else if (rows.length > 0) {
+      for (const row of rows) {
+        if (!isValidAmountText(row.amount)) {
+          findings.push({
+            code: "malformed-amount",
+            id: ref as string,
+            detail: `ref ${String(ref)} carries the amount ${JSON.stringify(row.amount)}, which is not an integer`,
+          });
+        }
+        oneSidedRows.push(row);
+      }
     }
   }
   const receiptsByRef = new Map<unknown, SignedReceipt>();
@@ -180,19 +205,21 @@ function masterStyleFindSettlementMatches(
   for (const item of settlementItems) {
     if (!skip.has(item.ref)) settlementsByRef.set(item.ref, item.settlement!);
   }
+  const unmatchedRow = (ref: unknown, s: RowLike): void => {
+    const againstRefusal = typeof ref === "string" && refusalRefs.has(ref);
+    findings.push({
+      code: (againstRefusal ? profile.codes.rowAgainstRefusal : profile.codes.rowWithoutRecord) as Finding["code"],
+      id: ref as string,
+      detail: againstRefusal
+        ? profile.rowAgainstRefusalDetail(s as never)
+        : profile.rowWithoutRecordDetail(s as never),
+    });
+  };
+  for (const s of oneSidedRows) unmatchedRow(s.ref, s);
   for (const [ref, s] of settlementsByRef) {
     const r = receiptsByRef.get(ref);
     if (!r) {
-      const againstRefusal = typeof ref === "string" && refusalRefs.has(ref);
-      findings.push({
-        code: (againstRefusal
-          ? profile.codes.rowAgainstRefusal
-          : profile.codes.rowWithoutRecord) as Finding["code"],
-        id: ref as string,
-        detail: againstRefusal
-          ? profile.rowAgainstRefusalDetail(s as never)
-          : profile.rowWithoutRecordDetail(s as never),
-      });
+      unmatchedRow(ref, s);
       continue;
     }
     const bound = profile.bind(r, s as never);
@@ -203,6 +230,13 @@ function masterStyleFindSettlementMatches(
         detail: bound.detail,
       });
     }
+  }
+  for (const item of oneSidedReceipts) {
+    findings.push({
+      code: profile.codes.recordWithoutRow as Finding["code"],
+      id: item.receipt.claims.nonce,
+      detail: profile.recordWithoutRowDetail(item.receipt, item.ref as string),
+    });
   }
   for (const [ref, r] of receiptsByRef) {
     if (!settlementsByRef.has(ref)) {
@@ -572,7 +606,12 @@ describe("settlement match ref grouping is linear", () => {
         {
           code: "settlement-without-receipt",
           id: "shared",
-          detail: "ref shared settled 3 USD against 0 USD receipted; 3 USD unaccounted",
+          detail: "settlement shared 1 USD has no spend receipt",
+        },
+        {
+          code: "settlement-without-receipt",
+          id: "shared",
+          detail: "settlement shared 2 USD has no spend receipt",
         },
         {
           code: "settlement-without-receipt",
@@ -592,9 +631,14 @@ describe("settlement match ref grouping is linear", () => {
       findings.map((f: Finding) => ({ code: f.code, id: f.id, detail: f.detail })),
       [
         {
-          code: "settlement-mismatch",
-          id: "same",
-          detail: "ref same settled 0 USD against 3 USD receipted",
+          code: "receipt-without-settlement",
+          id: "nonce-a".padEnd(16, "-"),
+          detail: `receipt nonce=${"nonce-a".padEnd(16, "-")} ref=same is not on the rail extract`,
+        },
+        {
+          code: "receipt-without-settlement",
+          id: "nonce-b".padEnd(16, "-"),
+          detail: `receipt nonce=${"nonce-b".padEnd(16, "-")} ref=same is not on the rail extract`,
         },
       ],
     );
@@ -635,19 +679,19 @@ describe("settlement match ref grouping is linear", () => {
         label: "undefined",
         refs: [undefined, undefined],
         detail: "settlement ref undefined appears 2 times",
-        extraCodes: ["settlement-without-receipt"],
+        extraCodes: ["settlement-without-receipt", "settlement-without-receipt"],
       },
       {
         label: "null",
         refs: [null, null],
         detail: "settlement ref null appears 2 times",
-        extraCodes: ["settlement-without-receipt"],
+        extraCodes: ["settlement-without-receipt", "settlement-without-receipt"],
       },
       {
         label: "number",
         refs: [7, 7],
         detail: "settlement ref 7 appears 2 times",
-        extraCodes: ["settlement-without-receipt"],
+        extraCodes: ["settlement-without-receipt", "settlement-without-receipt"],
       },
     ];
     for (const c of cases) {

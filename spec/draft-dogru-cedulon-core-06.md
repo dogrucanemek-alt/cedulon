@@ -2588,32 +2588,35 @@ identifiers are not an interoperability surface.
    settlement on one side of an edge and its receipt on the other,
    and two honest clocks can also disagree by less than the
    allowance; both verifiers of such a payment would otherwise reach
-   the same false accusation (`MUST-T10-17`). A settled receipt with
-   a null rail ref is not deferred: no row of any extract can name
-   it, so it is step 8's completeness finding at either edge. The
-   receipt side of each edge is resolved by the extract of the window
-   on that side.
-   Where the following window's extract is presented and verifies, a
-   receipt deferred at the closing edge whose `ref` appears on it is
-   resolved and not reported. One whose `ref` does not appear hardens
-   into the step 8 finding only when that neighbour is empty or has a
-   row inside its own window; every row that falls outside its own
-   window leaves the receipt `boundary-deferred`. Where the previous
-   window's extract is presented and verifies, the same holds for a
-   receipt deferred at the opening edge. An adjacent extract is used only
-   when it carries the account and rail of the presented extract and
-   its window abuts this one - the following window's extract starts
-   at `windowEndMs`, the previous window's extract ends at
-   `windowStartMs` - and only for the rows inside its own declared
-   window; one that does not is reported as `extract-scope-mismatch`
-   and resolves nothing. A signed neighbour extract that verifies,
-   abuts, and carries no settlement row hardens the deferred receipt
-   to `receipt-without-settlement`. A neighbour whose every row falls
-   outside its own window leaves the receipt `boundary-deferred`. A
-   row that sits in both the inner band and the outer band of a
-   two-window run stays pending, and that run can still succeed.
-   Consecutive windows tile by exact `startMs` and `endMs`: a window
-   of `[0, 20)` does not cover an expected window of `[0, 19)`.
+   the same false accusation (`MUST-T10-17`). That report is the
+   general rule. The exceptions follow in this order of precedence,
+   and the first that matches is the only outcome. A settled receipt
+   with a null rail ref is not deferred: no row of any extract can
+   name it, so it is step 8's completeness finding at either edge.
+   A signed neighbour extract that verifies, abuts, and carries no
+   row hardens the deferred receipt to `receipt-without-settlement`.
+   A neighbour whose every row falls outside its own window leaves
+   the receipt `boundary-deferred`. The single-window warning stands
+   when the adjacent extract is not presented. Where the following
+   window's extract is presented and verifies, a receipt deferred at
+   the closing edge whose `ref` appears on it is resolved and not
+   reported. One whose `ref` does not appear hardens into the step 8
+   finding when that neighbour has a row inside its own window. Where
+   the previous window's extract is presented and verifies, the same
+   holds for a receipt deferred at the opening edge. An adjacent extract is used only when it carries the account
+   and rail of the presented extract and its window abuts this one -
+   the following window's extract starts at `windowEndMs`, the
+   previous window's extract ends at `windowStartMs` - and only for
+   the rows inside its own declared window; one that does not is
+   reported as `extract-scope-mismatch` and resolves nothing.
+   A record in both the inner band and the outer band of a two-window
+   run stays pending, and that run can still succeed. An inner-edge
+   settlement record that sits in an inner band and in no outer band
+   resolves when the adjacent window carries a receipt for its `ref`
+   through that window's facing band, and is otherwise the completeness
+   finding. Consecutive windows tile by exact `startMs` and `endMs`:
+   a window of `[0, 20)` does not cover an expected window of
+   `[0, 19)`, and that run is `extract-scope-mismatch`.
    An adjacent extract names a deferred receipt
    only through a row in its band facing this window - within
    `clockSkewMs` of the shared edge, by this audit's allowance - whose
@@ -2623,12 +2626,10 @@ identifiers are not an interoperability surface.
    cover two receipts across the edge. A receipt within `clockSkewMs` of both edges,
    in a window shorter than twice the allowance, is resolved by
    either adjacent extract that names its `ref`; when neither does,
-   either one that is presented and used hardens it. The record side is resolved by this step's ref binding:
-   a deferred settlement record at either edge is reconciled against
-   any receipt in the presented bag that names its `ref`, whatever
-   that receipt's timestamp, and no extract hardens it; it stays
-   deferred until such a receipt is presented. In a single-window
-   audit a deferred record or receipt keeps the guarantee conditional. Receipts remain
+   either one that is presented and used hardens it. A deferred
+   settlement record at either edge is reconciled against any receipt
+   in the presented bag that names its `ref`, whatever that receipt's
+   timestamp, and no extract hardens it. Receipts remain
    subject to every other check regardless of window.
 6. Walk the receipts of the working set, together with any receipt that
    claims the pin and failed to verify under it ({{issuer-root}}), in
@@ -2661,8 +2662,10 @@ identifiers are not an interoperability surface.
    pinned, a ref repeated among the attested receipts fails the audit;
    with none, a ref repeated among the presented receipts is a warning
    and does not by itself fail the audit. A ref repeated on the extract
-   side fails the audit either way. Step 9 reconciles the amounts of a
-   repeated ref in both cases.
+   side fails the audit either way. Step 9 adds the amount comparison
+   for a repeated ref that has records on both sides, in both of those
+   pin cases, and does not replace step 8 when the other side has no
+   record.
 8. For each `ref` that appears exactly once on each side, require a
    one-to-one match on `ref` AND `amount` AND `currency`
    (`MUST-T10-1`), compared as exact octets on the terms of
@@ -2677,6 +2680,13 @@ identifiers are not an interoperability surface.
    condition. A settled receipt with no extract row MUST be reported
    as a completeness failure (`MUST-T10-3`). The identifier
    `receipt-without-settlement` SHOULD be used for this condition.
+   `MUST-T10-2` and `MUST-T10-3` apply to every settlement record and
+   every settled receipt, whether or not its `ref` repeats. A repeated
+   `ref` whose other side has no record at all takes these findings,
+   whatever the amounts. Step 9 adds the amount comparison for a
+   repeated `ref` that has records on both sides and does not replace
+   them. The window sieve (`MUST-T10-16`) and the boundary allowance
+   (`MUST-T10-17`) apply to these records as they do to a single `ref`.
    This runs when no extract was presented, and when an extract was
    presented and not refused: with no extract, no settled receipt has
    an extract row, so each is reported this way and the audit fails.
@@ -2714,14 +2724,14 @@ identifiers are not an interoperability surface.
    was reconciled, and it does not say that ref, amount, and currency
    tie settlements to receipts. It does not move the verdict and does not by
    itself make the guarantee conditional.
-9. A `ref` already reported as repeating MUST still be reconciled
-   by amount rather than dropped from the comparison
-   (`MUST-T10-13`) when that ref appears on the extract. When the
-   extract does not name the ref, step 7 still reports
-   `receipt-without-settlement` for the in-window receipt. The
-   duplicate finding does not suppress that report and does not by
-   itself run the sum. An out-of-window copy of the ref is not, by
-   the duplicate report alone, a member of the sum. For each currency under that `ref`, compare the
+9. Step 8 already reports `MUST-T10-2` and `MUST-T10-3` for a repeated
+   `ref` whose other side has no record at all. This step does not
+   replace those findings. It adds an amount comparison for a repeated
+   `ref` that has records on both sides (`MUST-T10-13`). The duplicate
+   finding does not drop that ref from the comparison, and it does not
+   by itself run the sum when one side has no record. An out-of-window
+   copy of the ref is not, by the duplicate report alone, a member of
+   the sum. For each currency under that `ref`, compare the
    total settled against the total receipted. A settled total that
    exceeds the receipted total MUST be reported as a settlement
    lacking a receipt, and the finding MUST state the unaccounted
@@ -2729,10 +2739,11 @@ identifiers are not an interoperability surface.
    used for this condition. A settled total that is less than the
    receipted total MUST be reported as a settlement that does not
    match its receipt, identified by that `ref`. The identifier
-   `settlement-mismatch` SHOULD be used for this condition. An
-   amount on that repeating `ref` that cannot be parsed as an
-   integer MUST be reported without abandoning the audit; the
-   identifier `malformed-amount` SHOULD be used for this condition.
+   `settlement-mismatch` SHOULD be used for this condition.    An
+   amount on a repeating `ref` that cannot be parsed as an
+   integer MUST be reported without abandoning the audit, whether
+   or not the other side has a record; the identifier
+   `malformed-amount` SHOULD be used for this condition.
    A verifier MUST still report findings for the remaining records.
 10. Aborted receipts are not matched to extract rows and are not
     added to totals.
@@ -3120,11 +3131,14 @@ verifies, abuts, and is empty or names the ref from inside its own
 window. A neighbour whose every row falls outside its own window
 leaves the receipt `boundary-deferred`. The record side hardens when
 the adjacent window's receipts are presented in the same bag. An audit that runs consecutive windows
-as one does this at every inner edge. Both bags are presented there,
-so a settlement record deferred at an inner edge resolves when the
-adjacent window carries a receipt for its `ref` through that window's
-facing band (step 5), and is otherwise the completeness finding. Only
-the two outer edges of the run keep the warning. A single-window audit also cannot see
+as one does this at every inner edge. Both bags are presented there.
+A record in both the inner band and the outer band stays pending, and
+that run can still succeed; that outcome precedes the next. An
+inner-edge settlement record that sits in an inner band and in no
+outer band resolves when the adjacent window carries a receipt for its
+`ref` through that window's facing band (step 5), and is otherwise the
+completeness finding. A record whose every band faces outside the run
+keeps the warning. A single-window audit also cannot see
 a `ref` that a receipt in the adjacent window's bag already used; the
 facing-band rule of step 5 keeps an adjacent extract from carrying a
 receipt through a settlement that window reconciles for itself, and
@@ -3145,11 +3159,11 @@ visible only to an audit that holds both bags.
 | MUST-T10-10 | Every settlement record whose `timestampMs` falls outside the extract's declared window MUST be reported as `extract-scope-mismatch`, identified by that record's `ref`. This check MUST run whether or not a key is pinned. |
 | MUST-T10-11 | When the verifier states an expected account, rail, or window, an extract that does not cover it MUST fail closed as `extract-scope-mismatch`. |
 | MUST-T10-12 | When an extract is supplied, the records it carries are the subject of reconciliation. A settlement list from another source MUST NOT be substituted; a disagreeing list MUST be reported as `extract-settlement-mismatch`. |
-| MUST-T10-13 | A `ref` reported as `duplicate-ref` MUST still be reconciled by aggregate amount per currency when that ref appears on the extract, and a shortfall MUST state the unaccounted amount. When the extract does not name the ref, step 7's `receipt-without-settlement` stands and the duplicate finding does not run the sum. An out-of-window copy is not, by the duplicate report alone, a member of the sum. An unparseable amount MUST be reported as `malformed-amount` without aborting the audit. |
+| MUST-T10-13 | A `ref` reported as `duplicate-ref` that has records on both sides MUST still be reconciled by aggregate amount per currency, and a shortfall MUST state the unaccounted amount. Step 9 adds that comparison and does not replace `MUST-T10-2` or `MUST-T10-3`: when the other side has no record at all, those completeness findings stand, whatever the amounts. The window sieve of `MUST-T10-16` and the boundary allowance of `MUST-T10-17` apply to that record as they do to a single `ref`. An out-of-window copy is not, by the duplicate report alone, a member of the sum. An unparseable amount MUST be reported as `malformed-amount` without aborting the audit. |
 | MUST-T10-14 | An implementation MUST surface the guarantee and any warnings in any human-readable audit report it produces, not only in a returned structure. |
 | MUST-T10-15 | A verifier that supplies a rail pin but has not stated the period under audit MUST emit `unstated-audit-window` and MUST treat the guarantee as conditional; with no rail pin at all the condition reported is `unauthenticated-extract`. |
 | MUST-T10-16 | When an extract is supplied, a receipt whose `ref` appears on it is reconciled against it regardless of its own `timestampMs`; the window sieve applies only to receipts the extract does not name, and such a receipt outside the window MUST NOT be reported as a completeness failure against that extract. |
-| MUST-T10-17 | An unmatched settled receipt, and an unmatched settlement record, within the declared `clockSkewMs` of either window edge, which is t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs with no far-side cap, so a timestamp an hour past `windowEndMs` is inside the closing predicate when the allowance is 1 and is also `extract-scope-mismatch` - MUST be reported as `boundary-deferred`, a warning, rather than as a completeness failure. A settled receipt with a null rail ref is not deferred, because no row can name it. A receipt deferred at the closing edge resolves against the following window's extract, and one deferred at the opening edge against the previous window's extract. The single-window warning stands when the adjacent extract is not presented. A deferred settlement record resolves only against a receipt in the presented bag that names its `ref`, and no extract hardens it. In an audit that runs consecutive windows as one, the bags on both sides of an inner edge are presented together: a settlement record deferred there resolves when the adjacent window carries a receipt for its `ref`, and is otherwise the completeness finding. Absent a declared `clockSkewMs`, the profile default of 300000 milliseconds applies. A signed neighbour extract that verifies, abuts, and carries no row hardens the deferred receipt to `receipt-without-settlement`. A neighbour whose every row falls outside its own window leaves the receipt `boundary-deferred`. A row in both the inner band and the outer band of a two-window run stays pending, and that run can still succeed. Consecutive windows tile by exact `startMs` and `endMs`; `[0, 20)` does not cover an expected `[0, 19)`. |
+| MUST-T10-17 | An unmatched settled receipt, and an unmatched settlement record, within the declared `clockSkewMs` of either window edge, which is t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs with no far-side cap, so a timestamp an hour past `windowEndMs` is inside the closing predicate when the allowance is 1 and is also `extract-scope-mismatch` - MUST be reported as `boundary-deferred`, a warning, rather than as a completeness failure. That is the general rule. Absent a declared `clockSkewMs`, the profile default of 300000 milliseconds applies. The exceptions follow in this order of precedence, and the first that matches is the only outcome. A settled receipt with a null rail ref is not deferred, because no row can name it, and it is the completeness finding. A signed neighbour extract that verifies, abuts, and carries no row hardens the deferred receipt to `receipt-without-settlement`. A neighbour whose every row falls outside its own window leaves the receipt `boundary-deferred`. The single-window warning stands when the adjacent extract is not presented. A receipt deferred at the closing edge resolves against the following window's extract, and one deferred at the opening edge against the previous window's extract, only through a row in the band facing this window. A deferred settlement record resolves only against a receipt in the presented bag that names its `ref`, and no extract hardens it. A record in both the inner band and the outer band of a two-window run stays pending, and that run can still succeed. An inner-edge settlement record that sits in an inner band and in no outer band resolves when the adjacent window carries a receipt for its `ref` through that window's facing band, and is otherwise the completeness finding. Consecutive windows tile by exact `startMs` and `endMs`; `[0, 20)` does not cover an expected `[0, 19)`, which is `extract-scope-mismatch` and not a boundary outcome. |
 | MUST-T10-18 | A verifier that supplies a rail pin but has not stated the account or the rail under audit MUST emit `unstated-audit-scope` and MUST treat the guarantee as conditional; with no rail pin at all the condition reported is `unauthenticated-extract`. |
 | MUST-T10-19 | A report MUST name the account, rail and window the extract declared, in the printed report, in the finding object it returns, and in every other structure the implementation returns for that audit, a tool result or an export included. Where no extract was presented there is no declared population, and the structure names none. This requirement governs what the report names; it does not suspend step 8, which still reports every settled receipt that has no extract row. |
 | MUST-T10-20 | Where a stated rail pin refuses the presented extract and the verifier reports `extract-key-mismatch`, the verifier MUST NOT read a settlement finding out of that document's body: not a mismatch against a receipt, not money reported as unaccounted for, and not a receipt left unmatched by rows the refused document omits. The verifier MUST report `settlement-comparison-skipped` in the same result. A pinned key the verifier cannot decode is `trust-key-unreadable` and is not a refusal of the document, so it does not reach this requirement. |
@@ -3411,12 +3425,13 @@ can stay deferred. A receipt the issuer pin rejected is not
 immediately `settlement-without-receipt`; the edge rule still
 applies.
 
-`duplicate-ref` is reported before the time sieve. Step 9's aggregate
-runs when the ref appears on the extract, and only on the in-scope
-group. When the extract does not name the ref, the in-window receipt
-is also `receipt-without-settlement` and step 9 does not run. The
+`duplicate-ref` is reported before the time sieve. Step 8's
+`receipt-without-settlement` and `settlement-without-receipt` apply to
+a repeated ref whose other side has no record, whatever the amounts,
+and step 9 does not replace them. Step 9's aggregate runs when the ref
+has records on both sides, and only on the in-scope group. The
 duplicate report alone does not put an out-of-window receipt into
-that sum.
+that sum. A repeated ref inside the edge band stays `boundary-deferred`.
 
 When the issuer pin cannot be read, manifest departure and a
 repeated receipt ref are still reported on the diagnostic path. The
@@ -3515,7 +3530,7 @@ The codes of Appendix B are the core algorithm's.
 - `clockSkewMs` of 0 does not defer a timestamp equal to `windowEndMs`.
 - A null rail ref is not deferred; both `settled-without-ref` and `receipt-without-settlement` apply when the receipt is in the comparison set.
 - An inner-edge row is closed from the facing band by ref, amount, and currency; the beneficiary is not part of that carried match.
-- `duplicate-ref` is reported before the time sieve. Step 9 sums the in-scope group when the ref appears on the extract. When the extract does not name the ref, the in-window receipt is also `receipt-without-settlement` and the sum does not run.
+- `duplicate-ref` is reported before the time sieve. `MUST-T10-2` and `MUST-T10-3` apply to every settled receipt and every row, repeated or not. Step 9 adds the amount comparison when a repeated ref has records on both sides and does not replace those findings. A repeated ref inside the edge band stays `boundary-deferred`.
 - An unreadable issuer pin still reports manifest departure and repeated refs; the chain walk returns the first break; more than ten foreign receipts collapse under one `issuer-key-mismatch`.
 - A pinless anchor is ignored, and its presented hash claims are still held to the grammar; a witness body without a usable issuer pin does not withhold or equivocate; an empty inclusion list warns only when no tier-2 input was supplied. Beside `{}` the warning is absent and the only code is `witness-inclusion-invalid`. Absence of the list warns nothing.
 - An empty epoch does not carry the previous receipt head. Anchoring an uninterrupted chain on that empty epoch is `receipt-chain-break`.
@@ -3612,7 +3627,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1286 cases, 4 skipped with a stated reason rather than passing
+  1294 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -3891,10 +3906,10 @@ ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
 
 | Code | Effect | Meaning |
 |---|---|---|
-| settlement-without-receipt | audit fails | Extract row has no matching settled receipt, or a repeating `ref` settled more than it receipted |
-| receipt-without-settlement | audit fails | Settled receipt ref is not on the extract |
+| settlement-without-receipt | audit fails | Extract row has no matching settled receipt, including each row of a repeated ref whose other side has no record, or a repeating `ref` with records on both sides that settled more than it receipted |
+| receipt-without-settlement | audit fails | Settled receipt ref is not on the extract, including each settled receipt of a repeated ref whose other side has no record |
 | settlement-mismatch | audit fails | Same `ref`, different amount or currency, including a repeating `ref` that settled less than it receipted |
-| duplicate-ref | audit fails under a usable issuer pin; warning without one | Ref appears more than once on one side. Without a usable issuer key the repeated receipt ref cannot be attributed to a party and is a warning; a repeated extract row is the rail's and keeps the failing severity. Step 9 still reconciles the ref's amounts either way. The two severities are the two branches of `MUST-T8-9` |
+| duplicate-ref | audit fails under a usable issuer pin; warning without one | Ref appears more than once on one side. Without a usable issuer key the repeated receipt ref cannot be attributed to a party and is a warning; a repeated extract row is the rail's and keeps the failing severity. Step 9 adds the amount comparison when the ref has records on both sides and does not replace `MUST-T10-2` or `MUST-T10-3` when the other side has no record. The two severities are the two branches of `MUST-T8-9` |
 | settled-without-ref | audit fails | `outcome` is settled and `x402PaymentRef` is null |
 | receipt-chain-break | audit fails | Signature or `prevReceiptHash` failed, or the links cannot place a receipt (issuer order, step 6) |
 | unauthenticated-extract | guarantee conditional | No verifier-supplied rail key, whatever the extract carries: a signature that verifies establishes internal consistency and not that the named rail produced the extract, and one that fails or is refused is not a key verdict either. The same code is reported when a rail key is pinned and no extract was presented at all, because there is nothing to check the pin against. A presented extract that does not verify under a pinned key is `extract-key-mismatch` instead |
@@ -3918,7 +3933,7 @@ ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
 | unstated-audit-scope | guarantee conditional | A supplied rail pin states no account or no rail, so the extract defined the settlement path it reported on. The same "no pin at all" case is `unauthenticated-extract` |
 | countersign-bad | conditional | Present payee countersignature failed verify (signature, content type, or payload binding); unattributable, discarded as approval evidence. One verifiable under another key is `countersign-key-mismatch` |
 | carried-key-mismatch | conditional | A Spend Receipt, epoch checkpoint, countersignature, or Trade Manifest verifies under its pin but the key carried beside the signature is a different one. The unsigned surface was rewritten and the object stays attested or attributed ({{presentation}}) |
-| boundary-deferred | conditional | An unmatched receipt or settlement record meets t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs, with no far-side cap; deferred rather than reported as a completeness failure. A timestamp outside the declared window is also `extract-scope-mismatch`. A settled receipt with a null rail ref is not deferred, because no row can name it. A receipt resolves or hardens against the adjacent window's extract on its side; a record resolves against a receipt in the presented bag (step 5) |
+| boundary-deferred | conditional | An unmatched receipt or settlement record meets t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs, with no far-side cap; deferred rather than reported as a completeness failure. A timestamp outside the declared window is also `extract-scope-mismatch`. A settled receipt with a null rail ref is not deferred, because no row can name it. A receipt resolves or hardens against the adjacent window's extract on its side; a record resolves against a receipt in the presented bag (step 5). A record in both the inner band and the outer band of a two-window run stays pending; an inner-edge record in no outer band is otherwise the completeness finding |
 | beneficiary-mismatch | audit fails | On a singular local match, a settlement record declares a `beneficiary` and the matched receipt's `payee` differs. A repeated-ref aggregate and the carried edge match do not compare `beneficiary` |
 | counterparty-unbound | scope record; verdict and guarantee unchanged | An extract was presented, the signed manifest payload names no `payee`, and no settlement row declares a string `beneficiary`. Raised even when the comparison was skipped or the audit failed. Not raised when no extract was presented. It does not prove identity and does not say the reconciliation closed |
 | delivery-mismatch | audit fails | An attributable countersignature carries `deliveredHash`, its receipt names a Trade Manifest the audit did not refuse, and the digest differs from the acceptance-criteria hash in that manifest's COSE payload (`MAY-T8-11`). Where a usable publisher pin is held, that payload's signature was checked. Where no publisher pin is held, the manifest signature is not checked; the hash is the one in the payload the receipt's `manifestHash` names. The JSON body's hash is not the comparison when it differs from the payload. The comparison is not made when `acceptanceCriteriaHash` is not 64 lowercase hex. A receipt that names no manifest, or another one, is not compared. Where a stated publisher pin refuses the manifest, its acceptance hash founds nothing and this comparison is not made (`MUST-T8-9`) |
