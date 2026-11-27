@@ -183,7 +183,9 @@ export const SPEND_PROFILE: ReconciliationProfile<SignedReceipt, RailSettlement>
     return record.claims.outcome === "settled";
   },
   rowKey(row) {
-    return [row.ref, row.amount, row.currency, row.timestampMs].join("\u0000");
+    // A joined string treats U+0000 inside a field as the separator, so two
+    // different four-field rows compare equal. The fields are the identity.
+    return JSON.stringify([row.ref, row.amount, row.currency, row.timestampMs]);
   },
   bind(record, row) {
     if (record.claims.amount !== row.amount || record.claims.currency !== row.currency) {
@@ -217,6 +219,6 @@ export const SPEND_PROFILE: ReconciliationProfile<SignedReceipt, RailSettlement>
   counterpartyUnbound(rows, manifestPayeeBound) {
     const beneficiaryBound = rows.some((s) => "beneficiary" in s && typeof s.beneficiary === "string");
     if (manifestPayeeBound || beneficiaryBound) return null;
-    return "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found";
+    return "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary";
   },
 };

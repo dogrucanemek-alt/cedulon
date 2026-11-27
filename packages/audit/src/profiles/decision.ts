@@ -28,7 +28,7 @@ export const DECISION_PROFILE: ReconciliationProfile<SignedDecisionRecord, Effec
     return record.claims.decision === "allow";
   },
   rowKey(row) {
-    return [row.ref, row.effectHash, row.effectClass, row.timestampMs].join("\u0000");
+    return JSON.stringify([row.ref, row.effectHash, row.effectClass, row.timestampMs]);
   },
   bind(record, row) {
     if (row.effectHash !== record.claims.effectHash) {

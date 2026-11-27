@@ -13,6 +13,32 @@ unreadable, and the null rail-ref finding. They change what
 and which findings a settled receipt with a null rail ref carries. Each
 paragraph below describes one change.
 
+Verification of a Spend Receipt now rejects a nonce shorter than 16
+UTF-8 bytes, even when the COSE signature holds. Eight U+00E9
+characters still sign and verify. A signer refuses a claim whose CBOR
+type is wrong (`payer-tstr` and the same shape for payee, currency,
+nonce, and a non-null non-string `x402PaymentRef`, and `amount` must
+be text in the decimal grammar). `signManifest` omits a null `payee`
+and refuses a non-null payee that is not text. A protected `crit`
+header is accepted when it names only `alg`, content type, and `kid`,
+each present and unique; any other critical label is still
+`cose-protected-header`. Release 0.18.0 refused every `crit` header.
+`verifyDecisionToken` rejects `requestHash` or `policyHash` outside
+the 64-lowercase-hex grammar, including at the exact expiry instant.
+`gatedSettle` does the same for a hash claim, and it refuses
+`manifest-hash-without-manifest` when the request carries
+`manifestHash` and no manifest. Delivery comparison is not made for
+an acceptance digest that is not 64 lowercase hex. A receipt with
+`noManifest` true is not compared for delivery or for terms, even
+when `manifestHash` is filled and no issuer pin is held. Settlement
+and effect row identity is the JSON array of the compared fields, so
+two rows that differ only by a U+0000 inside a field are not the same
+row. An expected window that is not a pair of safe integers with
+start strictly before end is `extract-scope-mismatch` and the audit
+fails; it is not an unconditional guarantee. On the legacy three-entry
+inclusion proof, `validInclusionProof` rejects a present `treeSize`,
+including null.
+
 `counts.receipts.attested` is only the receipts that verify under a usable
 pinned issuer key. With no issuer pin stated, or a stated pin that cannot be
 read, it is 0. The coverage-set size is reported beside it as

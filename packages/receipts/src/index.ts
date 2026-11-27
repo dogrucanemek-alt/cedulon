@@ -83,7 +83,13 @@ export function sha256Hex(data: string | Buffer): string {
 }
 
 export function isValidAmount(amount: string): boolean {
-  return AMOUNT_RE.test(amount);
+  return typeof amount === "string" && AMOUNT_RE.test(amount);
+}
+
+function assertTextClaim(value: unknown, name: string): void {
+  if (typeof value !== "string") {
+    throw new Error(`${name}-tstr`);
+  }
 }
 
 export function isValidNonce(nonce: string): boolean {
@@ -159,6 +165,13 @@ export function claimsFromCbor(bytes: Uint8Array): SpendReceiptClaims {
 }
 
 function assertClaimConsistency(claims: SpendReceiptClaims): void {
+  assertTextClaim(claims.payer, "payer");
+  assertTextClaim(claims.payee, "payee");
+  assertTextClaim(claims.currency, "currency");
+  assertTextClaim(claims.nonce, "nonce");
+  if (claims.x402PaymentRef !== null) {
+    assertTextClaim(claims.x402PaymentRef, "x402PaymentRef");
+  }
   if (claims.noManifest !== (claims.manifestHash === null)) {
     throw new Error("noManifest flag must match missing manifestHash");
   }
@@ -296,7 +309,10 @@ export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: 
     }
     const msg = decodeCoseSign1(bytes);
     const decoded = claimsFromCbor(msg.payload);
-    return canonical(decoded) === canonical(signed.claims);
+    // The signer refuses a nonce under 16 UTF-8 bytes. The same shape is a
+    // verification rule: a COSE object that already carries a short nonce
+    // does not verify. Eight U+00E9 characters are 16 UTF-8 bytes and pass.
+    return canonical(decoded) === canonical(signed.claims) && isValidNonce(decoded.nonce);
   } catch {
     // Anything unreadable is unverified, which is fail-closed on its own.
     // A caller that wants to say why asks coseDecodeRefusalHex; see the note
@@ -399,7 +415,7 @@ export function verifyReceiptUnderPin(signed: SignedReceipt, pinPem: string): bo
     }
     const msg = decodeCoseSign1(bytes);
     const decoded = claimsFromCbor(msg.payload);
-    return canonical(decoded) === canonical(signed.claims);
+    return canonical(decoded) === canonical(signed.claims) && isValidNonce(decoded.nonce);
   } catch {
     return false;
   }

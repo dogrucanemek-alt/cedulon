@@ -1657,9 +1657,16 @@ function findCountersignFindings(input: {
   // A receipt that names no manifest, or another one, made no promise about
   // this one's acceptance criteria.
   const namedHash = input.manifest ? manifestHashIfReadable(input.manifest) : null;
-  if (typeof acceptance === "string") {
+  // A digest that is not 64 lowercase hex is malformed-acceptance-criteria-hash.
+  // It is not a delivery comparison: there are no 32 octets to compare.
+  if (typeof acceptance === "string" && hashClaimRefusal("acceptanceCriteriaHash", acceptance) === null) {
     for (const r of input.receipts) {
       if (!approved.has(r)) {
+        continue;
+      }
+      // noManifest made no statement about this manifest, even when the
+      // hash field is filled. That filling is not a consistent binding.
+      if (r.claims.noManifest === true) {
         continue;
       }
       if (r.claims.manifestHash !== namedHash) {
@@ -1921,6 +1928,14 @@ function findMalformedHashClaims(input: AuditInput): Finding[] {
   return findings;
 }
 
+/** Both ends absent is unstated. Anything else must be two safe integers, start < end. */
+function expectedWindowState(start: unknown, end: unknown): "absent" | "valid" | "invalid" {
+  if (start === undefined && end === undefined) return "absent";
+  if (typeof start !== "number" || typeof end !== "number") return "invalid";
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end) return "invalid";
+  return "valid";
+}
+
 export function audit(input: AuditInput): AuditReport {
   return auditDetailed(input).report;
 }
@@ -2102,21 +2117,29 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
           detail: `${w.extract} covers ${w.rail} ${coveredRail}, not the expected ${t.railId}`,
         });
       }
-      if (t.windowStartMs !== undefined && body.windowStartMs > t.windowStartMs) {
+      const windowState = expectedWindowState(t.windowStartMs, t.windowEndMs);
+      if (windowState === "invalid") {
+        findings.push({
+          code: "extract-scope-mismatch",
+          id: "extract",
+          detail: `the expected audit window is not two safe integers with start < end (${String(t.windowStartMs)}, ${String(t.windowEndMs)})`,
+        });
+      }
+      if (windowState === "valid" && body.windowStartMs > (t.windowStartMs as number)) {
         findings.push({
           code: "extract-scope-mismatch",
           id: "extract",
           detail: `${w.extract} starts at ${body.windowStartMs}, after the expected window start ${t.windowStartMs}`,
         });
       }
-      if (t.windowEndMs !== undefined && body.windowEndMs < t.windowEndMs) {
+      if (windowState === "valid" && body.windowEndMs < (t.windowEndMs as number)) {
         findings.push({
           code: "extract-scope-mismatch",
           id: "extract",
           detail: `${w.extract} ends at ${body.windowEndMs}, before the expected window end ${t.windowEndMs}`,
         });
       }
-      if (t.windowStartMs === undefined || t.windowEndMs === undefined) {
+      if (windowState === "absent") {
         // Without a stated period the extract picks its own scope, and an
         // extract that reports on a millisecond balances as easily as one that
         // reports on a month. Pinning the key says who signed; only a stated
@@ -2557,7 +2580,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       // manifest. There are no signed terms to compare.
     } else {
     for (const r of issuerPinUsable ? attested : unpinnedWorkingSet) {
-      if (isDecisionRecord(r, pop) || r.claims.manifestHash !== presentedHash) continue;
+      if (isDecisionRecord(r, pop) || r.claims.noManifest === true || r.claims.manifestHash !== presentedHash) continue;
       const broken = profile.terms(r, terms);
       if (broken.length > 0) {
         const charge = {

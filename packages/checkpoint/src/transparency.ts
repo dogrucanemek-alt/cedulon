@@ -346,6 +346,11 @@ export function validInclusionProof(proof: unknown): proof is InclusionProof {
   if (alg !== undefined) {
     return false;
   }
+  // A legacy proof does not carry treeSize. null is a present field, and
+  // the RFC 9162 walk is the other form.
+  if (treeSize !== undefined) {
+    return false;
+  }
   return leafIndex < 2 ** siblings.length;
 }
 

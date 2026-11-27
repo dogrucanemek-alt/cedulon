@@ -279,7 +279,7 @@ const MASTER_EQUIV: Record<string, ReturnType<typeof snap>> = {
         id: "counterparty",
         severity: "warn",
         detail:
-          "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+          "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
       },
     ],
     counts: {
@@ -333,7 +333,7 @@ const MASTER_EQUIV: Record<string, ReturnType<typeof snap>> = {
         id: "counterparty",
         severity: "warn",
         detail:
-          "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+          "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
       },
     ],
     counts: {
@@ -538,7 +538,7 @@ const MASTER_EQUIV: Record<string, ReturnType<typeof snap>> = {
         id: "counterparty",
         severity: "warn",
         detail:
-          "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+          "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
       },
     ],
     counts: structuredClone(EMPTY_COUNTS),

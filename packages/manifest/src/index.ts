@@ -106,11 +106,32 @@ export function manifestFromCbor(bytes: Uint8Array): TradeManifestBody {
   };
 }
 
+/** Null when the signed body matches the claim table. Named otherwise. */
+export function manifestGrammarRefusal(body: TradeManifestBody): string | null {
+  if (
+    typeof body.description !== "string" ||
+    typeof body.currency !== "string" ||
+    typeof body.cancelCondition !== "string"
+  ) {
+    return "manifest-tstr";
+  }
+  if (!isValidAmountText(body.amount)) return "amount grammar";
+  const acceptance = hashClaimRefusal("acceptanceCriteriaHash", body.acceptanceCriteriaHash);
+  if (acceptance) return acceptance;
+  const ap2 = hashClaimRefusal("ap2MandateHash", body.ap2MandateHash ?? null, true);
+  if (ap2) return ap2;
+  if (!isUintClaim(body.expiresAtMs)) return "malformed-expiresAtMs";
+  if (body.payee != null && typeof body.payee !== "string") return "manifest-payee";
+  return null;
+}
+
 export function signManifest(
   body: TradeManifestBody,
   privateKeyPem: string,
   publicKeyPem: string,
 ): SignedManifest {
+  const grammar = manifestGrammarRefusal(body);
+  if (grammar) throw new Error(grammar);
   // The same grammar the receipt claims are held to. A manifest is where the
   // terms are stated and MUST-T8-2 compares its amount as exact octets, so an
   // issuer that publishes "01" states terms no honest spend can ever match:
@@ -130,6 +151,9 @@ export function signManifest(
   // null left on the body would differ from that payload.
   const presented = { ...body };
   if (presented.ap2MandateHash == null) delete presented.ap2MandateHash;
+  // payee is encoded only when present. A null left on the presented body
+  // differs from that payload and is reported as manifest-body-mismatch.
+  if (presented.payee == null) delete presented.payee;
   return {
     body: presented,
     signature: Buffer.from(msg.signature).toString("base64"),

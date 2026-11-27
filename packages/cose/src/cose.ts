@@ -102,11 +102,26 @@ export function decodeProtectedHeader(bytes: Uint8Array): ProtectedHeader {
   if (!isCborMap(map)) {
     throw new Error("cose-protected-header");
   }
-  // Label 2 is crit. RFC 9052 requires rejecting a critical parameter this
-  // profile does not understand, and the only labels it understands are
-  // alg, content type, and kid.
-  if (mapGet(map, 2) !== undefined) {
-    throw new Error("cose-protected-header");
+  // Label 2 is crit (RFC 9052). The profile understands alg, content type,
+  // and kid. A crit array that lists only those, and only labels that are
+  // present, is accepted. An unknown, repeated, or absent critical label is
+  // refused. 0.18.0 refused the label itself, including crit: [3].
+  const crit = mapGet(map, 2);
+  if (crit !== undefined) {
+    if (!Array.isArray(crit)) {
+      throw new Error("cose-protected-header");
+    }
+    const understood = new Set<number>([COSE_HDR_ALG, COSE_HDR_CONTENT_TYPE, COSE_HDR_KID]);
+    const seen = new Set<number>();
+    for (const label of crit) {
+      if (typeof label !== "number" || !Number.isSafeInteger(label) || !understood.has(label) || seen.has(label)) {
+        throw new Error("cose-protected-header");
+      }
+      seen.add(label);
+      if (mapGet(map, label) === undefined) {
+        throw new Error("cose-protected-header");
+      }
+    }
   }
   const alg = mapGet(map, COSE_HDR_ALG);
   const contentType = mapGet(map, COSE_HDR_CONTENT_TYPE);
