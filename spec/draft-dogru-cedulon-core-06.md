@@ -2,7 +2,7 @@
 title: "Spend Receipts and Payment Rail Reconciliation for AI Agents"
 abbrev: Cedulon Core
 docname: draft-dogru-cedulon-core-06
-date: 2026-11-26
+date: 2026-11-28
 category: info
 ipr: trust200902
 area: sec
