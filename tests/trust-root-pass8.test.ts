@@ -4,7 +4,17 @@ import { describe, it } from "node:test";
 
 import { audit, type AuditInput } from "@cedulon/audit";
 import { buildCheckpointClaims, signCheckpoint, verifyCheckpoint } from "@cedulon/checkpoint";
-import { signDecisionToken, verifyDecisionToken } from "@cedulon/core";
+import {
+  CTY_MANIFEST,
+  asMap,
+  cborMap,
+  decodeCbor,
+  decodeCoseSign1,
+  encodeCbor,
+  hexToBytes,
+  signCoseSign1,
+} from "@cedulon/cose";
+import { PolicyEngine, signDecisionToken, verifyDecisionToken } from "@cedulon/core";
 import {
   generateManifestKeys,
   manifestHash,
@@ -22,6 +32,7 @@ import {
   type SignedReceipt,
 } from "@cedulon/receipts";
 import {
+  gatedSettle,
   generateExtractKeys,
   signRailExtract,
   verifyRailExtract,
@@ -181,6 +192,152 @@ describe("the manifest root", () => {
     assert.ok(report.findings.some((f) => f.code === "trust-key-unreadable" && f.id === "manifest"));
     assert.equal(report.ok, false);
     assert.equal(report.guarantee, "conditional");
+  });
+
+  it("a publisher pin verifies the COSE, and a rewritten carried PEM is carried-key-mismatch", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const attacker = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const swapped = { ...signed, publicKeyPem: attacker.publicKeyPem };
+    assert.equal(verifyManifest(swapped, merchant.publicKeyPem), true);
+    assert.equal(verifyManifest(swapped), false);
+    const report = audit(withManifest(balancedUnder(honest, rail, signed), swapped, merchant.publicKeyPem));
+    assert.equal(
+      report.findings.some((f) => f.code === "manifest-key-mismatch"),
+      false,
+      report.findings.map((f) => f.code).join(","),
+    );
+    assert.equal(report.ok, true, report.findings.map((f) => `${f.code}:${f.detail}`).join(" | "));
+    assert.ok(report.warnings.some((w) => w.code === "carried-key-mismatch" && w.id === "manifest"));
+  });
+
+  it("an unpinned manifest's rewritten JSON body does not found manifest-terms-mismatch", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const jsonTampered = { ...signed, body: { ...signed.body, amount: "2" } };
+    const report = audit(withManifest(balancedUnder(honest, rail, signed), jsonTampered));
+    assert.equal(
+      report.findings.some((f) => f.code === "manifest-terms-mismatch"),
+      false,
+      report.findings.map((f) => f.code).join(","),
+    );
+  });
+
+  it("an unpinned manifest's rewritten JSON acceptance hash does not found delivery-mismatch", () => {
+    const honest = generateReceiptKeys();
+    const payee = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const receipt = counterSign(
+      receiptFor(honest, "ref-ok", 0, manifestHash(signed)),
+      payee.privateKeyPem,
+      payee.publicKeyPem,
+      honest.publicKeyPem,
+      signed.body.acceptanceCriteriaHash,
+    );
+    const jsonTampered = {
+      ...signed,
+      body: { ...signed.body, acceptanceCriteriaHash: "ab".repeat(32) },
+    };
+    const report = audit({
+      ...balancedUnder(honest, rail, signed),
+      receipts: [receipt],
+      checkpoints: [checkpointFor(honest, [receipt])],
+      manifest: jsonTampered,
+      payeeTrust: { payee: payee.publicKeyPem },
+    });
+    assert.equal(
+      report.findings.some((f) => f.code === "delivery-mismatch"),
+      false,
+      report.findings.map((f) => f.code).join(","),
+    );
+  });
+
+  it("a publisher pin that verifies the COSE keeps a rewritten JSON body attributed", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const shapes: Record<string, SignedManifest["body"]> = {
+      amount: { ...signed.body, amount: "2" },
+      extra: { ...signed.body, extra: true } as SignedManifest["body"],
+      ap2Null: { ...signed.body, ap2MandateHash: null },
+      payee: { ...signed.body, payee: "someone-else" },
+    };
+    for (const [name, body] of Object.entries(shapes)) {
+      const tampered = { ...signed, body };
+      assert.equal(verifyManifest(tampered, merchant.publicKeyPem), true, name);
+      const pinned = audit(withManifest(balancedUnder(honest, rail, signed), tampered, merchant.publicKeyPem));
+      assert.equal(
+        pinned.findings.some((f) => f.code === "manifest-key-mismatch"),
+        false,
+        `${name}: ${pinned.findings.map((f) => f.code).join(",")}`,
+      );
+      assert.equal(pinned.ok, true, `${name}: ${pinned.findings.map((f) => f.code).join(",")}`);
+      assert.ok(
+        pinned.warnings.some((w) => w.code === "manifest-body-mismatch" && w.id === "manifest"),
+        `${name}: ${pinned.warnings.map((w) => w.code).join(",")}`,
+      );
+      assert.equal(pinned.guarantee, "conditional", name);
+      const pinless = audit(withManifest(balancedUnder(honest, rail, signed), tampered));
+      assert.equal(pinless.ok, true, `${name} pinless: ${pinless.findings.map((f) => f.code).join(",")}`);
+      assert.equal(
+        pinless.warnings.some((w) => w.code === "manifest-body-mismatch"),
+        false,
+        name,
+      );
+      assert.ok(pinless.warnings.some((w) => w.code === "unauthenticated-manifest"), name);
+      assert.equal(
+        pinless.findings.some((f) => f.code === "manifest-terms-mismatch" || f.code === "delivery-mismatch"),
+        false,
+        name,
+      );
+    }
+    const upper = { ...signed, coseHex: signed.coseHex.toUpperCase() };
+    const refused = audit(withManifest(balancedUnder(honest, rail, signed), upper, merchant.publicKeyPem));
+    assert.equal(refused.ok, false);
+    assert.ok(refused.findings.some((f) => f.code === "manifest-key-mismatch"));
+
+    const engine = new PolicyEngine({
+      maxAmount: 10n,
+      maxCumulative: 10n,
+      maxPayments: 3,
+      windowMs: 10_000,
+    });
+    const keys = { receiptPrivatePem: honest.privateKeyPem, receiptPublicPem: honest.publicKeyPem };
+    const req = { amount: 1n, currency: "USD", payee: "payee", nonce: "body".padEnd(16, "-"), nowMs: NOW };
+    const settled = gatedSettle(
+      engine,
+      {
+        req,
+        payer: "p",
+        paymentHeader: "mock",
+        manifest: { ...signed, body: { ...signed.body, amount: "2" } },
+        manifestTrust: merchant.publicKeyPem,
+      },
+      keys,
+      NOW,
+    );
+    assert.equal(settled.status, 200, settled.status === 402 ? settled.reason : "settled");
+    const lied = gatedSettle(
+      new PolicyEngine({ maxAmount: 10n, maxCumulative: 10n, maxPayments: 3, windowMs: 10_000 }),
+      {
+        req: { ...req, amount: 2n, nonce: "lied".padEnd(16, "-") },
+        payer: "p",
+        paymentHeader: "mock",
+        manifest: { ...signed, body: { ...signed.body, amount: "2" } },
+        manifestTrust: merchant.publicKeyPem,
+      },
+      keys,
+      NOW,
+    );
+    assert.equal(lied.status, 402);
+    if (lied.status === 402) assert.equal(lied.reason, "manifest-mismatch");
   });
 
   it("93 GREEN on arrival once 90 is closed: a pinned honest manifest stays silent", () => {
@@ -423,5 +580,105 @@ describe("pin optionality, measured rather than guessed", () => {
       acceptanceCriteriaHash: TEST_HASH_OTHER,
     });
     assert.equal(verifyDisputeBundle(bundle), true, "verifyDisputeBundle is hash consistency, not a signature");
+  });
+});
+
+function resignAcceptance(signed: SignedManifest, acceptance: string, privateKeyPem: string): SignedManifest {
+  const msg = decodeCoseSign1(hexToBytes(signed.coseHex));
+  const map = asMap(decodeCbor(msg.payload));
+  const cose = signCoseSign1(
+    encodeCbor(cborMap(map.$map.map(([key, value]) => [key, key === -70204 ? acceptance : value]))),
+    privateKeyPem,
+    CTY_MANIFEST,
+  );
+  return { ...signed, coseHex: Buffer.from(cose).toString("hex") };
+}
+
+describe("manifest hash grammar is the signed payload", () => {
+  it("RED then GREEN: a malformed JSON body does not fail when the payload is in grammar", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const shapes: Array<[string, SignedManifest["body"] | null]> = [
+      ["upper", { ...signed.body, acceptanceCriteriaHash: signed.body.acceptanceCriteriaHash.toUpperCase() }],
+      ["abcd", { ...signed.body, acceptanceCriteriaHash: "abcd" }],
+      ["ap2", { ...signed.body, ap2MandateHash: "XYZ" }],
+      ["empty", {} as SignedManifest["body"]],
+      ["null", null],
+    ];
+    for (const [name, body] of shapes) {
+      const tampered = { ...signed, body: body as SignedManifest["body"] };
+      for (const pin of [merchant.publicKeyPem, undefined] as const) {
+        const report = audit(withManifest(balancedUnder(honest, rail, signed), tampered, pin));
+        const label = `${name}/${pin === undefined ? "pinless" : "pinned"}`;
+        assert.equal(
+          report.findings.some(
+            (f) => f.code === "malformed-acceptance-criteria-hash" || f.code === "malformed-ap-two-mandate-hash",
+          ),
+          false,
+          `${label}: ${report.findings.map((f) => f.code).join(",")}`,
+        );
+        assert.equal(report.findings.some((f) => f.code === "presented-object-malformed"), false, label);
+        assert.equal(report.ok, true, `${label}: ${report.findings.map((f) => f.code).join(",")}`);
+        if (pin !== undefined) {
+          assert.ok(
+            report.warnings.some((w) => w.code === "manifest-body-mismatch"),
+            label,
+          );
+        }
+      }
+    }
+  });
+
+  it("RED then GREEN: a payload outside the hash grammar fails when the JSON body is lowercase", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const upper = signed.body.acceptanceCriteriaHash.toUpperCase();
+    const resigned = resignAcceptance(signed, upper, merchant.privateKeyPem);
+    assert.equal(resigned.body.acceptanceCriteriaHash, signed.body.acceptanceCriteriaHash);
+    for (const pin of [merchant.publicKeyPem, undefined] as const) {
+      const report = audit(withManifest(balancedUnder(honest, rail, resigned), resigned, pin));
+      const label = pin === undefined ? "pinless" : "pinned";
+      assert.ok(
+        report.findings.some((f) => f.code === "malformed-acceptance-criteria-hash" && f.id === "manifest"),
+        `${label}: ${report.findings.map((f) => f.code).join(",")}`,
+      );
+      assert.equal(report.ok, false, label);
+    }
+  });
+
+  it("a refused manifest, or a payload that does not decode, skips the hash grammar", () => {
+    const honest = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const merchant = generateManifestKeys();
+    const attacker = generateManifestKeys();
+    const signed = signManifest(manifestBody(), merchant.privateKeyPem, merchant.publicKeyPem);
+    const forged = signManifest(manifestBody(), attacker.privateKeyPem, attacker.publicKeyPem);
+    const refused = {
+      ...forged,
+      body: { ...forged.body, acceptanceCriteriaHash: forged.body.acceptanceCriteriaHash.toUpperCase() },
+    };
+    const refusedReport = audit(withManifest(balancedUnder(honest, rail, signed), refused, merchant.publicKeyPem));
+    assert.ok(refusedReport.findings.some((f) => f.code === "manifest-key-mismatch"));
+    assert.equal(
+      refusedReport.findings.some((f) => f.code === "malformed-acceptance-criteria-hash"),
+      false,
+      refusedReport.findings.map((f) => f.code).join(","),
+    );
+
+    const undecodable = {
+      ...signed,
+      coseHex: "zz",
+      body: { ...signed.body, acceptanceCriteriaHash: signed.body.acceptanceCriteriaHash.toUpperCase() },
+    };
+    const pinned = audit(withManifest(balancedUnder(honest, rail, signed), undecodable, merchant.publicKeyPem));
+    assert.ok(pinned.findings.some((f) => f.code === "manifest-key-mismatch"));
+    assert.equal(pinned.findings.some((f) => f.code === "malformed-acceptance-criteria-hash"), false);
+    const pinless = audit(withManifest(balancedUnder(honest, rail, signed), undecodable));
+    assert.equal(pinless.findings.some((f) => f.code === "malformed-acceptance-criteria-hash"), false);
+    assert.equal(pinless.findings.some((f) => f.code === "presented-object-malformed"), false);
   });
 });

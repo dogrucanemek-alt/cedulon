@@ -193,6 +193,33 @@ describe("countersignature attribution (break 6)", () => {
     assert.ok(named(report, "countersign-missing"));
   });
 
+  it("RED then GREEN: rewriting the carried payee PEM does not strip a pinned approval", () => {
+    const honest = generateReceiptKeys();
+    const payee = generateReceiptKeys();
+    const other = generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const plain = receiptFor(honest, "ref-ok", 0);
+    const signed = counterSign(plain, payee.privateKeyPem, payee.publicKeyPem, honest.publicKeyPem);
+    const rewritten = { ...signed, payeePublicKeyPem: other.publicKeyPem };
+    const report = audit({
+      receipts: [rewritten],
+      checkpoints: [checkpointFor(honest, [plain])],
+      extract: railWith(rail),
+      trust: railPin(rail),
+      issuerTrust: { publicKeyPem: honest.publicKeyPem },
+      payeeTrust: { "payee-1": payee.publicKeyPem },
+    });
+    assert.equal(report.ok, true);
+    // The carried PEM no longer matches, so the guarantee is conditional, the
+    // same way any other carried-key-mismatch is. Approval itself stands:
+    // the warning is not countersign-missing and the receipt stays attested.
+    assert.equal(report.guarantee, "conditional");
+    assert.equal(named(report, "countersign-bad"), false);
+    assert.equal(named(report, "countersign-missing"), false);
+    assert.equal(named(report, "countersign-key-mismatch"), false);
+    assert.ok(named(report, "carried-key-mismatch"));
+  });
+
   it("RED then GREEN: decoder-bound countersignature refusals stay named (MUST-T4-18/19)", () => {
     const honest = generateReceiptKeys();
     const oversized = {

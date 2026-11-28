@@ -8,7 +8,6 @@ import {
   encodeCbor,
   hexToBytes,
   mapGet,
-  sameSpkiKey,
   signCoseSign1,
   verifyCoseSign1,
 } from "@cedulon/cose";
@@ -107,11 +106,32 @@ export function manifestFromCbor(bytes: Uint8Array): TradeManifestBody {
   };
 }
 
+/** Null when the signed body matches the claim table. Named otherwise. */
+export function manifestGrammarRefusal(body: TradeManifestBody): string | null {
+  if (
+    typeof body.description !== "string" ||
+    typeof body.currency !== "string" ||
+    typeof body.cancelCondition !== "string"
+  ) {
+    return "manifest-tstr";
+  }
+  if (!isValidAmountText(body.amount)) return "amount grammar";
+  const acceptance = hashClaimRefusal("acceptanceCriteriaHash", body.acceptanceCriteriaHash);
+  if (acceptance) return acceptance;
+  const ap2 = hashClaimRefusal("ap2MandateHash", body.ap2MandateHash ?? null, true);
+  if (ap2) return ap2;
+  if (!isUintClaim(body.expiresAtMs)) return "malformed-expiresAtMs";
+  if (body.payee != null && typeof body.payee !== "string") return "manifest-payee";
+  return null;
+}
+
 export function signManifest(
   body: TradeManifestBody,
   privateKeyPem: string,
   publicKeyPem: string,
 ): SignedManifest {
+  const grammar = manifestGrammarRefusal(body);
+  if (grammar) throw new Error(grammar);
   // The same grammar the receipt claims are held to. A manifest is where the
   // terms are stated and MUST-T8-2 compares its amount as exact octets, so an
   // issuer that publishes "01" states terms no honest spend can ever match:
@@ -127,8 +147,15 @@ export function signManifest(
   if (!isUintClaim(body.expiresAtMs)) throw new Error("malformed-expiresAtMs");
   const cose = signCoseSign1(manifestToCbor(body), privateKeyPem, CTY_MANIFEST);
   const msg = decodeCoseSign1(cose);
+  // CBOR null for ap2MandateHash is omitted from the presented JSON. A literal
+  // null left on the body would differ from that payload.
+  const presented = { ...body };
+  if (presented.ap2MandateHash == null) delete presented.ap2MandateHash;
+  // payee is encoded only when present. A null left on the presented body
+  // differs from that payload and is reported as manifest-body-mismatch.
+  if (presented.payee == null) delete presented.payee;
   return {
-    body,
+    body: presented,
     signature: Buffer.from(msg.signature).toString("base64"),
     publicKeyPem,
     encoding: "cose",
@@ -137,27 +164,55 @@ export function signManifest(
 }
 
 /**
+ * The claim set inside the COSE payload. Null when those octets do not decode.
+ * Terms and the acceptance hash are this map, not a JSON body that differs from it.
+ */
+export function manifestSignedBody(signed: SignedManifest): TradeManifestBody | null {
+  if (!signed.coseHex) return null;
+  try {
+    const msg = decodeCoseSign1(hexToBytes(signed.coseHex));
+    return manifestFromCbor(msg.payload);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * `expectedIssuerKeyPem` is the key the caller holds for whoever was entitled to
- * publish this manifest. Omitted, the manifest is checked against the key it
- * carries, which any minted key satisfies.
+ * publish this manifest. The signature is checked against that key. The unsigned
+ * `publicKeyPem` is not that key, and the unsigned JSON body is not the payload:
+ * a rewrite of either does not change this answer. Omitted, the manifest is
+ * checked against the key it carries, which any minted key satisfies.
  */
 export function verifyManifest(signed: SignedManifest, expectedIssuerKeyPem?: string): boolean {
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
-    return false;
-  }
   if (!signed.coseHex) {
     return false;
   }
+  const key = expectedIssuerKeyPem ?? signed.publicKeyPem;
   try {
     const bytes = hexToBytes(signed.coseHex);
-    if (!verifyCoseSign1(bytes, signed.publicKeyPem, CTY_MANIFEST)) {
+    if (!verifyCoseSign1(bytes, key, CTY_MANIFEST)) {
       return false;
     }
-    const msg = decodeCoseSign1(bytes);
-    const decoded = manifestFromCbor(msg.payload);
-    return canonical(decoded) === canonical(signed.body);
+    return manifestSignedBody(signed) !== null;
   } catch {
     return false;
+  }
+}
+
+/** Terms an audit or a gate may charge. The JSON body is not that map when it differs. */
+export function manifestTerms(signed: SignedManifest): TradeManifestBody {
+  return manifestSignedBody(signed) ?? signed.body;
+}
+
+/** True when the presented JSON body is not the decoded payload. A signature verdict does not read this. */
+export function manifestBodyDiffers(signed: SignedManifest): boolean {
+  const decoded = manifestSignedBody(signed);
+  if (decoded === null) return false;
+  try {
+    return canonical(decoded) !== canonical(signed.body);
+  } catch {
+    return true;
   }
 }
 
@@ -166,7 +221,7 @@ export function manifestHash(signed: SignedManifest): string {
 }
 
 export function isManifestExpired(signed: SignedManifest, nowMs: number): boolean {
-  return nowMs > signed.body.expiresAtMs;
+  return nowMs > manifestTerms(signed).expiresAtMs;
 }
 
 export function flipCanonicalByte(text: string): string {

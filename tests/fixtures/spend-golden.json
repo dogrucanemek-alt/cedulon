@@ -37,7 +37,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -87,7 +87,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -131,7 +131,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -186,7 +186,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -280,7 +280,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -305,9 +305,9 @@
       "settlements": {
         "deferred": 0,
         "matched": 0,
-        "repeated": 2,
+        "repeated": 0,
         "rows": 2,
-        "unmatched": 0,
+        "unmatched": 2,
         "unreconciled": 0
       }
     },
@@ -321,11 +321,21 @@
         "code": "malformed-amount",
         "detail": "ref dup carries the amount \"1.5\", which is not an integer",
         "id": "dup"
+      },
+      {
+        "code": "settlement-without-receipt",
+        "detail": "settlement dup 1.5 USD has no spend receipt",
+        "id": "dup"
+      },
+      {
+        "code": "settlement-without-receipt",
+        "detail": "settlement dup 2 USD has no spend receipt",
+        "id": "dup"
       }
     ],
     "guarantee": "conditional",
     "ok": false,
-    "summary": "audit: 2 finding(s) → FAIL",
+    "summary": "audit: 2 settlement without receipt → FAIL",
     "warnings": [
       {
         "code": "unauthenticated-extract",
@@ -379,7 +389,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -423,7 +433,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -467,7 +477,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       },
@@ -521,7 +531,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -571,7 +581,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -621,7 +631,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -671,7 +681,7 @@
     "warnings": [
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }
@@ -727,7 +737,7 @@
       },
       {
         "code": "counterparty-unbound",
-        "detail": "counterparty identity was not bound: no manifest states a payee and no reconciled row names a beneficiary, so `ref`, amount and currency are the whole of what ties these settlements to these receipts, whatever the reconciliation itself found",
+        "detail": "counterparty identity was not bound in the presented evidence: no manifest payload states a payee and no presented settlement row names a beneficiary",
         "id": "counterparty",
         "severity": "warn"
       }

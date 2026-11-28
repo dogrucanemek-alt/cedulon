@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +12,8 @@ import {
   encodingTermFailures,
   genesisParityFailures,
   publishedPackagesFailures,
+  literalJsonNullFailures,
+  settleEngineFailures,
   strayAnchorTargets,
   strayGenesisTargets,
   windowCoverageScopeFailures,
@@ -19,11 +21,17 @@ import {
   withholdingScopeFailures,
   workspacePackages,
 } from "../scripts/core05-wording.ts";
-import { livingCoreDraftPath } from "../scripts/latest-draft.ts";
+import { core00FamilyPaths, livingCoreDraftPath } from "../scripts/latest-draft.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const core = readFileSync(livingCoreDraftPath(root), "utf8");
-const checkpoint = readFileSync(join(root, "spec", "draft-dogru-cedulon-checkpoint-01.md"), "utf8");
+const checkpointPath = core00FamilyPaths(root).find((p) =>
+  basename(p).startsWith("draft-dogru-cedulon-checkpoint-"),
+);
+if (checkpointPath === undefined) {
+  throw new Error("no living checkpoint draft");
+}
+const checkpoint = readFileSync(checkpointPath, "utf8");
 const specPage = readFileSync(join(root, "site", "spec.html"), "utf8");
 const wordingRed = (...parts: string[]) =>
   readFileSync(join(root, "tests", "fixtures", "wording-red", ...parts), "utf8");
@@ -316,7 +324,76 @@ describe("the published-package sentence follows the workspace", () => {
   it("the count and version are those of the public workspace packages", () => {
     assert.ok(packages.some((p) => !p.private), "no public workspace package found");
     assert.ok(packages.some((p) => p.private), "the private workspace packages were not read");
-    assert.deepEqual(publishedPackagesFailures(core, packages), []);
+    assert.deepEqual(
+      publishedPackagesFailures(core, packages, readFileSync(join(root, "docs", "STATUS.md"), "utf8")),
+      [],
+    );
+  });
+
+  it("RED: published at the workspace version is refused while this revision is in no published version yet", () => {
+    // Manifest agreement is not enough. The same paragraph still says this
+    // revision's additions are in no published version yet.
+    const early = swap(
+      core,
+      "and the nine workspace packages are prepared at 0.19.0 as this revision is written and are not a published npm release; npm serves those nine at 0.18.0.",
+      "and the nine workspace packages are published at 0.19.0 as this revision is written.",
+    );
+    assert.match(early, /in no published version yet/);
+    const failures = publishedPackagesFailures(early, packages);
+    assert.ok(
+      failures.some((f) => /published at 0\.19\.0/.test(f) && /in no published version yet/.test(f)),
+      failures.join(" | "),
+    );
+    assert.equal(
+      failures.some((f) => f.includes("public workspace packages are at")),
+      false,
+      failures.join(" | "),
+    );
+  });
+
+  it("RED: published at a version STATUS does not name is refused without the exact not-yet sentence", () => {
+    const early = swap(
+      core,
+      "and the nine workspace packages are prepared at 0.19.0 as this revision is written and are not a published npm release; npm serves those nine at 0.18.0.",
+      "and the nine workspace packages are published at 0.19.0 as this revision is written.",
+    );
+    const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
+    const paraphrased = early.replace("in no published version yet", "in no published release yet");
+    assert.doesNotMatch(paraphrased, /in no published version yet/);
+    const paraphrasedFailures = publishedPackagesFailures(paraphrased, packages, status);
+    assert.ok(
+      paraphrasedFailures.some((f) => /published at 0\.19\.0/.test(f) && /published on npm at 0\.18\.0/.test(f)),
+      paraphrasedFailures.join(" | "),
+    );
+    const deleted = early.replace(" and in no published version yet", "");
+    assert.doesNotMatch(deleted, /in no published version yet/);
+    const deletedFailures = publishedPackagesFailures(deleted, packages, status);
+    assert.ok(
+      deletedFailures.some((f) => /published at 0\.19\.0/.test(f) && /published on npm at 0\.18\.0/.test(f)),
+      deletedFailures.join(" | "),
+    );
+  });
+
+  it("RED: npm serving the prepared version is refused while the draft says that version is not published", () => {
+    const drifted = swap(core, "npm serves those nine at 0.18.0.", "npm serves those nine at 0.19.0.");
+    const failures = publishedPackagesFailures(drifted, packages);
+    assert.ok(
+      failures.some((f) => /npm serves 0\.19\.0/.test(f) && /not a published npm release/.test(f)),
+      failures.join(" | "),
+    );
+  });
+
+  it("RED: the version the draft says npm serves must be the version STATUS names", () => {
+    const drifted = swap(core, "npm serves those nine at 0.18.0.", "npm serves those nine at 0.17.0.");
+    const failures = publishedPackagesFailures(
+      drifted,
+      packages,
+      readFileSync(join(root, "docs", "STATUS.md"), "utf8"),
+    );
+    assert.ok(
+      failures.some((f) => /npm serves 0\.17\.0/.test(f) && /published on npm at 0\.18\.0/.test(f)),
+      failures.join(" | "),
+    );
   });
 
   it("RED: a count that does not match the public packages is caught", () => {
@@ -336,11 +413,35 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: a sentence that names a version but no count is caught", () => {
     const drifted = swap(
       core,
-      "and the nine workspace packages are published at 0.18.0 as this revision is written.",
+      "and the nine workspace packages are prepared at 0.19.0 as this revision is written and are not a published npm release; npm serves those nine at 0.18.0.",
       "and the workspace publishes 0.13.1 as this revision is written.",
     );
     assert.deepEqual(publishedPackagesFailures(drifted, packages), [
       "the core document does not say how many workspace packages are published at which version",
     ]);
+  });
+});
+
+describe("gatedSettle is not the path with no policy engine", () => {
+  it("the living core document does not put gatedSettle in that sentence", () => {
+    assert.deepEqual(settleEngineFailures(core), []);
+  });
+
+  it("RED: the old sentence is caught", () => {
+    const drifted =
+      "The reference audit, and `gatedSettle` called with no policy engine, can settle a payment without a Decision Token.";
+    assert.equal(settleEngineFailures(drifted).length, 1);
+  });
+});
+
+describe("a literal JSON null in a manifest body differs from the payload", () => {
+  it("the living core document does not say that null does not verify", () => {
+    assert.deepEqual(literalJsonNullFailures(core), []);
+  });
+
+  it("RED: the old sentence pattern is caught", () => {
+    const drifted = `${core}\n\nA literal JSON null in the presented object does not verify.\n`;
+    const failures = literalJsonNullFailures(drifted);
+    assert.ok(failures.some((f) => /does not verify/.test(f)), failures.join(" | "));
   });
 });

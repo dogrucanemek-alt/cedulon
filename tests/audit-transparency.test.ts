@@ -1,7 +1,7 @@
 import { TEST_HASH } from "./hash-fixtures.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { audit } from "@cedulon/audit";
@@ -10,13 +10,14 @@ import {
   anchorCheckpoint,
   buildCheckpointClaims,
   checkpointHash,
+  checkpointToCbor,
   redactCheckpointTotals,
   signCheckpoint,
   statementHashOfCheckpoint,
   verifyCheckpoint,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
-import { fixtureEd25519Pems } from "@cedulon/cose";
+import { CTY_CHECKPOINT, fixtureEd25519Pems, signCoseSign1 } from "@cedulon/cose";
 import {
   generateReceiptKeys,
   receiptHash,
@@ -24,6 +25,7 @@ import {
   type SignedReceipt,
 } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract, type RailSettlement } from "@cedulon/x402-adapter";
+import { core00FamilyPaths } from "../scripts/latest-draft.ts";
 
 function chainReceipts(
   keys: { privateKeyPem: string; publicKeyPem: string },
@@ -525,7 +527,11 @@ describe("A — transparency witness on the audit path", () => {
 describe("B — equivocation via the witness", () => {
   it("RED: the pre-c9 MUST-T11-16 blanket 'any body is unattributable' wording is gone", () => {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-    const text = readFileSync(join(root, "spec", "draft-dogru-cedulon-checkpoint-01.md"), "utf8");
+    const checkpointPath = core00FamilyPaths(root).find((p) =>
+      basename(p).startsWith("draft-dogru-cedulon-checkpoint-"),
+    );
+    assert.ok(checkpointPath, "no living checkpoint draft");
+    const text = readFileSync(checkpointPath, "utf8");
     assert.equal(
       text.includes(
         "Without a usable issuer pin, a witness body MUST NOT produce a withholding or equivocation verdict and MUST be reported as unattributable instead.",
@@ -787,6 +793,56 @@ describe("an anchor answers to a usable issuer root or anchors nothing (MUST-T11
     return { receipts: [r1], checkpoints: [cp2], settlements: settlementsOf([r1]), anchorCheckpoint: anchor };
   }
 
+  it("a valid anchor's own witness receipt is not checkpoint-withheld", () => {
+    const k = generateReceiptKeys();
+    const base = stream(k);
+    const ts = new MemoryTransparencyService(fixtureEd25519Pems());
+    const report = audit({
+      ...base,
+      issuerTrust: { publicKeyPem: k.publicKeyPem },
+      inclusionReceipts: [anchorCheckpoint(ts, base.anchorCheckpoint), anchorCheckpoint(ts, base.checkpoints[0])],
+      witnessTrust: { publicKeyPem: ts.publicKeyPem },
+    });
+    assert.equal(
+      report.findings.some((f) => f.code === "checkpoint-withheld"),
+      false,
+      JSON.stringify(report.findings),
+    );
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+  });
+
+  it("a witness-only body with a non-hash chainHeadHash does not source checkpoint-withheld", () => {
+    const k = generateReceiptKeys();
+    const receipts = chainReceipts(k, ["1"]);
+    const presented = oneCheckpoint(k, receipts, 1);
+    const badClaims = { ...presented.claims, epoch: 2, chainHeadHash: "NOT-A-HASH" };
+    const cose = signCoseSign1(checkpointToCbor(badClaims), k.privateKeyPem, CTY_CHECKPOINT);
+    const bad = {
+      claims: badClaims,
+      publicKeyPem: k.publicKeyPem,
+      encoding: "cose" as const,
+      coseHex: Buffer.from(cose).toString("hex"),
+    };
+    const ts = new MemoryTransparencyService(fixtureEd25519Pems());
+    const report = audit({
+      receipts,
+      checkpoints: [presented],
+      settlements: settlementsOf(receipts),
+      issuerTrust: { publicKeyPem: k.publicKeyPem },
+      inclusionReceipts: [
+        anchorCheckpoint(ts, presented),
+        { ...ts.register(bad.coseHex), checkpoint: bad },
+      ],
+      witnessTrust: { publicKeyPem: ts.publicKeyPem },
+    });
+    assert.equal(
+      report.findings.some((f) => f.code === "checkpoint-withheld"),
+      false,
+      JSON.stringify(report.findings),
+    );
+    assert.equal(report.warnings.some((w) => w.code === "witness-entry-unattributable"), true);
+  });
+
   it("under a usable issuer pin the anchor binds the window", () => {
     const k = generateReceiptKeys();
     const report = audit({ ...stream(k), issuerTrust: { publicKeyPem: k.publicKeyPem } });
@@ -805,5 +861,86 @@ describe("an anchor answers to a usable issuer root or anchors nothing (MUST-T11
       report.warnings.some((f) => f.code === "unauthenticated-issuer" && f.id === "anchor"),
       `the unused anchor is not said: ${JSON.stringify(report.warnings)}`,
     );
+  });
+});
+
+describe("a malformed witness body or list item does not take the audit down", () => {
+  function anchored() {
+    const k = generateReceiptKeys();
+    const receipts = chainReceipts(k, ["1"]);
+    const c1 = oneCheckpoint(k, receipts);
+    const ts = new MemoryTransparencyService(fixtureEd25519Pems());
+    const rec = anchorCheckpoint(ts, c1);
+    return {
+      k,
+      c1,
+      rec,
+      base: {
+        receipts,
+        checkpoints: [c1],
+        settlements: settlementsOf(receipts),
+        issuerTrust: { publicKeyPem: k.publicKeyPem },
+        witnessTrust: { publicKeyPem: ts.publicKeyPem },
+      },
+    };
+  }
+
+  it("RED then GREEN: a statement body that is not a checkpoint is ignored and the receipt stays", () => {
+    const { base, rec } = anchored();
+    const bodies: unknown[] = [{}, "x", 5, [], { claims: null }, { claims: {} }];
+    for (const body of bodies) {
+      const report = audit({
+        ...base,
+        inclusionReceipts: [{ ...rec, checkpoint: body as never }],
+      });
+      const label = JSON.stringify(body);
+      assert.equal(
+        report.findings.some((f) => f.code === "presented-object-malformed"),
+        false,
+        `${label}: ${JSON.stringify(report.findings)}`,
+      );
+      assert.equal(report.ok, true, `${label}: ${JSON.stringify(report.findings)}`);
+      assert.equal(
+        report.warnings.some((f) => f.code === "checkpoint-not-anchored"),
+        false,
+        `${label}: the receipt was dropped: ${JSON.stringify(report.warnings)}`,
+      );
+    }
+  });
+
+  it("RED then GREEN: a list item that is not a receipt is omitted and the sound receipt stays", () => {
+    const { base, rec } = anchored();
+    const { issuerPublicKeyPem: _pem, ...noPem } = rec;
+    const items: unknown[] = [{}, null, "x", noPem, { ...rec, issuerPublicKeyPem: 5 }];
+    for (const bad of items) {
+      const report = audit({
+        ...base,
+        inclusionReceipts: [rec, bad as never],
+      });
+      const label = JSON.stringify(bad);
+      assert.equal(
+        report.findings.some((f) => f.code === "presented-object-malformed"),
+        false,
+        `${label}: ${JSON.stringify(report.findings)}`,
+      );
+      assert.equal(report.ok, true, `${label}: ${JSON.stringify(report.findings)}`);
+      assert.equal(report.warnings.some((f) => f.code === "checkpoint-not-anchored"), false, label);
+    }
+  });
+
+  it("RED then GREEN: a tier-2 inclusionProof of null is witness-inclusion-invalid", () => {
+    const { base, rec, c1 } = anchored();
+    const report = audit({
+      ...base,
+      inclusionReceipts: [rec],
+      layer2: { candidateStatementHex: c1.coseHex, inclusionProof: null as never },
+    });
+    assert.equal(report.findings.some((f) => f.code === "presented-object-malformed"), false);
+    assert.ok(
+      report.findings.some((f) => f.code === "witness-inclusion-invalid"),
+      JSON.stringify(report.findings),
+    );
+    assert.ok(report.warnings.length > 0, "the safety net dropped the rest of the report");
+    assert.equal(report.ok, false);
   });
 });

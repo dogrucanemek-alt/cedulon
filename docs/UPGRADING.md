@@ -4,7 +4,40 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
-## 0.19.0 (prepared, not published)
+## 0.19.0: attested counts follow a usable pin, an unpinned witness warns, and a null rail ref is its own finding
+
+These changes came out of separating what a usable issuer pin attests from
+what an audit still covers, the witness verdict when that pin is absent or
+unreadable, and the null rail-ref finding. They change what
+`counts.receipts.attested` counts, what an unpinned witness body returns,
+and which findings a settled receipt with a null rail ref carries. Each
+paragraph below describes one change.
+
+Verification of a Spend Receipt now rejects a nonce shorter than 16
+UTF-8 bytes, even when the COSE signature holds. Eight U+00E9
+characters still sign and verify. A signer refuses a claim whose CBOR
+type is wrong (`payer-tstr` and the same shape for payee, currency,
+nonce, and a non-null non-string `x402PaymentRef`, and `amount` must
+be text in the decimal grammar). `signManifest` omits a null `payee`
+and refuses a non-null payee that is not text. A protected `crit`
+header is accepted when it names only `alg`, content type, and `kid`,
+each present and unique; any other critical label is still
+`cose-protected-header`. Release 0.18.0 refused every `crit` header.
+`verifyDecisionToken` rejects `requestHash` or `policyHash` outside
+the 64-lowercase-hex grammar, including at the exact expiry instant.
+`gatedSettle` does the same for a hash claim, and it refuses
+`manifest-hash-without-manifest` when the request carries
+`manifestHash` and no manifest. Delivery comparison is not made for
+an acceptance digest that is not 64 lowercase hex. A receipt with
+`noManifest` true is not compared for delivery or for terms, even
+when `manifestHash` is filled and no issuer pin is held. Settlement
+and effect row identity is the JSON array of the compared fields, so
+two rows that differ only by a U+0000 inside a field are not the same
+row. An expected window that is not a pair of safe integers with
+start strictly before end is `extract-scope-mismatch` and the audit
+fails; it is not an unconditional guarantee. On the legacy three-entry
+inclusion proof, `validInclusionProof` rejects a present `treeSize`,
+including null.
 
 `counts.receipts.attested` is only the receipts that verify under a usable
 pinned issuer key. With no issuer pin stated, or a stated pin that cannot be
@@ -15,14 +48,20 @@ still cover settlements while `attested` stays 0. Callers that treated the old
 unpinned `attested` count as coverage must read `covering` instead.
 
 Without an issuer pin, or with a stated pin that cannot be read, a witness
-body no longer produces `checkpoint-withheld` or `equivocation`. That body is
-reported as the conditional warning `witness-entry-unattributable` instead
-(MUST-T11-16). This is a verdict change: an unpinned audit that failed in
-0.18.0 for a same-key withheld or twin body can now return conditional with
-no failing finding from that body alone. Under a usable issuer pin the same
+body no longer produces `checkpoint-withheld` or `equivocation`. A log entry
+verified under a usable witness pin that does not bind a presented checkpoint
+is reported as the conditional warning `witness-entry-unattributable` instead
+(MUST-T11-16). A witness that only verifies the presented checkpoint raises neither
+warning nor that failing verdict. With no usable witness pin, when
+inclusion receipts are supplied, the report carries
+`unauthenticated-witness` and does not carry
+`witness-entry-unattributable`. This is a verdict change: an unpinned audit
+that failed in 0.18.0 for a same-key withheld or twin body, once that body
+verifies under a usable witness pin, can now return conditional with no
+failing finding from that body alone. Under a usable issuer pin the same
 bodies still fail as `checkpoint-withheld` / `equivocation`.
 
-Coverage and diagnostic sets are separated. A checkpoint the usable pin
+Coverage and diagnostic sets are separated. Step 6 reads the diagnostic set. Under a pin that cannot be read, a presented checkpoint with no surviving record is still `checkpoint-not-anchored`, and a record that matches one is not counted as unattributable. 0.18.0 gave step 6 the attested set, which is empty there. A checkpoint the usable pin
 rejects leaves the coverage set and the coverage chain walk; it is named as
 `issuer-key-mismatch` (or a decoder refusal) and does not cover a window. A
 stated pin that cannot be read reports `trust-key-unreadable`, keeps
@@ -35,6 +74,8 @@ never on a refused or merely diagnostic one. Without a usable issuer
 root the prior window does not become an anchor: as with an
 `anchorCheckpoint` presented with no `issuerTrust`, the chain is walked
 from genesis.
+
+An unsigned member that is missing, null, a number, an empty string, or other text that is not the signed value takes the same named result as a member that differs, except a Spend Receipt's `claims` when no usable issuer pin is held. The finding codes for each measured value are the generated tables in draft-dogru-cedulon-core-06 (How a signed object is presented). A JSON body that is not an object means a Spend Receipt, an epoch checkpoint, or a Rail Extract does not verify. `signManifest` omits a null `ap2MandateHash` from the presented claims. Under a usable issuer pin, 0.18.0 failed the whole audit as `presented-object-malformed` for a carried key on a receipt, a checkpoint, or an anchor that was missing, null, or a number, and, under a usable publisher pin, for such a key on a manifest. Under any pin, 0.18.0 failed the same way for a Spend Receipt, checkpoint, or anchor claims body that was missing or null. It wrote a null `ap2MandateHash` into the presented manifest body.
 
 A presented object refused by name (decoder / shape / hex) is not coverage:
 it leaves `covering` (and under a usable pin, `attested`), covers no
@@ -53,11 +94,14 @@ An `anchorCheckpoint` answers only to a usable issuer root. With no
 genesis. A stated pin that cannot be read likewise anchors nothing (no
 fallback to the key the anchor carries).
 
-`inclusionReceipts: []` is a supplied list. Tier 2 was not exercised, so the
-audit reports the conditional warning `witness-inclusion-not-exercised`
-(MUST-T11-10, MUST-T11-19). 0.18.0 emitted that warning only for a non-empty
-list presented without a tier-2 pair; an empty list was silent. Absence of
-the field (`undefined` / `null`) is still silence.
+`inclusionReceipts: []` is a supplied list. It reports
+`witness-inclusion-not-exercised` when no tier-2 input was supplied
+(MUST-T11-10, MUST-T11-19). A tier-2 input supplied beside that empty list
+does not raise the warning; the tier-2 walk reports its own result,
+`witness-inclusion-invalid` when the input does not verify. 0.18.0 emitted
+that warning only for a non-empty list presented without a tier-2 pair; an
+empty list was silent. Absence of the field (`undefined` / `null`) is still
+silence.
 
 Uint-typed claims refuse a negative at sign and at verify:
 `malformed-timestampMs` on a Spend Receipt (and the same gate on a Decision
@@ -83,13 +127,56 @@ them as decoder refusals rather than as signature failures.
 take the new name; `railExtractEncodeRefusal` and the audit's named-refusal
 path already surface it that way.
 
+`canonical` refuses a lone surrogate that is the last code unit of a string
+(`lone-surrogate`). A high surrogate with no following low surrogate used to
+pass, because `charCodeAt` past the end is `NaN` and every comparison with
+`NaN` is false. A document that encoded `"...\uD800"` no longer canonicalizes.
+
+`verifyRailExtract` returns false when the carried key is not Ed25519. An
+Ed448 key and an Ed448 signature used to verify, because `crypto.verify`
+follows the key and the profile's text says Ed25519. `signRailExtract`
+already refused a non-Ed25519 private key. A bare base64 SPKI spelling of
+the carried Ed25519 key is the same key as PEM. `crypto.verify` on the raw
+string used to reject that spelling.
+
+`verifyCoseSign1` accepts a bare base64 SPKI spelling of an Ed25519 key, the
+same key `toSpkiDer` already compared equal to PEM. A pin written that way
+used to count as readable and then fail the signature check.
+
+A countersignature that verifies under the pinned payee key stays approval
+when the unsigned carried PEM is rewritten. The rewrite is the warning
+`carried-key-mismatch`. The guarantee is conditional because of that warning,
+and `countersign-missing` does not open, so the receipt stays in the approved
+set and delivery comparison still runs. 0.18.0 and the previous tree reported
+`countersign-bad` and `countersign-missing` for that rewrite and left the
+receipt out of the approved set. A signature that fails the pin and verifies
+under the carried key is still `countersign-key-mismatch` and is still not
+approval.
+
+`clockSkewMs: 0` defers nothing. A settlement timestamp exactly at
+`windowEndMs` is outside the half-open window: `extract-scope-mismatch` and,
+when unmatched, `settlement-without-receipt`. It is not `boundary-deferred`.
+A positive allowance is unchanged.
+
+A repeated `ref` whose other side has no record at all is
+`receipt-without-settlement` when the receipts are the side that exists,
+and `settlement-without-receipt` when the rows are, whatever the amounts,
+including `"0"`. The previous tree sent that ref to the step 9 sum, which
+reports nothing when both totals are 0 and reports `settlement-mismatch`
+when the receipt total is the only one and it is not 0. A repeated `ref`
+with records on both sides is still that amount comparison. A repeated
+`ref` inside the edge band is `boundary-deferred`, as a single ref is.
+Those one-sided records are counted in `unmatched` or `deferred`, not in
+`repeated`, so the two report-header identities still hold.
+
 A settled receipt with a null rail ref is reported as
 `receipt-without-settlement` as well as `settled-without-ref`, identified by
 the receipt's nonce (MUST-T10-3: a ref that is null is not on the extract).
 This holds whether the extract has no rows, has only rows for other refs, or
-was not presented, and with no issuer pin, or under a usable issuer pin when
-the receipt verifies under it. It is never deferred as `boundary-deferred`,
-because no adjacent extract can name a null ref. The receipt was already
+was not presented, and with no issuer pin when the receipt is not refused by
+name, or under a usable issuer pin when the receipt verifies under it. It is
+never deferred as `boundary-deferred`, because no adjacent extract can name a
+null ref. The receipt was already
 counted in `counts.receipts.unmatched`; the counts do not change, but the
 report now carries one more failing finding for it. Under a usable issuer pin
 the receipt does not verify under, because another key signed it, the receipt
@@ -103,7 +190,91 @@ coverage set is empty, so the receipt never reaches the extract comparison:
 the report carries `trust-key-unreadable` and `settled-without-ref` and no
 `receipt-without-settlement`, the receipt is counted in
 `counts.receipts.submitted` and in no other receipt count, and the audit
-fails.
+fails. The finding is limited to receipts that enter the comparison and are
+in scope. When the receipt's timestamp sits outside an accepted extract's
+window, the receipt is outside that set: the report carries
+`settled-without-ref` and no `receipt-without-settlement`. When a stated
+rail pin refuses the extract, comparison is skipped
+(`settlement-comparison-skipped`): the report carries `settled-without-ref`
+and the pin's refusal of the extract and no `receipt-without-settlement`.
+
+A Trade Manifest that verifies under the pinned publisher key stays
+attributed when the unsigned carried PEM is rewritten. The rewrite is
+the warning `carried-key-mismatch`, identified by `manifest`.
+`verifyManifest(signed, pin)` checks the COSE signature under the pin
+and does not require the carried PEM to be that key. 0.18.0 and the
+previous tree reported `manifest-key-mismatch` and failed the audit.
+A signature that does not verify under the pin is still
+`manifest-key-mismatch`.
+
+A Trade Manifest whose COSE signature verifies under the pinned
+publisher key stays attributed when the presented JSON body differs
+from the decoded payload. The difference is the warning
+`manifest-body-mismatch`, identified by `manifest`. Terms, expiry, and
+the payee a gate compares are that payload. `verifyManifest` does not
+treat the difference as a signature failure, including when the JSON
+body cannot be canonicalized (a lone surrogate). 0.18.0 and the previous
+tree returned false from `verifyManifest` and the audit failed as
+`manifest-key-mismatch`. With no publisher pin the difference is not
+reported; the payload is still what the comparison reads.
+
+Terms, a manifest `payee`, and `acceptanceCriteriaHash` are read from
+the COSE payload. A JSON body that differs from that payload does not
+raise `manifest-terms-mismatch`, `delivery-mismatch`, or the
+suppression of `counterparty-unbound`. With no publisher pin the
+signature is still not an origin check (`unauthenticated-manifest`);
+the payload is what the comparison reads.
+
+`acceptanceCriteriaHash` and `ap2MandateHash` are read from that COSE
+payload, not from the JSON body. A body outside the 64-lowercase-hex
+grammar does not raise `malformed-acceptance-criteria-hash` or
+`malformed-ap-two-mandate-hash` when the payload is in grammar. A
+payload outside that grammar does, including when the body has been
+rewritten into grammar. The check is skipped when the payload does not
+decode, and when a stated publisher pin refuses the manifest. 0.18.0
+read the unsigned JSON body, so a rewritten body could found the
+finding or hide one that belonged to the payload.
+
+An anchor that verifies under the usable issuer pin counts as presented for `checkpoint-withheld`. An
+inclusion receipt whose statement is that anchor no longer fails the
+audit. A body that does not verify under the issuer pin is not an
+anchor for this purpose.
+
+`verifyCheckpoint` and `verifyCheckpointUnderPin` return false when
+`chainHeadHash` or `prevCheckpointHash` is outside the 64-lowercase-hex
+grammar (null remains allowed). A witness-only body with that grammar
+no longer verifies and no longer sources `checkpoint-withheld`; when
+the receipt itself verifies, the report carries
+`witness-entry-unattributable`. A top-level checkpoint or anchor with
+that grammar is still `malformed-chain-head-hash` (or
+`malformed-prev-checkpoint-hash`). Under a usable issuer pin the same
+checkpoint also leaves the coverage set as `issuer-key-mismatch`, and
+the detail names the grammar of the presented claims, when those claims
+are outside it, rather than saying the key was a different
+one; receipts of its window can be `window-coverage`. An anchor with
+that grammar is `issuer-key-mismatch`, identified by `anchor`, beside
+the malformed-hash finding. With no issuer pin the checkpoint chain
+walk can report `checkpoint-total-mismatch` for it. 0.18.0 accepted
+such an anchor; the report carried the malformed-hash finding and, for
+a head outside the grammar where the following window held a receipt, `receipt-chain-break` and
+`checkpoint-head-mismatch` on the following window. A top-level
+`prevCheckpointHash` outside the grammar was `checkpoint-total-mismatch`
+on the chain walk. A top-level `chainHeadHash` outside the grammar was
+`checkpoint-head-mismatch`. `verifyCheckpoint` returned true for a
+signed body whose hash text was not in grammar.
+
+A witness receipt whose statement body is not a checkpoint object is
+not a verifying checkpoint. The body is ignored and the receipt stays
+usable for the hash comparison, which is what 0.18.0 did. A list item
+that is not an object, or whose `issuerPublicKeyPem` is missing or not
+text, is omitted, and the rest of the list is still read. Under a usable witness pin, 0.18.0 failed the whole audit as
+`presented-object-malformed` on that item. A tier-2 `inclusionProof`
+of JSON null is `witness-inclusion-invalid`, the missing-member code.
+0.18.0 failed the whole audit as `presented-object-malformed`.
+
+A Trade Manifest `coseHex` that is missing, null, or a number is not `presented-object-malformed`. With no publisher pin the audit succeeds and the guarantee is conditional (`unauthenticated-manifest`). 0.18.0 failed the whole audit as `presented-object-malformed` for that shape under every publisher pin state.
+
+`verifyReceipt` and `verifyDecisionToken` return false when the carried PEM is missing, null, or a number and an expected key is passed. 0.18.0 threw `TypeError` on that call. `verifyReceipt`, `verifyReceiptCose`, `verifyReceiptJson`, and `verifyReceiptUnderPin` return false when `claims` is missing or null. 0.18.0 threw `TypeError` reading `noManifest`.
 
 What breaks: any consumer that assumed `attested` counted the pinless coverage
 set, that parsed the receipts counts line without a `covering=` field, that
@@ -112,10 +283,47 @@ treated an unpinned witness body as a failing `checkpoint-withheld` /
 name, that treated a carried-key anchor without `issuerTrust` as binding, that
 expected silence from `inclusionReceipts: []`, that accepted a negative uint
 claim or a second hex spelling of a receipt / manifest / token, that
-matched the canonical error string `non-finite number`, or that expected
-`settled-without-ref` to be the only finding for a settled receipt with a
-null rail ref with no issuer pin or under a usable issuer pin it verifies
-under.
+matched the canonical error string `non-finite number`, that canonicalized
+a string whose last code unit is a high surrogate, that verified a rail
+extract under an Ed448 key, that rejected a bare base64 SPKI spelling equal
+to the PEM, that reported `countersign-bad` and `countersign-missing` when
+the pinned payee key still verified and the unsigned carried PEM was
+rewritten, that treated `clockSkewMs: 0` as deferring a timestamp exactly
+at `windowEndMs`, or that expected a rewritten manifest PEM under a correct publisher
+pin to fail as `manifest-key-mismatch`, or that expected a JSON body
+different from the manifest COSE payload to raise
+`manifest-terms-mismatch` or `delivery-mismatch`, or that expected a
+presented JSON body different from a payload that still verifies under
+the publisher pin to fail as `manifest-key-mismatch`, or that expected a
+valid anchor's own witness receipt to fail as `checkpoint-withheld`,
+or that expected `verifyCheckpoint` to accept a hash claim outside
+the 64-lowercase-hex grammar, or that expected a JSON body outside
+the 64-lowercase-hex grammar to fail the audit when the COSE payload
+is in grammar, or that expected a payload outside that grammar to pass
+because the JSON body was rewritten into grammar, or that expected a
+witness-list item that is not a receipt, or a tier-2 `inclusionProof`
+of JSON null, to fail the whole audit as `presented-object-malformed`,
+or that expected
+`settled-without-ref` to be the only finding for an in-scope settled receipt
+with a null rail ref that enters the extract comparison, with no issuer pin
+when the receipt is not refused by name, or under a usable issuer pin it
+verifies under, or that expected a missing, null, or numeric manifest `coseHex` with no publisher pin to fail the whole audit as `presented-object-malformed`, or that expected `verifyReceipt` or `verifyDecisionToken` to throw when the carried PEM is missing, null, or a number and an expected key is passed, or that expected `verifyReceipt` to throw when `claims` is missing or null,
+or that expected a repeated ref with no record on the other side, including
+amount `"0"`, to omit `receipt-without-settlement` or `settlement-without-receipt`.
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.6.0 and depend on
+`^0.19.0`. `release.yml` publishes the nine `@cedulon/*` packages and does
+not publish the launchers; 1.6.0 is a separate publish, and 1.5.0 stays on
+the `0.18.x` range. A `^0.18.0` range does not accept 0.19.0, so 1.5.0 keeps
+installing 0.18.0.
+
+Unchanged, and repeated here because the gate reads each version's own
+section: `audit()` reports `manifest-terms-mismatch` with the split 0.6.0
+introduced, where with a usable issuer pin the departure is a finding that
+fails the audit, and without a pin the same departure is a warning that
+does not by itself fail it; and `requestHash` is still the SHA-256 of the
+six-field canonical document in lowercase hex, the digest the posted core-04
+names in Section 9 (MUST-T6-1).
 
 ## 0.18.0: an audit that reports instead of throwing, tagged report lines, and an RFC 9162 log
 

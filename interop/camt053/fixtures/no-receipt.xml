@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08">
+  <BkToCstmrStmt>
+    <Stmt>
+      <Id>STMT-SYN-NO-RECEIPT</Id>
+      <FrToDt>
+        <FrDtTm>2026-11-25T00:00:00Z</FrDtTm>
+        <ToDtTm>2026-11-26T00:00:00Z</ToDtTm>
+      </FrToDt>
+      <Acct>
+        <Id><IBAN>DE89370400440532013000</IBAN></Id>
+      </Acct>
+      <Ntry>
+        <Amt Ccy="EUR">4.00</Amt>
+        <CdtDbtInd>DBIT</CdtDbtInd>
+        <Sts><Cd>BOOK</Cd></Sts>
+        <BookgDt><DtTm>2026-11-25T12:00:00Z</DtTm></BookgDt>
+        <NtryDtls>
+          <TxDtls>
+            <Refs><EndToEndId>E2E-NO-RECEIPT</EndToEndId></Refs>
+            <Amt Ccy="EUR">4.00</Amt>
+            <CdtDbtInd>DBIT</CdtDbtInd>
+            <RltdDts><TxDtTm>2026-11-25T12:00:00Z</TxDtTm></RltdDts>
+          </TxDtls>
+        </NtryDtls>
+      </Ntry>
+    </Stmt>
+  </BkToCstmrStmt>
+</Document>

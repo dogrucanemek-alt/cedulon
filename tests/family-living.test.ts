@@ -58,7 +58,7 @@ describe("the living -00 family: newest core, checkpoint and threats", () => {
 
   it("defines MUST-T11-20 in the newest checkpoint document and in no other", () => {
     const { docs, names } = living();
-    assert.equal(names.checkpoint, "draft-dogru-cedulon-checkpoint-01");
+    assert.equal(names.checkpoint, "draft-dogru-cedulon-checkpoint-02");
     assert.ok(identity.tableDefinedIds(docs.checkpoint).includes("MUST-T11-20"));
     assert.ok(!identity.tableDefinedIds(docs.core).includes("MUST-T11-20"));
     assert.ok(!identity.tableDefinedIds(docs.threats).includes("MUST-T11-20"));

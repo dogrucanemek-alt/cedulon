@@ -1,7 +1,8 @@
 import { TEST_HASH, TEST_HASH_OTHER } from "./hash-fixtures.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fixtureEd25519Pems } from "@cedulon/cose";
+import { audit } from "@cedulon/audit";
+import { CTY_CHECKPOINT, fixtureEd25519Pems, signCoseSign1 } from "@cedulon/cose";
 import { NONCE_MIN_BYTES, generateReceiptKeys, signReceipt, type SpendReceiptClaims } from "@cedulon/receipts";
 import {
   MemoryTransparencyService,
@@ -9,6 +10,7 @@ import {
   anchorReceipt,
   buildCheckpointClaims,
   checkpointHash,
+  checkpointToCbor,
   findCheckpointChainBreak,
   findEquivocation,
   signCheckpoint,
@@ -44,6 +46,55 @@ describe("epoch checkpoints", () => {
     const tampered = { ...signed, coseHex: raw.toString("hex") };
     assert.equal(verifyCheckpoint(tampered), false);
     assert.equal(verifyCheckpoint(signed), true);
+  });
+
+  it("a signed checkpoint whose chainHeadHash is not 64 lowercase hex does not verify", () => {
+    const k = generateReceiptKeys();
+    const receipt = signReceipt(sampleClaims("n-hash"), k.privateKeyPem, k.publicKeyPem);
+    const claims = { ...buildCheckpointClaims(1, [receipt], 1, 2, null), chainHeadHash: "NOT-A-HASH" };
+    assert.throws(() => signCheckpoint(claims, k.privateKeyPem, k.publicKeyPem), /malformed-chain-head-hash/);
+    const cose = signCoseSign1(checkpointToCbor(claims), k.privateKeyPem, CTY_CHECKPOINT);
+    const signed = {
+      claims,
+      publicKeyPem: k.publicKeyPem,
+      encoding: "cose" as const,
+      coseHex: Buffer.from(cose).toString("hex"),
+    };
+    assert.equal(verifyCheckpoint(signed), false);
+    assert.equal(verifyCheckpoint(signed, k.publicKeyPem), false);
+  });
+
+  it("a usable pin names a bad chainHeadHash as grammar, not as a different key", () => {
+    const k = generateReceiptKeys();
+    const receipt = signReceipt(sampleClaims("n-upper"), k.privateKeyPem, k.publicKeyPem);
+    const signed = signCheckpoint(
+      buildCheckpointClaims(1, [receipt], 1_700_000_000_000, 1_700_003_600_000, null),
+      k.privateKeyPem,
+      k.publicKeyPem,
+    );
+    const head = signed.claims.chainHeadHash;
+    assert.equal(typeof head, "string");
+    const dirty = { ...signed, claims: { ...signed.claims, chainHeadHash: head!.toUpperCase() } };
+    const report = audit({
+      receipts: [receipt],
+      checkpoints: [dirty],
+      issuerTrust: { publicKeyPem: k.publicKeyPem },
+    });
+    const mismatch = report.findings.find((f) => f.code === "issuer-key-mismatch" && f.id === "epoch-1");
+    assert.ok(mismatch, report.findings.map((f) => `${f.code}:${f.id}`).join(","));
+    assert.match(mismatch.detail, /malformed-chain-head-hash/);
+    assert.doesNotMatch(mismatch.detail, /signed by a key other/);
+    assert.ok(report.findings.some((f) => f.code === "malformed-chain-head-hash" && f.id === "epoch-1"));
+    const anchor = audit({
+      receipts: [receipt],
+      checkpoints: [],
+      anchorCheckpoint: dirty,
+      issuerTrust: { publicKeyPem: k.publicKeyPem },
+    });
+    const anchorMismatch = anchor.findings.find((f) => f.code === "issuer-key-mismatch" && f.id === "anchor");
+    assert.ok(anchorMismatch, anchor.findings.map((f) => `${f.code}:${f.id}`).join(","));
+    assert.match(anchorMismatch.detail, /malformed-chain-head-hash/);
+    assert.doesNotMatch(anchorMismatch.detail, /signed by a key other/);
   });
 
   it("RED then GREEN: equivocation on the same epoch", () => {

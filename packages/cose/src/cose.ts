@@ -36,7 +36,14 @@ export type ProtectedHeader = {
 };
 
 export function kidFromPublicKeyPem(publicKeyPem: string): Uint8Array {
-  const der = createPublicKey(publicKeyPem).export({ type: "spki", format: "der" });
+  // The same DER toSpkiDer accepts, including a bare base64 SPKI. createPublicKey
+  // on the raw string only speaks PEM, so a pin written as base64 used to die
+  // here after the signature check had already decided the key was readable.
+  const der = toSpkiDer(publicKeyPem);
+  if (der === null) {
+    createPublicKey(publicKeyPem);
+    throw new Error("cose-key-type");
+  }
   return new Uint8Array(createHash("sha256").update(der).digest().subarray(0, 8));
 }
 
@@ -95,11 +102,26 @@ export function decodeProtectedHeader(bytes: Uint8Array): ProtectedHeader {
   if (!isCborMap(map)) {
     throw new Error("cose-protected-header");
   }
-  // Label 2 is crit. RFC 9052 requires rejecting a critical parameter this
-  // profile does not understand, and the only labels it understands are
-  // alg, content type, and kid.
-  if (mapGet(map, 2) !== undefined) {
-    throw new Error("cose-protected-header");
+  // Label 2 is crit (RFC 9052). The profile understands alg, content type,
+  // and kid. A crit array that lists only those, and only labels that are
+  // present, is accepted. An unknown, repeated, or absent critical label is
+  // refused. 0.18.0 refused the label itself, including crit: [3].
+  const crit = mapGet(map, 2);
+  if (crit !== undefined) {
+    if (!Array.isArray(crit)) {
+      throw new Error("cose-protected-header");
+    }
+    const understood = new Set<number>([COSE_HDR_ALG, COSE_HDR_CONTENT_TYPE, COSE_HDR_KID]);
+    const seen = new Set<number>();
+    for (const label of crit) {
+      if (typeof label !== "number" || !Number.isSafeInteger(label) || !understood.has(label) || seen.has(label)) {
+        throw new Error("cose-protected-header");
+      }
+      seen.add(label);
+      if (mapGet(map, label) === undefined) {
+        throw new Error("cose-protected-header");
+      }
+    }
   }
   const alg = mapGet(map, COSE_HDR_ALG);
   const contentType = mapGet(map, COSE_HDR_CONTENT_TYPE);
@@ -196,9 +218,16 @@ export function verifyCoseSign1(
     if (header.alg !== COSE_ALG_ED25519) {
       return false;
     }
-    // crypto.verify trusts the key type, not the header. An Ed448 key would
-    // accept an Ed448 signature on a message whose alg label says -19.
-    if (createPublicKey(publicKeyPem).asymmetricKeyType !== "ed25519") {
+    // PEM and bare base64 SPKI are one key. crypto.verify follows the key,
+    // not the header: an Ed448 key would accept an Ed448 signature on a
+    // message whose alg label says -19, and a base64 spelling that toSpkiDer
+    // can read is still a key createPublicKey(string) would reject as PEM.
+    const der = toSpkiDer(publicKeyPem);
+    if (der === null) {
+      return false;
+    }
+    const key = createPublicKey({ key: der, format: "der", type: "spki" });
+    if (key.asymmetricKeyType !== "ed25519") {
       return false;
     }
     if (!bytesEqual(header.kid, kidFromPublicKeyPem(publicKeyPem))) {
@@ -210,7 +239,7 @@ export function verifyCoseSign1(
       return false;
     }
     const toBeSigned = sigStructure(msg.protectedHeader, msg.payload);
-    return verify(null, Buffer.from(toBeSigned), publicKeyPem, Buffer.from(msg.signature));
+    return verify(null, Buffer.from(toBeSigned), key, Buffer.from(msg.signature));
   } catch {
     return false;
   }

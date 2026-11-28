@@ -14,6 +14,7 @@ import {
   countersFromNodeSummary,
   formatSuiteRunMarker,
   implStatusFailures,
+  noSkipsForRun,
   reportFreshnessFailures,
   runImplStatusGate,
   sourceTreeIdentity,
@@ -55,6 +56,27 @@ describe("the Implementation Status count answers to a run", () => {
     assert.ok(claim.total > 0);
   });
 
+  // Bound to this revision's local sentence. The draft says a count of three
+  // hosted runners is written here only when that commit's Linux, macOS and
+  // Windows records exist. The day that sentence is written, retire this
+  // test with it; do not leave it forbidding the sentence the draft promised.
+  it("this commit's sentence does not claim a hosted-runner result", () => {
+    const claim = claimedCount(spec);
+    assert.equal(claim.hostedNoneSkipped, false);
+    assert.match(spec, /no hosted-runner count is stated for the commit this revision describes/);
+    assert.doesNotMatch(spec.replace(/\s+/g, " "), /all three assert every case, \d+ of \d+, with none skipped/);
+  });
+
+  it("RED: a sentence that claims three hosted runners with none skipped is refused when the run skipped", () => {
+    const hosted = "At the commit this revision describes, all three assert every case, 10 of 10, with none skipped.";
+    const claim = claimedCount(hosted);
+    assert.equal(claim.hostedNoneSkipped, true);
+    assert.equal(claim.total, 10);
+    const skipped = implStatusFailures(hosted, { tests: 10, failures: 0, skipped: 4 }, { noSkips: true });
+    assert.ok(skipped.some((f) => /skipped 4 cases/.test(f)), skipped.join(" | "));
+    assert.deepEqual(implStatusFailures(hosted, { tests: 10, failures: 0, skipped: 0 }, { noSkips: true }), []);
+  });
+
   it("GREEN: a run that matches the sentence passes", () => {
     const { total } = claimedCount(spec);
     assert.deepEqual(implStatusFailures(spec, { tests: total, failures: 0, skipped: 0 }), []);
@@ -82,9 +104,49 @@ describe("the Implementation Status count answers to a run", () => {
     const counters = { tests: total, failures: 0, skipped: 4 };
     const failures = implStatusFailures(spec, counters, { noSkips: true });
     assert.ok(failures.some((f) => /skipped 4 cases/.test(f)), failures.join(" | "));
-    // The same four skips on a local Windows box are what the next sentence
-    // of the document describes, so they are not a defect there.
+    // The same four skips on a local Windows box are what the sentence
+    // names, so they are not a defect there.
     assert.deepEqual(implStatusFailures(spec, counters), []);
+  });
+
+  it("RED: a local sentence on CI is refused when the run skipped", () => {
+    const { total, hostedNoneSkipped } = claimedCount(spec);
+    assert.equal(hostedNoneSkipped, false);
+    assert.equal(noSkipsForRun(spec, "true"), true);
+    const failures = implStatusFailures(
+      spec,
+      { tests: total, failures: 0, skipped: 4 },
+      { noSkips: noSkipsForRun(spec, "true") },
+    );
+    assert.ok(failures.some((f) => /skipped 4 cases/.test(f)), failures.join(" | "));
+    const every = implStatusFailures(
+      spec,
+      { tests: total, failures: 0, skipped: total },
+      { noSkips: noSkipsForRun(spec, "true") },
+    );
+    assert.ok(every.length > 0, "a run that skipped every case must not pass on CI");
+    assert.equal(noSkipsForRun(spec, undefined), false);
+  });
+
+  it("RED: a local skip count that the run did not measure is refused", () => {
+    const local =
+      "A local Windows run without symbolic-link privilege measures 10 cases, 99 skipped with a stated reason rather than passing silently.";
+    const failures = implStatusFailures(local, { tests: 10, failures: 0, skipped: 4 });
+    assert.ok(
+      failures.some((f) => /says 99 skipped/.test(f) && /run skipped 4/.test(f)),
+      failures.join(" | "),
+    );
+    assert.deepEqual(implStatusFailures(local, { tests: 10, failures: 0, skipped: 99 }), []);
+    assert.deepEqual(implStatusFailures(local, { tests: 10, failures: 0, skipped: 0 }), []);
+  });
+
+  it("RED: a local sentence does not describe a run that skipped every case", () => {
+    const { total } = claimedCount(spec);
+    const failures = implStatusFailures(spec, { tests: total, failures: 0, skipped: total });
+    assert.ok(
+      failures.some((f) => /says 4 skipped/.test(f) && new RegExp(`run skipped ${total}`).test(f)),
+      failures.join(" | "),
+    );
   });
 
   it("RED: a failing run cannot be described as a passing one", () => {

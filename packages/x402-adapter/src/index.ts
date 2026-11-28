@@ -9,7 +9,10 @@ import { canonical } from "@cedulon/core";
 import { coseDecodeRefusalHex, pemSigner } from "@cedulon/cose";
 import {
   isManifestExpired,
+  manifestGrammarRefusal,
   manifestHash,
+  manifestSignedBody,
+  manifestTerms,
   sha256Hex,
   verifyManifest,
   type SignedManifest,
@@ -36,10 +39,11 @@ function manifestVerdict(
 }
 
 function manifestTermsMismatch(manifest: SignedManifest, req: SpendRequest): boolean {
+  const terms = manifestTerms(manifest);
   return (
-    manifest.body.amount !== req.amount.toString() ||
-    manifest.body.currency !== req.currency ||
-    (typeof manifest.body.payee === "string" && manifest.body.payee !== req.payee)
+    terms.amount !== req.amount.toString() ||
+    terms.currency !== req.currency ||
+    (typeof terms.payee === "string" && terms.payee !== req.payee)
   );
 }
 
@@ -157,6 +161,13 @@ export function gatedSettle(
     return deny402(input.req, "nonce-too-short");
   }
 
+  // The request document's manifestHash is the verified manifest, or null
+  // when there is none. A caller-supplied hash with no manifest is not that
+  // document: the PDP would hash it and the receipt would carry null.
+  if (!input.manifest && input.req.manifestHash != null) {
+    return deny402(input.req, "manifest-hash-without-manifest");
+  }
+
   if (input.manifest) {
     // A manifest verifies against the key it carries unless the caller supplies
     // the one they hold for the party they believe they are dealing with, so
@@ -176,6 +187,11 @@ export function gatedSettle(
     }
     if (!gateVerdict.ok) {
       return deny402(input.req, "manifest-bad-sig");
+    }
+    const signedBody = manifestSignedBody(input.manifest);
+    const grammar = signedBody ? manifestGrammarRefusal(signedBody) : null;
+    if (grammar) {
+      return deny402(input.req, grammar);
     }
     if (isManifestExpired(input.manifest, nowMs)) {
       return deny402(input.req, "expired-manifest");
@@ -252,6 +268,11 @@ function issue(
     }
     if (!verdict.ok) {
       return deny402(input.req, "manifest-bad-sig");
+    }
+    const signedBody = manifestSignedBody(input.manifest);
+    const grammar = signedBody ? manifestGrammarRefusal(signedBody) : null;
+    if (grammar) {
+      return deny402(input.req, grammar);
     }
     // The hash a receipt carries claims these terms; terms that do not describe
     // this payment are not written into it, on either path.

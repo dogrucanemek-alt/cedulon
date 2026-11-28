@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { generateManifestKeys, signManifest, verifyManifest } from "@cedulon/manifest";
+import { generateManifestKeys, manifestBodyDiffers, signManifest, verifyManifest } from "@cedulon/manifest";
 import { generateReceiptKeys, signReceipt, verifyReceipt } from "@cedulon/receipts";
 
 const TEST_HASH = createHash("sha256").update("cedulon/test-policy").digest("hex");
@@ -47,11 +47,13 @@ const tamperedReceipt = {
   claims: { ...receipt.claims, amount: "999" },
 };
 
-// Checked against the keys this script signed with. Against the keys the
-// tampered objects carry, the question would be one they answer themselves.
-const manifestOk = verifyManifest(tamperedManifest, mk.publicKeyPem);
+// The JSON body is not the signature. A rewrite of it leaves the COSE
+// verified under the key this script signed with; the payload is the terms.
+// The receipt tamper is inside the signed claims, so verification fails.
+const manifestSigOk = verifyManifest(tamperedManifest, mk.publicKeyPem);
+const bodyRewritten = manifestBodyDiffers(tamperedManifest);
 const receiptOk = verifyReceipt(tamperedReceipt, rk.publicKeyPem);
-if (manifestOk || receiptOk) {
+if (!manifestSigOk || !bodyRewritten || receiptOk) {
   console.error("tamper not detected");
   process.exit(0);
 }

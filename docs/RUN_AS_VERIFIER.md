@@ -404,7 +404,9 @@ key you hold out of band. Without a presented manifest there is nothing to
 pin, and a no-manifest deployment is silent. With a presented manifest and no
 pin the report warns `unauthenticated-manifest` and the guarantee is
 conditional; with a pin the manifest does not answer to, `manifest-key-mismatch`
-fails the audit.
+fails the audit. A presented JSON body that differs from the decoded payload,
+while that signature verifies, is the warning `manifest-body-mismatch`; the
+terms are the payload.
 
 `cedulon_audit` takes `trust`, `issuerTrust`, `witnessTrust`, `payeeTrust` and
 `manifestTrust`.

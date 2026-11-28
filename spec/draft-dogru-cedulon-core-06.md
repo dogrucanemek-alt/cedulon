@@ -2,7 +2,7 @@
 title: "Spend Receipts and Payment Rail Reconciliation for AI Agents"
 abbrev: Cedulon Core
 docname: draft-dogru-cedulon-core-06
-date: 2026-11-25
+date: 2026-11-28
 category: info
 ipr: trust200902
 area: sec
@@ -52,11 +52,12 @@ normative:
         name: Emek Can Dogru
     date: 2026
     seriesinfo:
-      Internet-Draft: draft-dogru-cedulon-checkpoint-01
-    target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-checkpoint/
+      Internet-Draft: draft-dogru-cedulon-checkpoint-02
+    target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-checkpoint/02/
 informative:
   RFC7942:
   RFC9110:
+  RFC9338:
   RFC9421:
   CEDULON-DT:
     title: "Cedulon: An Audit Layer for Agent-to-Agent Commerce"
@@ -73,7 +74,7 @@ informative:
     date: 2026
     seriesinfo:
       Internet-Draft: draft-dogru-cedulon-threats-00
-    target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-threats/
+    target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-threats/00/
   KUEHLEWIND-AUDIT:
     title: "An Architecture for Auditing AI Agent Delegation and Interactions"
     author:
@@ -342,7 +343,7 @@ Diagnostic set:
   genesis, epoch, and window continuity. Under a usable pinned issuer
   key, the same members as the coverage set. When no usable issuer key
   is pinned - including a stated pin that cannot be read - every
-  presented one that no refusal of Appendix B ({{finding-code-table}})
+  presented one that no refusal of {{finding-code-table}}
   has refused. A member of the diagnostic set is not thereby attested
   or valid. Totals, `receiptCount`, and `chainHeadHash` checks compare
   a checkpoint only against receipts of the same set; an empty
@@ -474,7 +475,10 @@ a file; this document defines no such hash for a service, such as a
 travel booking, whose delivery is not a byte string.
 
 It MAY include `ap2MandateHash`. The corresponding CBOR label is
-always present; a missing mandate is encoded as CBOR null.
+always present; a missing mandate is encoded as CBOR null. The
+presented JSON omits that member when the CBOR value is null. A
+literal JSON null there is a body that differs from the payload
+({{presentation}}).
 
 It MAY name a `payee`. An offer that is specific to one counterparty
 carries that party's payee identifier; when present, every receipt
@@ -514,9 +518,18 @@ Claims (`MUST-T4-3`, `MUST-T4-4`, `MUST-T4-7`):
 | noManifest | Boolean; MUST be true if and only if `manifestHash` is null |
 | x402PaymentRef | Rail payment reference, or null |
 | timestampMs | POSIX milliseconds |
-| nonce | Unique spend nonce; at least 128 bits of randomness; unique in the issuer scope |
+| nonce | Unique spend nonce, at least 16 UTF-8 bytes, unique in the issuer scope. The width is a shape check, not a measurement of 128 bits of entropy |
 | prevReceiptHash | Previous receipt hash, or null for the first receipt (`SHOULD-T4-5`) |
 | outcome | `settled` or `aborted` |
+
+Verification applies the same nonce width. A nonce of fewer than 16
+UTF-8 bytes does not verify, even when the COSE signature holds. The
+count is UTF-8 bytes, so eight U+00E9 characters are wide enough.
+A signer refuses a claim whose type is not the one this table states:
+`payer`, `payee`, `currency`, and `nonce` are text, `amount` is text
+in the decimal grammar, and a non-null `x402PaymentRef` is text.
+`signManifest` omits a null `payee` and refuses a non-null payee that
+is not text.
 
 A receipt with `outcome` = `settled` MUST have a non-null
 `x402PaymentRef` (`MUST-T4-7`). An aborted receipt MUST NOT be added
@@ -547,8 +560,9 @@ of {{RFC9052}} Section 4.1, in which the payload is nil:
 The countersignature uses the header profile in {{cose-profile}}
 and content type `application/cedulon-countersign+cbor`.
 
-This is a second Sign1 object, not RFC 9052 Countersignature0
-(unprotected-header label 11). Countersignature0 would write into
+This is a second Sign1 object. It is not the COSE countersignature
+of {{RFC9338}}: label 11 is the full countersignature and label 12
+is Countersignature0. Either of those would write into
 the issuer object and change `receiptHash` after issue, breaking
 the receipt chain. A separate Sign1 keeps the issuer bytes
 stable, reuses the header profile of {{cose-profile}} with its own
@@ -587,8 +601,21 @@ criteria and is not compared with it. The two values are compared as
 digest values: `acceptanceCriteriaHash`, 64 lowercase hexadecimal
 characters, is decoded to its 32 octets, and those octets are
 compared octet for octet with `deliveredHash`. A mismatch is
-`delivery-mismatch`, and it is a finding rather than a warning,
-because both ends of the comparison are signed. A `deliveredHash`
+`delivery-mismatch`, and it is a finding rather than a warning.
+Where a usable publisher pin is held, both ends are under a signature
+that was checked: `deliveredHash` is in the countersignature, and
+`acceptanceCriteriaHash` is the value in a payload whose COSE
+signature verified under that pin. Where no publisher pin is held,
+the manifest signature is not checked at all; the acceptance hash is
+still read from the COSE payload of the bytes the receipt's
+`manifestHash` names, when that payload decodes. A JSON body that
+differs from that payload is not the comparison. The comparison is
+not made when no publisher pin is held and the payload cannot be
+decoded, and it is not made when a stated publisher pin refuses the
+manifest. It is also not made when the receipt has `noManifest` true,
+even if `manifestHash` is filled and no issuer pin is held, and it
+is not made when `acceptanceCriteriaHash` is not 64 lowercase hex.
+A `deliveredHash`
 carried by an unattributable countersignature is discarded with it.
 A countersigner MUST refuse to sign a `deliveredHash` that is not 32
 octets; a verifier that meets one anyway treats the countersignature
@@ -630,12 +657,29 @@ uses CWT private-use integer labels less than -65536.
 
 Every claim the tables below annotate as `hash` carries a SHA-256
 digest rendered as exactly 64 lowercase hexadecimal characters
-(`[0-9a-f]{64}`). A signer MUST refuse to sign, and a validator MUST
-reject, a value that does not match that grammar, naming the claim in
-the refusal. A decoder that preserves unknown or foreign claims is a
-separate layer and keeps them unchanged; the grammar binds what a
-party signs and what a validator accepts, not what a decoder can
-carry.
+(`[0-9a-f]{64}`), the whole value, with no second spelling. That
+grammar is the claim. It is not the hexadecimal an object travels as.
+Uppercase, odd-length, or trailing-junk `coseHex` is
+`hex-not-lowercase`, `hex-odd`, or `hex-not-hex` ({{refusals}}).
+Version 0.18.0 accepted some of those transport spellings and could
+return a balanced or unconditional result on them; a hash claim
+outside `[0-9a-f]{64}` was already `malformed-policy-hash` or the
+sibling named for that claim, and it still is. A `uint` in these
+tables is an integer in 0 to 2^53-1. A wider integer is
+`cbor-too-large`. A negative value on `timestampMs` or on an expiry
+does not verify. The signer refuses it by name (`malformed-timestampMs`
+on a Spend Receipt, `malformed-expiresAtMs` on a Trade Manifest,
+`malformed-expiryMs` on a Decision Token). That name is not a row of
+{{refusals}}: a verifier returns false, and the audit reports the
+object as not verified. A signer MUST refuse to sign, and a validator
+MUST reject, a value that does not match the grammar of its claim. A
+label these tables do not name is ignored. The decoded claim set of a
+Spend Receipt, an epoch checkpoint, a Trade Manifest, and a Decision
+Token keeps the labels the tables name and does not refuse the object
+for a further one. The witness inclusion payload is the exception, and
+{{CEDULON-CHECKPOINT}} states it: an unknown label there does not
+verify. A decoder may still carry a foreign label; verification does
+not act on it.
 
 Every `amount` - of a Spend Receipt, a Trade Manifest, and a
 settlement record - is a decimal integer string in the grammar
@@ -726,6 +770,13 @@ The protected header MUST be a deterministic CBOR map containing
   statement) and MUST reject a message whose `kid` does not match
   that key.
 
+A protected `crit` header (label 2) is accepted only when it is an
+array of safe integers drawn from the labels this profile understands
+and requires: `alg` (1), content type (3), and `kid` (4). Each named
+label MUST be present, and none may repeat. Any other critical label,
+or a `crit` that is not that array, is `cose-protected-header`.
+Release 0.18.0 refused every `crit` header.
+
 The unprotected header MUST be empty, and a decoder MUST refuse a
 message whose unprotected header is not an empty map, by the name
 `cose-sign1-unprotected`, rather than verify the signature and ignore
@@ -756,15 +807,870 @@ is stated once here for the COSE objects rather than left to be
 inferred from an implementation.
 
 A carried key is not an identity source and MUST NOT be used as one
-(`MUST-T4-11`). Under a pin it has exactly one effect: an object
-that verifies under the pinned key while carrying a different key is
-reported as `carried-key-mismatch`, a warning, and stays attested
-({{issuer-root}}). With no pin held it is the only key present, so
-any signature check that runs against it says the object is
-internally consistent and says nothing about who signed it; two
-issuers cannot be told apart in that state. A Trade Manifest with no
-pinned key is not checked against its carried key at all (Appendix B,
-`unauthenticated-manifest`).
+(`MUST-T4-11`). What a pin does with it depends on the object. The
+unsigned PEM is not inside the signature, so the rows are not the
+same question.
+
+| Object | What the pin checks | Carried key differs, and the signature would verify under the pin |
+|---|---|---|
+| Spend Receipt | the COSE signature under the pinned issuer key. `encoding` MUST be `cose` | Recorded in {{unsigned-surfaces}}. The receipt stays attested |
+| Epoch checkpoint, including an anchor | the COSE signature under the pinned issuer key | Recorded in {{unsigned-surfaces}}. An anchor with no usable issuer pin anchors nothing |
+| Countersignature | the COSE signature under the pinned payee key | Recorded in {{unsigned-surfaces}}. The approval stands |
+| Trade Manifest | the COSE signature under the pinned publisher key | The carried PEM, the JSON body, and `coseHex` are recorded in {{unsigned-surfaces}}. The terms and the hash grammar are the payload. With no pin that body difference is not reported |
+| Decision Token | the COSE signature under the carried key, and that key's SubjectPublicKeyInfo equals the expected key | the token does not verify |
+| Rail Extract | the signature under the carried Ed25519 key, and that key's SubjectPublicKeyInfo equals the pin | Recorded in {{unsigned-surfaces}}. The rows are not reconciled, even when the signature bytes would verify under the pin |
+| Witness receipt | the signature under the carried key, and that key's SubjectPublicKeyInfo equals the witness pin | Recorded in {{unsigned-surfaces}}. {{CEDULON-CHECKPOINT}} states the copies |
+
+On a publisher pin that is a set, the carried key is compared with
+the set, not only with the member that verified this manifest. A
+manifest signed by A, carrying key B, with the pin set `{A, B}`,
+raises no `carried-key-mismatch` and can be unconditional. Removing
+B from the set raises `carried-key-mismatch`. The issuer row above
+compares a carried key with the key that verified.
+
+An unsigned member is not inside the signed octets. The tables below
+record `ok`, the guarantee, and the finding codes for each measured
+value. A row joins members, pins, or values only where those results
+are identical, and only for the values the row names. None of these
+rows is `presented-object-malformed`. The columns are a row number,
+the object, `ok`, and the guarantee. The member, the pin, the value,
+and the codes follow the table, one entry per row.
+
+The fixture is one object at a time, and every pin other than the one
+the row names is usable. The account, the rail, and the window are
+stated, and an unconditional cell is that whole fixture. A Spend
+Receipt, an epoch checkpoint, and a Rail Extract are one settled
+receipt in its checkpoint window and a matching extract that names no
+beneficiary. An anchor is the checkpoint of the epoch before that
+window: the later receipt's `prevReceiptHash` is the earlier receipt,
+and the earlier checkpoint is the anchor. A countersignature is that
+receipt countersigned, with a payee pin. A Trade Manifest is a receipt
+that names the manifest, with a publisher pin. A witness receipt and a
+witness body are a witness list over the checkpoint, and the witness
+pin is the issuer key. `untouched` is the member the fixture signed.
+It is measured so a row is not read as the member's effect when the
+same codes appear without touching it. A parenthetical id is the
+finding's id when it is `anchor`, `manifest`, an `epoch-` id
+(`epoch-0`, `epoch-0-count`, `epoch-0-head`, `epoch-1-head`), or
+`checkpoint-chain-N` for the checkpoint chain walk. The same code with
+two ids is two findings.
+
+The rows for an unsigned member other than a Spend Receipt `claims`
+value follow.
+
+### Unsigned surfaces {#unsigned-surfaces}
+
+<!-- cedulon:generated-unsigned-surfaces -->
+
+| # | Object | ok | guarantee |
+|---|---|---|---|
+| 1 | Spend Receipt | true | conditional |
+| 2 | Spend Receipt | true | unconditional |
+| 3 | Spend Receipt | false | conditional |
+| 4 | Spend Receipt | true | conditional |
+| 5 | Spend Receipt | false | conditional |
+| 6 | Spend Receipt | true | unconditional |
+| 7 | Spend Receipt | true | conditional |
+| 8 | Spend Receipt | false | conditional |
+| 9 | Epoch checkpoint | true | conditional |
+| 10 | Epoch checkpoint | true | unconditional |
+| 11 | Epoch checkpoint | false | conditional |
+| 12 | Epoch checkpoint | true | conditional |
+| 13 | Epoch checkpoint | false | conditional |
+| 14 | Epoch checkpoint | false | conditional |
+| 15 | Epoch checkpoint | false | conditional |
+| 16 | Epoch checkpoint | false | conditional |
+| 17 | Epoch checkpoint | false | conditional |
+| 18 | Anchor | true | conditional |
+| 19 | Anchor | true | unconditional |
+| 20 | Anchor | false | conditional |
+| 21 | Anchor | false | conditional |
+| 22 | Anchor | false | conditional |
+| 23 | Anchor | false | conditional |
+| 24 | Anchor | false | conditional |
+| 25 | Countersignature | true | conditional |
+| 26 | Countersignature | true | unconditional |
+| 27 | Countersignature | true | conditional |
+| 28 | Countersignature | true | conditional |
+| 29 | Countersignature | true | conditional |
+| 30 | Countersignature | true | conditional |
+| 31 | Trade Manifest | true | conditional |
+| 32 | Trade Manifest | true | unconditional |
+| 33 | Trade Manifest | true | conditional |
+| 34 | Trade Manifest | false | conditional |
+| 35 | Trade Manifest | true | conditional |
+| 36 | Trade Manifest | true | conditional |
+| 37 | Trade Manifest | false | conditional |
+| 38 | Trade Manifest | true | unconditional |
+| 39 | Trade Manifest | true | conditional |
+| 40 | Trade Manifest | false | conditional |
+| 41 | Trade Manifest | false | conditional |
+| 42 | Trade Manifest | true | conditional |
+| 43 | Trade Manifest | true | conditional |
+| 44 | Trade Manifest | false | conditional |
+| 45 | Trade Manifest | false | conditional |
+| 46 | Rail Extract | false | conditional |
+| 47 | Rail Extract | true | unconditional |
+| 48 | Rail Extract | true | conditional |
+| 49 | Rail Extract | false | conditional |
+| 50 | Rail Extract | false | conditional |
+| 51 | Rail Extract | true | conditional |
+| 52 | Rail Extract | false | conditional |
+| 53 | Witness receipt | true | conditional |
+| 54 | Witness receipt | true | conditional |
+| 55 | Witness receipt | true | conditional |
+| 56 | Witness receipt | true | conditional |
+| 57 | Witness receipt | true | conditional |
+| 58 | Witness receipt | true | conditional |
+| 59 | Witness receipt | true | conditional |
+| 60 | Witness receipt | true | conditional |
+| 61 | Witness receipt | true | conditional |
+| 62 | Witness receipt | true | conditional |
+| 63 | Witness receipt | true | conditional |
+| 64 | Witness receipt | true | conditional |
+| 65 | Witness body | true | conditional |
+| 66 | Witness body | true | conditional |
+| 67 | Witness body | true | conditional |
+| 68 | Witness body | true | conditional |
+
+1
+: Member: `publicKeyPem`. Pin: issuer usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch`, `counterparty-unbound`.
+
+2
+: Member: `publicKeyPem`. Pin: issuer usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+3
+: Member: `publicKeyPem`. Pin: issuer none. Value: another key, absent, null, number, empty, garbage.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+4
+: Member: `publicKeyPem`. Pin: issuer none. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+5
+: Member: `publicKeyPem`. Pin: issuer unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+6
+: Member: `signature`. Pin: issuer usable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+7
+: Member: `signature`. Pin: issuer none. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+8
+: Member: `signature`. Pin: issuer unreadable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+9
+: Member: `publicKeyPem`. Pin: issuer usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch` (epoch-0), `counterparty-unbound`.
+
+10
+: Member: `publicKeyPem`, `claims`. Pin: issuer usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+11
+: Member: `publicKeyPem`. Pin: issuer none. Value: another key, absent, null, number, empty, garbage.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0).
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+12
+: Member: `publicKeyPem`, `claims`. Pin: issuer none. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+13
+: Member: `publicKeyPem`. Pin: issuer unreadable. Value: another key, absent, null, number, empty, garbage.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+14
+: Member: `publicKeyPem`, `claims`. Pin: issuer unreadable. Value: untouched.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+15
+: Member: `claims`. Pin: issuer usable. Value: receiptCount plus one, absent, null, number, empty, garbage.
+: Findings: `issuer-key-mismatch` (epoch-0), `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+16
+: Member: `claims`. Pin: issuer none. Value: receiptCount plus one, absent, null, number, empty, garbage.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0).
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+17
+: Member: `claims`. Pin: issuer unreadable. Value: receiptCount plus one, absent, null, number, empty, garbage.
+: Findings: `checkpoint-total-mismatch` (checkpoint-chain-0, epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+18
+: Member: `publicKeyPem`. Pin: issuer usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch` (anchor), `counterparty-unbound`.
+
+19
+: Member: `publicKeyPem`, `claims`. Pin: issuer usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+20
+: Member: `publicKeyPem`. Pin: issuer none. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+21
+: Member: `publicKeyPem`. Pin: issuer unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+22
+: Member: `claims`. Pin: issuer usable. Value: receiptCount plus one, absent, null, number, empty, garbage.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `issuer-key-mismatch` (anchor), `receipt-chain-break`.
+: Warnings: `counterparty-unbound`.
+
+23
+: Member: `claims`. Pin: issuer none. Value: receiptCount plus one, absent, null, number, empty, garbage, untouched.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`, `unauthenticated-issuer` (anchor).
+
+24
+: Member: `claims`. Pin: issuer unreadable. Value: receiptCount plus one, absent, null, number, empty, garbage, untouched.
+: Findings: `checkpoint-head-mismatch` (epoch-1-head), `checkpoint-total-mismatch` (checkpoint-chain-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+25
+: Member: `payeePublicKeyPem`. Pin: payee usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch`, `counterparty-unbound`.
+
+26
+: Member: `payeePublicKeyPem`. Pin: payee usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+27
+: Member: `payeePublicKeyPem`. Pin: payee none. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `countersign-bad`, `unauthenticated-countersigner`.
+
+28
+: Member: `payeePublicKeyPem`. Pin: payee none. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-countersigner`.
+
+29
+: Member: `payeePublicKeyPem`. Pin: payee unreadable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `countersign-bad`, `countersign-missing`.
+
+30
+: Member: `payeePublicKeyPem`. Pin: payee unreadable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `countersign-key-mismatch`, `countersign-missing`.
+
+31
+: Member: `publicKeyPem`. Pin: publisher usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `carried-key-mismatch` (manifest), `counterparty-unbound`.
+
+32
+: Member: `publicKeyPem`, `body`, `coseHex`. Pin: publisher usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+33
+: Member: `publicKeyPem`. Pin: publisher none. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-manifest` (manifest).
+
+34
+: Member: `publicKeyPem`. Pin: publisher unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`.
+
+35
+: Member: `body`. Pin: publisher usable. Value: amount 2, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `manifest-body-mismatch` (manifest).
+
+36
+: Member: `body`. Pin: publisher none. Value: amount 2, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-manifest` (manifest).
+
+37
+: Member: `body`. Pin: publisher unreadable. Value: amount 2, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`.
+
+38
+: Member: `signature`. Pin: publisher usable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+39
+: Member: `signature`. Pin: publisher none. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-manifest` (manifest).
+
+40
+: Member: `signature`. Pin: publisher unreadable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`.
+
+41
+: Member: `coseHex`. Pin: publisher usable. Value: other text, absent, null, number, empty, garbage, signed by another key.
+: Findings: `manifest-key-mismatch` (manifest).
+: Warnings: `counterparty-unbound`, `manifest-covers-no-receipt` (manifest).
+
+42
+: Member: `coseHex`. Pin: publisher none. Value: other text, absent, null, number, empty, garbage, signed by another key.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `manifest-covers-no-receipt` (manifest), `unauthenticated-manifest` (manifest).
+
+43
+: Member: `coseHex`. Pin: publisher none. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-manifest` (manifest).
+
+44
+: Member: `coseHex`. Pin: publisher unreadable. Value: other text, absent, null, number, empty, garbage, signed by another key.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`, `manifest-covers-no-receipt` (manifest).
+
+45
+: Member: `coseHex`. Pin: publisher unreadable. Value: untouched.
+: Findings: `trust-key-unreadable` (manifest).
+: Warnings: `counterparty-unbound`.
+
+46
+: Member: `publicKeyPem`. Pin: rail usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: `extract-key-mismatch`.
+: Warnings: `counterparty-unbound`, `settlement-comparison-skipped`.
+
+47
+: Member: `publicKeyPem`, `signature`. Pin: rail usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`.
+
+48
+: Member: `publicKeyPem`. Pin: rail none. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-extract`.
+
+49
+: Member: `publicKeyPem`. Pin: rail unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+50
+: Member: `signature`. Pin: rail usable. Value: other text, absent, null, number, empty, garbage.
+: Findings: `extract-key-mismatch`.
+: Warnings: `counterparty-unbound`, `settlement-comparison-skipped`.
+
+51
+: Member: `signature`. Pin: rail none. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-extract`.
+
+52
+: Member: `signature`. Pin: rail unreadable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+53
+: Member: `issuerPublicKeyPem`. Pin: witness usable. Value: another key, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+54
+: Member: `issuerPublicKeyPem`, `statementHash`, `index`, `treeHead`, `alg`, `treeSize`. Pin: witness usable. Value: untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+55
+: Member: `issuerPublicKeyPem`. Pin: witness none, unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+56
+: Member: `statementHash`, `treeHead`. Pin: witness usable. Value: another hash, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+57
+: Member: `statementHash`, `treeHead`, `leafHash`. Pin: witness none, unreadable. Value: another hash, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+58
+: Member: `index`. Pin: witness usable. Value: plus one, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+59
+: Member: `index`. Pin: witness none, unreadable. Value: plus one, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+60
+: Member: `alg`. Pin: witness usable. Value: other text, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+61
+: Member: `alg`. Pin: witness none, unreadable. Value: other text, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+62
+: Member: `treeSize`. Pin: witness usable. Value: plus three, absent, null, number, empty, garbage.
+: Findings: -.
+: Warnings: `checkpoint-not-anchored` (epoch-0), `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+63
+: Member: `treeSize`. Pin: witness none, unreadable. Value: plus three, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+64
+: Member: `leafHash`. Pin: witness usable. Value: another hash, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+65
+: Member: `publicKeyPem`. Pin: witness usable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+66
+: Member: `publicKeyPem`. Pin: witness none, unreadable. Value: another key, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+67
+: Member: `claims`. Pin: witness usable. Value: receiptCount plus one, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `witness-inclusion-not-exercised`.
+
+68
+: Member: `claims`. Pin: witness none, unreadable. Value: receiptCount plus one, absent, null, number, empty, garbage, untouched.
+: Findings: -.
+: Warnings: `counterparty-unbound`, `unauthenticated-witness`, `witness-inclusion-not-exercised`.
+
+<!-- /cedulon:generated-unsigned-surfaces -->
+
+A Spend Receipt `claims` value is not one of those rows. Each claim
+is measured on its own: a value that stays inside that claim's
+grammar, a value outside it, a missing member, and a `claims` value
+that is not the signed object do not share a result just because they
+share a name. The fixture is that same receipt. The columns, and the
+list after the table, are the same shape as {{unsigned-surfaces}}.
+
+### Spend Receipt claims {#claims-results}
+
+<!-- cedulon:generated-claims-rows -->
+
+| # | Object | ok | guarantee |
+|---|---|---|---|
+| 1 | Spend Receipt | false | unconditional |
+| 2 | Spend Receipt | false | unconditional |
+| 3 | Spend Receipt | false | unconditional |
+| 4 | Spend Receipt | false | unconditional |
+| 5 | Spend Receipt | false | unconditional |
+| 6 | Spend Receipt | false | unconditional |
+| 7 | Spend Receipt | false | unconditional |
+| 8 | Spend Receipt | false | unconditional |
+| 9 | Spend Receipt | false | unconditional |
+| 10 | Spend Receipt | false | unconditional |
+| 11 | Spend Receipt | false | unconditional |
+| 12 | Spend Receipt | false | unconditional |
+| 13 | Spend Receipt | false | unconditional |
+| 14 | Spend Receipt | false | unconditional |
+| 15 | Spend Receipt | false | unconditional |
+| 16 | Spend Receipt | false | unconditional |
+| 17 | Spend Receipt | false | unconditional |
+| 18 | Spend Receipt | false | unconditional |
+| 19 | Spend Receipt | false | conditional |
+| 20 | Spend Receipt | false | conditional |
+| 21 | Spend Receipt | false | conditional |
+| 22 | Spend Receipt | false | conditional |
+| 23 | Spend Receipt | false | conditional |
+| 24 | Spend Receipt | false | conditional |
+| 25 | Spend Receipt | false | conditional |
+| 26 | Spend Receipt | false | conditional |
+| 27 | Spend Receipt | false | conditional |
+| 28 | Spend Receipt | false | conditional |
+| 29 | Spend Receipt | false | conditional |
+| 30 | Spend Receipt | false | conditional |
+| 31 | Spend Receipt | false | conditional |
+| 32 | Spend Receipt | false | conditional |
+| 33 | Spend Receipt | false | conditional |
+| 34 | Spend Receipt | false | conditional |
+| 35 | Spend Receipt | false | conditional |
+| 36 | Spend Receipt | false | conditional |
+| 37 | Spend Receipt | false | conditional |
+| 38 | Spend Receipt | false | conditional |
+| 39 | Spend Receipt | false | conditional |
+| 40 | Spend Receipt | false | conditional |
+| 41 | Spend Receipt | false | conditional |
+| 42 | Spend Receipt | false | conditional |
+| 43 | Spend Receipt | false | conditional |
+| 44 | Spend Receipt | false | conditional |
+| 45 | Spend Receipt | false | conditional |
+| 46 | Spend Receipt | false | conditional |
+| 47 | Spend Receipt | false | conditional |
+| 48 | Spend Receipt | false | conditional |
+| 49 | Spend Receipt | false | conditional |
+| 50 | Spend Receipt | false | conditional |
+| 51 | Spend Receipt | false | conditional |
+| 52 | Spend Receipt | false | conditional |
+| 53 | Spend Receipt | false | conditional |
+| 54 | Spend Receipt | false | conditional |
+| 55 | Spend Receipt | false | conditional |
+| 56 | Spend Receipt | false | conditional |
+| 57 | Spend Receipt | false | conditional |
+| 58 | Spend Receipt | false | conditional |
+| 59 | Spend Receipt | false | conditional |
+| 60 | Spend Receipt | false | conditional |
+| 61 | Spend Receipt | false | conditional |
+| 62 | Spend Receipt | false | conditional |
+
+1
+: Member: `amount`. Pin: issuer usable. Value: 2, number, leading zero, empty, null, other text, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+2
+: Member: `currency`. Pin: issuer usable. Value: EUR, usd, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+3
+: Member: `payer`. Pin: issuer usable. Value: other, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+4
+: Member: `payee`. Pin: issuer usable. Value: other, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+5
+: Member: `nonce`. Pin: issuer usable. Value: other, short, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+6
+: Member: `timestampMs`. Pin: issuer usable. Value: inside the window, string, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+7
+: Member: `policyHash`, `prevReceiptHash`. Pin: issuer usable. Value: another hash.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+8
+: Member: `policyHash`. Pin: issuer usable. Value: uppercase, abcd, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-policy-hash`, `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+9
+: Member: `manifestHash`. Pin: issuer usable. Value: hash and noManifest stays true, hash and noManifest false.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+10
+: Member: `manifestHash`. Pin: issuer usable. Value: other text, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+11
+: Member: `noManifest`. Pin: issuer usable. Value: false, text, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+12
+: Member: `extra`. Pin: issuer usable. Value: added.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+13
+: Member: `x402PaymentRef`. Pin: issuer usable. Value: other ref, empty, number, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+14
+: Member: `x402PaymentRef`. Pin: issuer usable. Value: null.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settled-without-ref`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+15
+: Member: `outcome`. Pin: issuer usable. Value: aborted, other text, null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+16
+: Member: `prevReceiptHash`. Pin: issuer usable. Value: other text, uppercase, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+17
+: Member: `claims`. Pin: issuer usable. Value: absent, null, number, empty, text, true, array.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+18
+: Member: `claims`. Pin: issuer usable. Value: empty object.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`.
+
+19
+: Member: `amount`. Pin: issuer none. Value: 2.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-mismatch`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+20
+: Member: `amount`. Pin: issuer none. Value: number, leading zero, empty, null, other text, absent.
+: Findings: `malformed-amount` (epoch-0), `receipt-chain-break`, `settlement-mismatch`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+21
+: Member: `currency`. Pin: issuer none. Value: EUR, usd, null, absent.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-mismatch`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+22
+: Member: `payer`. Pin: issuer none. Value: other, null, absent.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+23
+: Member: `payee`. Pin: issuer none. Value: other, absent.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+24
+: Member: `nonce`. Pin: issuer none. Value: other, short, absent.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+25
+: Member: `timestampMs`. Pin: issuer none. Value: inside the window, string.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+26
+: Member: `timestampMs`. Pin: issuer none. Value: null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `receipt-chain-break`, `window-coverage`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+27
+: Member: `policyHash`. Pin: issuer none. Value: another hash.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+28
+: Member: `policyHash`. Pin: issuer none. Value: uppercase, abcd, null, absent.
+: Findings: `malformed-policy-hash`, `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+29
+: Member: `manifestHash`. Pin: issuer none. Value: hash and noManifest stays true, hash and noManifest false.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+30
+: Member: `manifestHash`. Pin: issuer none. Value: other text, absent.
+: Findings: `malformed-manifest-hash`, `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+31
+: Member: `noManifest`. Pin: issuer none. Value: false, text, absent.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+32
+: Member: `extra`. Pin: issuer none. Value: added.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+33
+: Member: `x402PaymentRef`. Pin: issuer none. Value: other ref, empty, number, absent.
+: Findings: `receipt-chain-break`, `receipt-without-settlement`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+34
+: Member: `x402PaymentRef`. Pin: issuer none. Value: null.
+: Findings: `receipt-chain-break`, `receipt-without-settlement`, `settled-without-ref`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+35
+: Member: `outcome`. Pin: issuer none. Value: aborted.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+36
+: Member: `outcome`. Pin: issuer none. Value: other text, null, absent.
+: Findings: `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+37
+: Member: `prevReceiptHash`. Pin: issuer none. Value: another hash.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+38
+: Member: `prevReceiptHash`. Pin: issuer none. Value: other text, uppercase, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `malformed-prev-receipt-hash`, `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+39
+: Member: `claims`. Pin: issuer none. Value: absent, null, number, empty, text, true, array.
+: Findings: `receipt-chain-break`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+40
+: Member: `claims`. Pin: issuer none. Value: empty object.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt`, `window-coverage`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+41
+: Member: `amount`. Pin: issuer unreadable. Value: 2.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+42
+: Member: `amount`. Pin: issuer unreadable. Value: number, leading zero, empty, null, other text, absent.
+: Findings: `malformed-amount` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+43
+: Member: `currency`. Pin: issuer unreadable. Value: EUR, usd, null, absent.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+44
+: Member: `payer`. Pin: issuer unreadable. Value: other, null, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+45
+: Member: `payee`. Pin: issuer unreadable. Value: other, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+46
+: Member: `nonce`. Pin: issuer unreadable. Value: other, short, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+47
+: Member: `timestampMs`. Pin: issuer unreadable. Value: inside the window, string.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+48
+: Member: `timestampMs`. Pin: issuer unreadable. Value: null, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+49
+: Member: `policyHash`. Pin: issuer unreadable. Value: another hash.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+50
+: Member: `policyHash`. Pin: issuer unreadable. Value: uppercase, abcd, null, absent.
+: Findings: `malformed-policy-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+51
+: Member: `manifestHash`. Pin: issuer unreadable. Value: hash and noManifest stays true, hash and noManifest false.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+52
+: Member: `manifestHash`. Pin: issuer unreadable. Value: other text, absent.
+: Findings: `malformed-manifest-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+53
+: Member: `noManifest`. Pin: issuer unreadable. Value: false, text, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+54
+: Member: `extra`. Pin: issuer unreadable. Value: added.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+55
+: Member: `x402PaymentRef`. Pin: issuer unreadable. Value: other ref, empty, number, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+56
+: Member: `x402PaymentRef`. Pin: issuer unreadable. Value: null.
+: Findings: `settled-without-ref`, `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+57
+: Member: `outcome`. Pin: issuer unreadable. Value: aborted.
+: Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+58
+: Member: `outcome`. Pin: issuer unreadable. Value: other text, null, absent.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+59
+: Member: `prevReceiptHash`. Pin: issuer unreadable. Value: another hash.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+60
+: Member: `prevReceiptHash`. Pin: issuer unreadable. Value: other text, uppercase, absent.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `malformed-prev-receipt-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+61
+: Member: `claims`. Pin: issuer unreadable. Value: absent, null, number, empty, text, true, array.
+: Findings: `settlement-without-receipt`, `trust-key-unreadable`.
+: Warnings: `counterparty-unbound`.
+
+62
+: Member: `claims`. Pin: issuer unreadable. Value: empty object.
+: Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage`.
+: Warnings: `counterparty-unbound`.
+
+<!-- /cedulon:generated-claims-rows -->
+
+With no pin held, a Spend Receipt, an epoch checkpoint, or a Rail
+Extract is checked against the key it carries: the check says the
+object is internally consistent and says nothing about who signed it.
+A Trade Manifest with no pinned key is not checked against its carried
+key at all, nor is its content type read ({{finding-code-table}}, `unauthenticated-manifest`). The
+terms, the acceptance hash, and a manifest `payee` that an audit
+compares are still the COSE payload, not a JSON body that differs from
+it (`MUST-T4-2`).
 
 ### The presented form {#presented-form}
 
@@ -780,29 +1686,49 @@ fixed here. A presented object is a JSON object, encoded as in
 | Trade Manifest | `body`, `signature`, `publicKeyPem`, `encoding`, `coseHex` |
 | Decision Token | `claims`, `publicKeyPem`, `encoding`, `coseHex` |
 | Rail Extract | `body`, `signature`, `publicKeyPem` ({{rail-extract}}) |
+| Witness receipt | `statementHash`, `index`, `treeHead`, `issuerPublicKeyPem`, `coseHex`; on a five-entry payload also `alg` and `treeSize`; optionally `checkpoint`, `inclusionProof`, and `leafHash` ({{CEDULON-CHECKPOINT}}) |
 
 - `claims` and `body` carry the decoded claim set as a JSON object
   whose member names are the claim names of {{receipt-labels}}; a
   `tstr` is a JSON string, a `uint` a JSON number, a `bool` a JSON
   boolean, `null` JSON null, and the `totals` map a JSON object of
-  strings. No claim of these claim sets is a byte string, so none is
+  strings. A Trade Manifest does not write `ap2MandateHash` when the
+  CBOR value is null: that member is omitted from the presented JSON
+  ({{trade-manifest}}). No claim of these claim sets is a byte string, so none is
   written in JSON: a byte string such as `deliveredHash` exists only
   inside the COSE octets that carry it.
 - `coseHex`, and `counterCoseHex` for the countersignature of
   {{countersign}}, are the COSE_Sign1 octets in lowercase
   hexadecimal. For an object in the COSE encoding these octets are
   the signed object; `claims` or `body` MUST equal the claim set
-  decoded from them (`MUST-T4-2`).
+  decoded from them (`MUST-T4-2`). A Spend Receipt or an epoch
+  checkpoint does not verify when the presented claims differ from
+  that map. A Spend Receipt `claims` value that is not an object does
+  not verify either. A Trade Manifest does not: a presented `body` that
+  differs, while the COSE signature verifies under the publisher pin,
+  is the warning `manifest-body-mismatch`, the manifest stays
+  attributed, and the terms are the payload. With no pin that
+  difference is not reported.
 - `signature` is the signature in base64 with padding, the alphabet
   of {{RFC4648}} Section 4. For a Spend Receipt or a Trade Manifest
   it is the signature carried in its COSE_Sign1 octets.
 - `publicKeyPem` and `payeePublicKeyPem` are SubjectPublicKeyInfo
   PEM, carried and never an identity source (above).
-- `encoding` is `"cose"`. A Spend Receipt in any other encoding, such
-  as the JSON encoding the companion implementation offered before
-  this profile, is outside it: it does not verify under this document
-  (`MUST-T4-1`), so it covers no settlement (`MUST-T4-10`). The
-  reference implementation refuses it by the name `receipt-not-cose`.
+- `encoding` is an acceptance condition of a Spend Receipt only. It
+  MUST be `"cose"`. Any other value, or a missing `encoding`, does not
+  verify (`MUST-T4-1`): the audit reports `receipt-chain-break` with
+  the name `receipt-not-cose`, and the receipt covers no settlement
+  (`MUST-T4-10`). The JSON encoding the companion implementation
+  offered before this profile is that case. An epoch checkpoint, a
+  Trade Manifest, and a Decision Token do not read `encoding`. A
+  missing value or `"json"` beside a `coseHex` that verifies does not,
+  by itself, refuse those objects.
+- A copy of the signature placed beside the COSE octets is not an
+  acceptance condition of verification. Unpadded base64 still verifies.
+  Departure from this presented form is a separate report and does
+  not, by itself, decide the signature. `inclusionProof` is a member
+  of the witness receipt. It is not a field of the Spend Receipt, and
+  a proof carried on a Spend Receipt is not read.
 
 A member this table does not name carries no meaning a verifier may
 act on.
@@ -813,7 +1739,12 @@ otherwise conforming input within 65536 octets of encoded CBOR, 16
 levels of nesting below the outermost item, 4096 elements in an array
 or pairs in a map, and 16384 octets in a single string MUST NOT be
 refused solely because of resource bounds, and a verifier MAY refuse
-one beyond any of them. The floor does not make an input conforming:
+one beyond any of them. The four limits apply separately to the
+outer COSE_Sign1 and to the payload map. The payload is a CBOR byte
+string, and that byte string is itself subject to the 16384-octet
+string limit, so a payer text of 16383 octets can make the payload
+byte string exceed 16384 and return `cbor-too-large` while the whole
+COSE object is still under 65536. The floor does not make an input conforming:
 one within it that another rule of this document refuses (Appendix B)
 is refused all the same. The reference implementation decodes up to
 these numbers and refuses beyond them, by the names `cbor-too-large`
@@ -856,7 +1787,10 @@ Three notes on the boundary of that reference:
   this reason reports the input as failing verification with the
   refusal named beside the verdict; it does not crash. No field defined
   by this document may contain a lone surrogate, so a conforming
-  document never reaches this rule.
+  document never reaches this rule. A high surrogate that is the last
+  code unit of a string is a lone surrogate (`lone-surrogate`). The
+  reference implementation used to accept that case, because a read
+  past the end is not a low surrogate.
 
 - {{RFC8785}} defines no encoding for an integer outside the IEEE 754
   double range. No document defined here carries one: every amount and
@@ -950,8 +1884,10 @@ the identifier consumed on the first settlement attempt
 A party that accepts a Decision Token MUST reject it if the
 signature fails, if `kid` does not match a configured PDP key, if
 the content type is not `application/cedulon-decision+cbor`, if
-the decoded claim map does not match the presented claims, or if
-`expiryMs` is in the past (`MUST-T6-5`).
+the decoded claim map does not match the presented claims, if
+`requestHash` or `policyHash` is not 64 lowercase hexadecimal
+characters, or if `expiryMs` is in the past (`MUST-T6-5`). An empty
+`requestHash` does not verify at the exact expiry instant.
 
 # Rail Extract Profile {#rail-extract}
 
@@ -977,8 +1913,9 @@ are stated in JSON terms.
 A record MAY carry a `beneficiary` member (string). A rail that can
 resolve a payment reference to the party credited declares it there;
 when present, it is compared against the payee of the receipt that
-names the same `ref`, and a difference is reported
-(`beneficiary-mismatch`). Resolving a reference to a beneficiary is a
+names the same `ref` on a singular local match, and a difference is reported
+(`beneficiary-mismatch`). A repeated-ref aggregate and the carried
+match at a window edge do not compare `beneficiary`. Resolving a reference to a beneficiary is a
 feature of the rail's own system: this profile does not assume it,
 and measures it only when the rail declares it.
 
@@ -986,7 +1923,7 @@ and measures it only when the rail declares it.
 
 An extract is scoped to one account identifier, one rail identifier,
 and one half-open time window `[windowStartMs, windowEndMs)`. The
-signed body is one JSON document with exactly this shape:
+signed body is one JSON document with at least these members:
 
 | Member | JSON type |
 |---|---|
@@ -1001,8 +1938,20 @@ All six named members except `clockSkewMs` MUST be present; a body
 missing one, or a record renaming a core member, MUST be refused by
 name at both ends - by the signer before it signs and by the verifier
 before it checks a signature - so a malformed extract is the same
-refusal on both sides rather than a signature verdict. Additional
-members beyond these are the rail's to add, as with records.
+refusal on both sides rather than a signature verdict. That named
+body refusal is what a readable rail pin reports. A missing outer
+object, an outer value `0`, and an outer value `""` take the absence
+path. An outer value `[]` is `presented-object-malformed`. With no
+pin, a body that omits `accountId` is not well-formed. The named
+refusal is `missing-extract-accountId`, the comparison is skipped,
+the audit does not emit `extract-scope-mismatch`, and the scope
+record does not name `accountId`. A broken signature under
+an unreadable rail pin still measures the rows and can report
+`trust-key-unreadable` and `settlement-without-receipt`. Additional
+members beyond these are the rail's to add, as with records. The
+table is the required members plus the optional `clockSkewMs`. An
+extra member is not a refusal. It is inside the canonical JSON the
+signature covers.
 
 The integer-valued members - `windowStartMs`, `windowEndMs`, each
 record's `timestampMs`, and `clockSkewMs` - MUST be integers of
@@ -1024,11 +1973,16 @@ verifier could check the other.
 `clockSkewMs`, when present, declares the boundary allowance the
 verifier applies at this window's edges during reconciliation
 ({{reconciliation}}); when absent, the profile default of 300000
-milliseconds (five minutes) applies. A timestamp is within the
-allowance of an edge when its distance from the nearest instant
-inside the window, which runs from `windowStartMs` inclusive to
-`windowEndMs` exclusive, is less than `clockSkewMs`; an allowance of
-zero defers nothing.
+milliseconds (five minutes) applies. The window runs from
+`windowStartMs` inclusive to `windowEndMs` exclusive. An unmatched
+timestamp t is inside the allowance when `clockSkewMs` is positive
+and either t < windowStartMs + clockSkewMs or t >= windowEndMs -
+clockSkewMs. There is no far-side cap: a row an hour after
+`windowEndMs` is inside the closing predicate when the allowance is
+1, and it is also `extract-scope-mismatch` because it is outside the
+declared window. An allowance of zero defers nothing, so a timestamp
+equal to `windowEndMs` is outside the window and is not
+`boundary-deferred`.
 
 ## Authentication
 
@@ -1048,8 +2002,13 @@ A signature on an extract proves internal consistency, not origin: a
 key generated by whoever produced the object verifies against itself.
 The verifier therefore MUST obtain the rail's public key out of band
 and MUST verify the extract signature against that key (`MUST-T10-8`).
-A key the extract carries is not that key: it is neither the rail's
-identity nor a fallback for one the verifier did not obtain. Where no
+For a Rail Extract that check is the one in the table of
+{{presentation}}: the signature is verified under the key the extract
+carries, and that key's SubjectPublicKeyInfo MUST equal the pin. A
+carried key that differs does not verify, even when the signature
+bytes would verify under the pin. A key the extract carries is neither
+the rail's identity nor a fallback for one the verifier did not
+obtain. Where no
 such key is held, the carried key is the only key present, so the
 signature check that runs against it says the extract is internally
 consistent and says nothing about who produced it, and the verifier
@@ -1063,6 +2022,15 @@ presented in a different envelope still compares equal
 the verifier's own configuration, not evidence about the extract, and
 MUST be reported as `trust-key-unreadable` rather than as a key
 mismatch.
+
+The signature check uses the key the extract carries, and only an
+Ed25519 key. PEM and a bare base64 SubjectPublicKeyInfo of the same
+key are one key (`MUST-T10-9`). A carried key whose
+SubjectPublicKeyInfo differs from the pin does not verify: the
+finding is `extract-key-mismatch`, the rows are not reconciled
+(`MUST-T10-20`), and that result stands even when the signature
+bytes would verify under the pin. A key that is not Ed25519 does
+not verify.
 
 What a verifier emits for an extract it cannot authenticate depends on
 whether it stated an expectation. With no pinned key the verifier has
@@ -1092,7 +2060,11 @@ MUST also check the extract against that expectation and MUST fail
 closed when the extract does not cover it (`MUST-T10-11`). An extract
 for another account or rail, or one whose window does not span the
 period under audit, cannot support a completeness claim about that
-period.
+period. An expected window is two safe integers with the start
+strictly before the end. Any other pair, including null, empty text,
+NaN, or a reversed interval, is `extract-scope-mismatch` and the
+audit fails. It is not an absent window and it is not an
+unconditional guarantee. Both ends omitted is the absent case.
 
 A verifier that has not stated the period under audit MUST emit `unstated-audit-window` and MUST treat the guarantee as
 conditional (`MUST-T10-15`), whatever else verifies.
@@ -1182,7 +2154,10 @@ object whose carried key was swapped stays attested: the swap is
 reported (`carried-key-mismatch`, a warning) and MUST NOT move the
 object out of the attested set or change the verdict, on the same
 reasoning as {{countersign}} - a surface the signature does not cover
-must not be able to manufacture a negative result. Second, an object
+must not be able to manufacture a negative result. A direct check
+that returns false when the carried SubjectPublicKeyInfo differs
+from the pin, without asking the pin, is not this table. The audit
+follows the table: it verifies under the pin and keeps the object. Second, an object
 that claims the pin, by its carried key or its `kid`, but does not
 verify under it is excluded from the attested set and MUST still be
 walked and named - for a receipt, `receipt-chain-break` with a
@@ -1233,6 +2208,19 @@ that failed to verify, or verified under some other key, is discarded
 under {{countersign}} and leaves the expectation open exactly as a
 missing one does. The discarded object itself is a warning, never a failure of the
 receipt it rode beside; {{countersign}} states the invariant.
+Where the pinned payee key can be read, the verifier tries that key
+first. A countersignature that verifies under the pin stays
+approval when the carried PEM was rewritten: the rewrite is
+`carried-key-mismatch`, the guarantee is conditional because of that
+warning, and `countersign-missing` does not open, so the receipt
+stays in the approved set. A signature that fails the pin and
+verifies under the carried key is `countersign-key-mismatch` and is
+not approval. A signature that fails both is `countersign-bad`.
+When the pin cannot be read, the carried key is what is tried. That
+is not reported as `trust-key-unreadable`. A signature that verifies
+under the carried key is `countersign-key-mismatch`, one that does
+not is `countersign-bad`, and `countersign-missing` stays open either
+way ({{unsigned-surfaces}}).
 
 ## The decision root {#decision-root}
 
@@ -1255,9 +2243,28 @@ this requirement.
 
 A pinned manifest key the verifier cannot decode is a fault in its
 own configuration and MUST be reported as `trust-key-unreadable`
-rather than as a mismatch, on the same terms as `MUST-T4-11`. A
-manifest that does not verify against a readable pin MUST be
-reported as `manifest-key-mismatch` and MUST fail the audit.
+rather than as a mismatch, on the same terms as `MUST-T4-11`. Under a
+pin that cannot be read, the terms and the hash grammar continue to
+be read from the payload. A `coseHex` that is missing, null, or not
+hex leaves this report in place; it is not
+`presented-object-malformed`. A named refusal of that `coseHex` is
+named in the detail. A
+manifest whose COSE signature does not verify against a readable
+pin MUST be reported as `manifest-key-mismatch` and MUST fail the
+audit. A named refusal of that object is the same code, and the
+refusal is named in the detail. A signature that does verify, while the unsigned PEM differs,
+is `carried-key-mismatch` and the manifest stays attributed
+({{presentation}}). A signature that does verify, while the presented
+body differs from the decoded payload, is `manifest-body-mismatch`,
+a warning: the manifest stays attributed and the terms are the
+payload. With no pin, amount, currency, expiry, payee and
+`acceptanceCriteriaHash` are read from the COSE payload, and that
+body difference is not reported, nor is its content type read. The
+hash grammar of `acceptanceCriteriaHash` and `ap2MandateHash` is that
+payload. It is not checked when the payload does not decode, or when
+a stated publisher pin refuses the manifest. A JSON body
+that differs from that payload does not raise `manifest-terms-mismatch`
+or `delivery-mismatch`.
 
 A verifier presented with a Trade Manifest MUST compare
 the manifest hash to the `manifestHash` of the receipts presented to
@@ -1353,7 +2360,10 @@ nobody made is conditional (`MUST-T11-12`).
 ## Verification algorithm {#verification}
 
 A verifier MUST perform all of these steps and MUST report every
-finding they produce (`MUST-T10-1`). They are numbered
+finding they produce (`MUST-T10-1`), with one exception stated in
+step 6: the receipt-chain walk reports only the first break. Two
+receipts the links cannot place produce one `receipt-chain-break`.
+The steps are numbered
 for reference, not to require an evaluation order: no step
 short-circuits another, and an implementation may evaluate them in any
 order that produces the same set of findings.
@@ -1426,7 +2436,11 @@ not a fallback (`MUST-T4-11`), so the anchor checkpoint anchors
 nothing, the chain is walked from its genesis, and the condition is
 reported as `unauthenticated-issuer`, identified by `anchor`. A
 stated issuer pin that cannot be read likewise leaves it unused.
-Under a usable pin, one that does not verify is `issuer-key-mismatch`,
+An uppercase `coseHex` anchor under a readable pin is a decoder
+refusal, `checkpoint-total-mismatch` identified by `anchor` together
+with `hex-not-lowercase`, not `issuer-key-mismatch`. The chain breaks
+only when it depends on the ignored anchor. A pinless unnecessary
+anchor on a genesis chain does not break it. Under a usable pin, one that does not verify is `issuer-key-mismatch`,
 identified by `anchor`, and anchors nothing; and because the lowest
 epoch is taken in the working set, which under that pin is the
 attested set, a checkpoint that does not answer
@@ -1459,7 +2473,18 @@ identifiers are not an interoperability surface.
    the verifier MUST report that the caller-supplied list disagrees
    with the extract, and MUST still reconcile the extract. The
    identifier `extract-settlement-mismatch` SHOULD be used for this
-   condition in diagnostic output.
+   condition in diagnostic output. Two rows are the same row when the
+   JSON array of `ref`, amount, currency, and `timestampMs` is the
+   same. A U+0000 inside one field does not join the fields, so two
+   rows that differ only by where that character sits are not equal.
+   An empty caller list beside an extract that carries rows is
+   `extract-settlement-mismatch`: the lists differ, and the audit
+   continues on the extract. A non-empty caller list on the
+   MCP `cedulon_audit` entry is the early refusal
+   `extra-settlements-with-extract` and does not reach this step.
+   An empty `extraSettlements` list is accepted and is not that
+   refusal.
+   `audit()` with any other list continues on the extract.
 2. Verify the extract signature against the out-of-band rail key
    (`MUST-T10-8`, `MUST-T10-9`). If no key is pinned, the check that
    runs is against the key the extract carries, which establishes
@@ -1472,9 +2497,11 @@ identifiers are not an interoperability surface.
    pinned and cannot be decoded, the verifier MUST report that the
    pinned key is unreadable. The identifier `trust-key-unreadable`
    SHOULD be used for this condition. If a key is pinned and the
-   signature does not verify against it, or verifies against a
-   different key, the verifier MUST report that the extract is not
-   signed by the pinned key. The identifier `extract-key-mismatch`
+   signature does not verify under the carried Ed25519 key, or that
+   key's SubjectPublicKeyInfo differs from the pin, the verifier MUST
+   report that the extract is not signed by the pinned key. This
+   stands even when the signature bytes would verify under the pin.
+   The identifier `extract-key-mismatch`
    SHOULD be used for this condition. The rows of an extract the pin
    refused are not reconciled against the receipts, and no settlement
    finding is read out of that document (`MUST-T10-20`); the
@@ -1521,10 +2548,8 @@ identifiers are not an interoperability surface.
    Where a countersignature is present,
    {{payee-root}} governs what it establishes (`MUST-T4-13`,
    `MUST-T4-14`). Where a Trade Manifest is presented, {{manifest-root}}
-   governs it (`MUST-T4-15`): with no publisher key pinned the verifier
-   reports `unauthenticated-manifest` and the guarantee is conditional;
-   with a pin that cannot be read, `trust-key-unreadable`; with a pin
-   the manifest does not answer to, `manifest-key-mismatch`; and with
+   governs it (`MUST-T4-15`). The carried key, the presented body, and
+   `coseHex` under each pin state are {{unsigned-surfaces}}. With
    a manifest that no presented receipt references,
    `manifest-covers-no-receipt` (`MUST-T4-17`). A receipt that names
    the manifest but departs from its amount, currency, expiry or,
@@ -1533,7 +2558,9 @@ identifiers are not an interoperability surface.
    pinned the comparison runs over the attested receipts and the
    departure fails the audit, and with no usable issuer key it is a
    warning over the presented receipts and does not by itself fail
-   the audit (`MUST-T8-9`). An audit
+   the audit (`MUST-T8-9`). A receipt with `noManifest` true is not
+   compared for terms or for delivery, even when `manifestHash` is
+   filled and no issuer pin is held. An audit
    presented with no Trade Manifest is not made conditional by this
    step.
 5. Scope the receipts. Membership follows the ref binding first: a
@@ -1548,10 +2575,12 @@ identifiers are not an interoperability surface.
    declared allowance applies ({{rail-extract}}). The window is
    half-open, from `windowStartMs` inclusive to `windowEndMs`
    exclusive, and a `timestampMs` t is within `clockSkewMs` of an
-   edge when its distance from the nearest instant inside the window
-   is less than `clockSkewMs`: t < windowStartMs + clockSkewMs at the
-   opening edge, t >= windowEndMs - clockSkewMs at the closing edge.
-   An allowance of zero defers nothing. An unmatched
+   edge by the predicates in {{rail-extract}}: t < windowStartMs +
+   clockSkewMs at the opening edge, t >= windowEndMs - clockSkewMs at
+   the closing edge, with no far-side cap.
+   An allowance of zero defers nothing: a timestamp equal to
+   `windowEndMs` is `extract-scope-mismatch` and, when unmatched,
+   `settlement-without-receipt`, not `boundary-deferred`. An unmatched
    settled receipt, and an unmatched settlement record, within
    `clockSkewMs` of either edge are reported as `boundary-deferred`,
    a warning, rather than as step 8's completeness findings. The rail
@@ -1559,23 +2588,36 @@ identifiers are not an interoperability surface.
    settlement on one side of an edge and its receipt on the other,
    and two honest clocks can also disagree by less than the
    allowance; both verifiers of such a payment would otherwise reach
-   the same false accusation (`MUST-T10-17`). A settled receipt with
-   a null rail ref is not deferred: no row of any extract can name
-   it, so it is step 8's completeness finding at either edge. The
-   receipt side of each edge is resolved by the extract of the window
-   on that side.
-   Where the following window's extract is presented and verifies, a
-   receipt deferred at the closing edge whose `ref` appears on it is
-   resolved and not reported, and one whose `ref` does not appear
-   hardens into the step 8 finding. Where the previous window's
-   extract is presented and verifies, the same holds for a receipt
-   deferred at the opening edge. An adjacent extract is used only
-   when it carries the account and rail of the presented extract and
-   its window abuts this one - the following window's extract starts
-   at `windowEndMs`, the previous window's extract ends at
-   `windowStartMs` - and only for the rows inside its own declared
-   window; one that does not is reported as `extract-scope-mismatch`
-   and resolves nothing. An adjacent extract names a deferred receipt
+   the same false accusation (`MUST-T10-17`). That report is the
+   general rule. The exceptions follow in this order of precedence,
+   and the first that matches is the only outcome. A settled receipt
+   with a null rail ref is not deferred: no row of any extract can
+   name it, so it is step 8's completeness finding at either edge.
+   A signed neighbour extract that verifies, abuts, and carries no
+   row hardens the deferred receipt to `receipt-without-settlement`.
+   A neighbour whose every row falls outside its own window leaves
+   the receipt `boundary-deferred`. The single-window warning stands
+   when the adjacent extract is not presented. Where the following
+   window's extract is presented and verifies, a receipt deferred at
+   the closing edge whose `ref` appears on it is resolved and not
+   reported. One whose `ref` does not appear hardens into the step 8
+   finding when that neighbour has a row inside its own window. Where
+   the previous window's extract is presented and verifies, the same
+   holds for a receipt deferred at the opening edge. An adjacent extract is used only when it carries the account
+   and rail of the presented extract and its window abuts this one -
+   the following window's extract starts at `windowEndMs`, the
+   previous window's extract ends at `windowStartMs` - and only for
+   the rows inside its own declared window; one that does not is
+   reported as `extract-scope-mismatch` and resolves nothing.
+   A record in both the inner band and the outer band of a two-window
+   run stays pending, and that run can still succeed. An inner-edge
+   settlement record that sits in an inner band and in no outer band
+   resolves when the adjacent window carries a receipt for its `ref`
+   through that window's facing band, and is otherwise the completeness
+   finding. Consecutive windows tile by exact `startMs` and `endMs`:
+   a window of `[0, 20)` does not cover an expected window of
+   `[0, 19)`, and that run is `extract-scope-mismatch`.
+   An adjacent extract names a deferred receipt
    only through a row in its band facing this window - within
    `clockSkewMs` of the shared edge, by this audit's allowance - whose
    `ref`, `amount` and `currency` equal the receipt's. Any other row
@@ -1584,12 +2626,10 @@ identifiers are not an interoperability surface.
    cover two receipts across the edge. A receipt within `clockSkewMs` of both edges,
    in a window shorter than twice the allowance, is resolved by
    either adjacent extract that names its `ref`; when neither does,
-   either one that is presented and used hardens it. The record side is resolved by this step's ref binding:
-   a deferred settlement record at either edge is reconciled against
-   any receipt in the presented bag that names its `ref`, whatever
-   that receipt's timestamp, and no extract hardens it; it stays
-   deferred until such a receipt is presented. In a single-window
-   audit a deferred record or receipt keeps the guarantee conditional. Receipts remain
+   either one that is presented and used hardens it. A deferred
+   settlement record at either edge is reconciled against any receipt
+   in the presented bag that names its `ref`, whatever that receipt's
+   timestamp, and no extract hardens it. Receipts remain
    subject to every other check regardless of window.
 6. Walk the receipts of the working set, together with any receipt that
    claims the pin and failed to verify under it ({{issuer-root}}), in
@@ -1599,12 +2639,17 @@ identifiers are not an interoperability surface.
    receipts were presented carries no weight. `timestampMs` is
    issuer-asserted and is not an ordering source. The first
    `prevReceiptHash` MUST be null, or, where a valid anchor checkpoint
-   is presented, MUST equal its `chainHeadHash` (null when no
-   receipt preceded it). Each later `prevReceiptHash` MUST
+   is presented, MUST equal its `chainHeadHash`. That hash is null
+   when the anchor's own window contains no receipt; it is not null
+   merely because this window's first receipt has no predecessor in
+   the presented bag. An honest uninterrupted chain anchored on that
+   empty epoch yields `receipt-chain-break`: the anchor's
+   `chainHeadHash` is null and does not carry the previous receipt
+   head ({{CEDULON-CHECKPOINT}}). Each later `prevReceiptHash` MUST
    equal `receiptHash` of the previous receipt. A miss, and a
    receipt the links cannot place, MUST be reported as a break in
    the receipt chain. The identifier `receipt-chain-break` SHOULD be
-   used for this condition.
+   used for this condition. Only the first break is reported.
    An issuer stream that does not chain its receipts (`SHOULD-T4-5`) is
    therefore reported as a break from its second receipt on: the SHOULD
    states what an issuer owes, and this step states what a verifier does
@@ -1617,13 +2662,16 @@ identifiers are not an interoperability surface.
    pinned, a ref repeated among the attested receipts fails the audit;
    with none, a ref repeated among the presented receipts is a warning
    and does not by itself fail the audit. A ref repeated on the extract
-   side fails the audit either way. Step 9 reconciles the amounts of a
-   repeated ref in both cases.
+   side fails the audit either way. Step 9 adds the amount comparison
+   for a repeated ref that has records on both sides, in both of those
+   pin cases, and does not replace step 8 when the other side has no
+   record.
 8. For each `ref` that appears exactly once on each side, require a
    one-to-one match on `ref` AND `amount` AND `currency`
    (`MUST-T10-1`), compared as exact octets on the terms of
-   `MUST-T8-2`; step 9's aggregation is the only place this algorithm
-   reads an amount as a number. Amount or currency mismatch MUST be reported as
+   `MUST-T8-2`. The one-to-one comparison of this step reads no
+   amount as a number. Step 9, and the checkpoint totals, which are
+   outside this step, do read an amount as a number. Amount or currency mismatch MUST be reported as
    a settlement that does not match its receipt, identified by that
    `ref`. The identifier `settlement-mismatch` SHOULD be used for
    this condition. A settlement with no receipt MUST be reported as
@@ -1632,12 +2680,28 @@ identifiers are not an interoperability surface.
    condition. A settled receipt with no extract row MUST be reported
    as a completeness failure (`MUST-T10-3`). The identifier
    `receipt-without-settlement` SHOULD be used for this condition.
-   This runs whether or not an extract was presented: with no extract,
-   no settled receipt has an extract row, so each is reported this
-   way and the audit fails. A settled receipt claims a settlement, and
+   `MUST-T10-2` and `MUST-T10-3` apply to every settlement record and
+   every settled receipt, whether or not its `ref` repeats. A repeated
+   `ref` whose other side has no record at all takes these findings,
+   whatever the amounts. Step 9 adds the amount comparison for a
+   repeated `ref` that has records on both sides and does not replace
+   them. The window sieve (`MUST-T10-16`) and the boundary allowance
+   (`MUST-T10-17`) apply to these records as they do to a single `ref`.
+   This runs when no extract was presented, and when an extract was
+   presented and not refused: with no extract, no settled receipt has
+   an extract row, so each is reported this way and the audit fails.
+   It does not run for an extract whose body was refused by name.
+   That case is `settlement-comparison-skipped` (step 2): the rows
+   are not reconciled, the uncovered receipts are not then charged,
+   and with no rail pin the audit can still succeed with a conditional
+   guarantee. A settled receipt claims a settlement, and
    an audit given nothing to show it is not a passing audit of it.
    The settlement side has no population to read in that case, which
    is all `MUST-T10-19` says about it.
+   A bare `settlements` list presented with no extract is a
+   simulation input of the companion tooling. It can return balanced
+   or conditional. The sentence above does not apply to that input.
+   The normative rail audit uses an extract.
    A settled receipt with a null rail ref MUST be reported as
    settled without a rail reference; this check asks what a receipt
    says about itself and runs over the presented receipts, attested
@@ -1646,17 +2710,28 @@ identifiers are not an interoperability surface.
    Where a settlement record declares a `beneficiary`
    ({{rail-extract}}), it MUST be compared against the matched
    receipt's `payee` as exact octets; a difference is
-   `beneficiary-mismatch` and fails the audit. Where neither the
-   manifest names a `payee` nor any settlement record declares a
-   `beneficiary`, the report MUST carry `counterparty-unbound`, a
-   scope record: ref, amount and currency closed against the payer's
-   account extract, and the counterparty's identity was not bound.
-   It is a statement of what the evidence did not cover, not a
-   doubt about what it did, so it does not move the verdict and does
-   not by itself make the guarantee conditional.
-9. A `ref` already reported as repeating MUST still be reconciled
-   by amount rather than dropped from the comparison
-   (`MUST-T10-13`). For each currency under that `ref`, compare the
+   `beneficiary-mismatch` and fails the audit. Where an extract was presented, and neither the manifest's signed
+   payload names a `payee` nor any settlement record declares a
+   string `beneficiary`, the report MUST carry `counterparty-unbound`,
+   a scope record. It is raised whether or not the row comparison
+   ran and whether or not the audit failed. It is not raised when no
+   extract was presented. A payee on the signed payload, including a
+   payload the publisher pin refused, or any row that declares a
+   string beneficiary, suppresses it. A `payee` that exists only on a
+   JSON body that differs from the payload does not. The record does
+   not prove identity. Its text names the absence of a payee and of a
+   beneficiary in the presented evidence. It does not say that a row
+   was reconciled, and it does not say that ref, amount, and currency
+   tie settlements to receipts. It does not move the verdict and does not by
+   itself make the guarantee conditional.
+9. Step 8 already reports `MUST-T10-2` and `MUST-T10-3` for a repeated
+   `ref` whose other side has no record at all. This step does not
+   replace those findings. It adds an amount comparison for a repeated
+   `ref` that has records on both sides (`MUST-T10-13`). The duplicate
+   finding does not drop that ref from the comparison, and it does not
+   by itself run the sum when one side has no record. An out-of-window
+   copy of the ref is not, by the duplicate report alone, a member of
+   the sum. For each currency under that `ref`, compare the
    total settled against the total receipted. A settled total that
    exceeds the receipted total MUST be reported as a settlement
    lacking a receipt, and the finding MUST state the unaccounted
@@ -1664,10 +2739,11 @@ identifiers are not an interoperability surface.
    used for this condition. A settled total that is less than the
    receipted total MUST be reported as a settlement that does not
    match its receipt, identified by that `ref`. The identifier
-   `settlement-mismatch` SHOULD be used for this condition. An
-   amount on that repeating `ref` that cannot be parsed as an
-   integer MUST be reported without abandoning the audit; the
-   identifier `malformed-amount` SHOULD be used for this condition.
+   `settlement-mismatch` SHOULD be used for this condition.    An
+   amount on a repeating `ref` that cannot be parsed as an
+   integer MUST be reported without abandoning the audit, whether
+   or not the other side has a record; the identifier
+   `malformed-amount` SHOULD be used for this condition.
    A verifier MUST still report findings for the remaining records.
 10. Aborted receipts are not matched to extract rows and are not
     added to totals.
@@ -1697,10 +2773,23 @@ key (`MUST-T4-18`) or JSON member name (`MUST-T4-20`), a non-empty
 unprotected header (`MUST-T4-21`), CBOR that is not in the
 deterministic encoding, and a Rail Extract body whose required
 members are missing or out of range ({{rail-extract}}) are refusals.
-A refusal MUST be reported by name, and the refused object is not
+A refusal MUST be reported by name, except where this algorithm
+states that the name is dropped. An issuer pin that cannot be read
+does not name each decoder refusal on the empty coverage walk. More
+than ten foreign receipts collapse under one `issuer-key-mismatch`
+whose id is `receipts`, and the individual names are not repeated.
+The refused object is not
 counted: it is attested nowhere, covers no settlement and no
-checkpoint window, and adds to no total, so whatever its absence
-leaves uncovered is reported by the steps that would have counted it.
+checkpoint window, and adds to no total. For a receipt or a
+checkpoint, whatever that absence leaves uncovered is reported by
+the steps that would have counted it. A Rail Extract body is the
+exception. With or without a rail pin, a named refusal of its body
+skips reconciliation (`settlement-comparison-skipped`, step 2) and
+does not then charge the receipts the rows no longer cover. With no
+rail pin that audit can succeed, and the guarantee is conditional.
+`accountId` absent is that case. A `settlements` value that is not
+an array, or a row that is null, is read before the shape helper and
+the audit fails as `presented-object-malformed` instead.
 An audit input or a verifier configuration that the verifier cannot
 read at all is not a refusal of one object: the audit is not carried
 out, and the report fails with `presented-object-malformed` as its
@@ -1719,21 +2808,28 @@ A content type that is not the expected one, and a decoded claim map
 that does not match the presented claims, are not refusals: the
 object does not verify, and the row of the table in {{issuer-root}}
 that its `kid` selects applies. The refusal identifiers are listed in
-Appendix B.
+{{refusals}}.
 
-A finding that puts the extract itself in doubt (`extract-key-mismatch`,
-`trust-key-unreadable`, `extract-scope-mismatch`, or
-`extract-settlement-mismatch`) MUST also prevent an unconditional
-guarantee, not merely fail the audit. A finding that puts a presented
-Trade Manifest in doubt (`manifest-key-mismatch`, or
-`trust-key-unreadable` on the manifest pin) does the same.
+A finding that blocks an unconditional guarantee is
+`extract-key-mismatch`, `trust-key-unreadable`,
+`extract-scope-mismatch`, `extract-settlement-mismatch`,
+`issuer-key-mismatch`, `manifest-key-mismatch`, or
+`presented-object-malformed`. The first four put the extract itself
+in doubt. `manifest-key-mismatch`, and `trust-key-unreadable` on the
+manifest pin, put a presented Trade Manifest in doubt.
+`issuer-key-mismatch` puts a receipt, a checkpoint, or an anchor in
+doubt. `presented-object-malformed` means the input could not be read
+as a report at all. Any finding in that list MUST prevent an
+unconditional guarantee, not merely fail the audit.
 
 An unconditional guarantee therefore requires all of: an extract, a
 pinned rail key the extract's signature verifies against, a stated
+account, a stated rail, a stated
 period the extract covers, an issuer root for whatever receipts and
 checkpoints are presented, a manifest root for whatever Trade Manifest
-is presented, no finding that puts the extract in
-doubt, and no warning that withholds part of the comparison. A
+is presented, none of the findings named above, and no warning
+that withholds part of the comparison. A scope
+record such as `counterparty-unbound` is not one of those warnings. A
 checkpoint whose totals were signed as withheld
 (`checkpoint-totals-redacted`) removes a comparison the guarantee
 rests on, and a presented checkpoint a supplied witness does not
@@ -1761,11 +2857,12 @@ construction and says nothing about what it left out (`MUST-T11-9`).
 A verifier that consulted a witness and found every presented
 checkpoint recorded, with nothing recorded that was not presented,
 has discharged T11 for the period those receipts cover, and for no
-longer. A list of witness receipts presented empty is a supplied list,
-not an absent one: a witness was consulted and recorded nothing, so
-tier 2 of {{CEDULON-CHECKPOINT}} was not exercised either, and
-`witness-inclusion-not-exercised` is reported for it exactly as for a
-list that is not empty (`MUST-T11-19`).
+longer. A list of witness receipts presented empty is a supplied
+list, not an absent one. The empty list alone is
+`witness-inclusion-not-exercised`. It does not prove that a query
+was made or that the log is empty. The same empty list beside a
+tier-2 pair does not raise that warning; the pair is
+`witness-inclusion-invalid` when it fails (`MUST-T11-19`).
 
 # Policy Semantics {#policy-semantics}
 
@@ -1907,7 +3004,7 @@ Narrative: {{CEDULON-THREATS}}.
 | MUST-T4-12 | A verifier MUST accept an issuer, publisher, witness, or rail root comprising more than one key, so that a key rotation inside the audited window does not require it to abandon pinning. |
 | MUST-T4-13 | A payee countersignature MUST NOT be treated as evidence of payee approval unless it verifies against a payee key the verifier obtained out of band. |
 | MUST-T4-14 | Where a verifier has pinned a key for a payee, a settled receipt naming that payee and carrying no attributable countersignature MUST be reported. |
-| MUST-T4-15 | A verifier that is presented with a Trade Manifest MUST obtain the publisher public key out of band and MUST verify the manifest signature against that key, not against a key the manifest carries. A pin that cannot be read MUST be reported as `trust-key-unreadable`; a readable pin the manifest does not answer to MUST be reported as `manifest-key-mismatch` and MUST fail the audit. A verifier without such a key that is presented with a Trade Manifest MUST report the completeness guarantee as conditional. An audit presented with no Trade Manifest is not made conditional by this requirement. |
+| MUST-T4-15 | A verifier that is presented with a Trade Manifest MUST obtain the publisher public key out of band and MUST verify the manifest signature against that key, not against a key the manifest carries. A pin that cannot be read, a readable pin the signature does not verify under (the value `signed by another key`), a carried PEM that differs, and a presented body that differs are {{unsigned-surfaces}}. A verifier without such a key that is presented with a Trade Manifest MUST report the completeness guarantee as conditional. An audit presented with no Trade Manifest is not made conditional by this requirement. |
 | MUST-T4-16 | A policy decision point presented with a Trade Manifest it cannot verify against a key supplied out of band MUST refuse the payment. |
 | MUST-T4-17 | A verifier presented with a Trade Manifest MUST compare the manifest hash against the `manifestHash` of the receipts presented to the audit, including aborted ones, before any extract window is applied and before any issuer key is applied, and MUST report a presented manifest that no presented receipt references. An audit presented with no Trade Manifest is not made conditional by this requirement. |
 | MUST-T4-18 | A decoder MUST refuse a CBOR map that carries a duplicate encoded key. |
@@ -1983,18 +3080,20 @@ Narrative: {{CEDULON-THREATS}}.
 | MUST-T8-4 | The Dispute Evidence Bundle MUST NOT be described as an arbitral award or escrow release. |
 | MUST-T8-7 | `manifestHash` MUST be the SHA-256 of the signed Trade Manifest COSE bytes and MUST NOT include the issuer public key encoding. |
 | SHOULD-T8-5 | Manifests SHOULD reference an AP2 mandate hash when one exists. |
-| MAY-T8-6 | Parties MAY add an optional escrow actor as a third-party role interface; an implementation of this specification MUST NOT take custody (`MUST-T8-custody`). |
+| MAY-T8-6 | Parties MAY add an optional escrow actor as a third-party role interface outside the objects this document defines. The actor has no label in those objects. An implementation of this specification MUST NOT take custody (`MUST-T8-custody`). |
 | MUST-T8-custody | Implementations of this specification MUST NOT take custody of funds or operate escrow. |
 | MUST-T8-8 | If a payee countersignature is present, a verifier MUST reject it when the signature fails, when `kid` or content type does not match the configured payee key, or when the `receiptCose` value (label -70401) is not the issuer COSE_Sign1 bytes. |
 | MUST-T8-9 | A verifier presented with a Trade Manifest MUST compare the amount, currency and settlement time of every receipt that names it, aborted ones included, against the manifest amount, currency and expiry - amount and currency on the exact-octet terms of `MUST-T8-2`, time on the boundary of `MUST-T3-3`, and, where the manifest names a `payee`, the receipt payee on the same exact-octet terms - and MUST report a receipt that departs from them. Where a usable issuer key is pinned (a pinned issuer root at least one of whose keys the verifier can decode), the comparison is made over the receipts that verify under it and a departure MUST fail the audit. Where no usable issuer key is pinned, the departure MUST still be reported and MUST NOT by itself fail the audit. Receipts that do not name the manifest are not measured against it. A Trade Manifest that a stated publisher pin refuses is not terms for this purpose: where the verifier reports `manifest-key-mismatch`, it MUST NOT read a charge out of that document's body, neither this comparison nor the acceptance-hash comparison of {{countersign}}. |
 | MAY-T8-10 | A payee MAY attach a separate COSE_Sign1 countersignature over the issuer receipt bytes. Absence MUST NOT invalidate the issuer receipt. |
-| MAY-T8-11 | An attributable countersignature MAY carry `deliveredHash`. When present, the verifier holds a Trade Manifest no pin refused, and the receipt's `manifestHash` names that manifest, the verifier MUST compare it with `acceptanceCriteriaHash` as digest values - the 64 hexadecimal characters decoded to 32 octets, then octet for octet - and MUST report a mismatch as a failing finding (`delivery-mismatch`). A receipt that is `noManifest` or names a different manifest MUST NOT be compared with it. A `deliveredHash` on an unattributable countersignature MUST be discarded with it. |
+| MAY-T8-11 | An attributable countersignature MAY carry `deliveredHash`. When present, the verifier holds a Trade Manifest no pin refused, and the receipt's `manifestHash` names that manifest, the verifier MUST compare it with `acceptanceCriteriaHash` from that manifest's COSE payload as digest values - the 64 hexadecimal characters decoded to 32 octets, then octet for octet - and MUST report a mismatch as a failing finding (`delivery-mismatch`). The JSON body's hash is not the comparison when it differs from the payload. The comparison is not made when `acceptanceCriteriaHash` is not 64 lowercase hex. A receipt that is `noManifest` or names a different manifest MUST NOT be compared with it. A `deliveredHash` on an unattributable countersignature MUST be discarded with it. |
 
 ## Optional escrow role {#escrow-role}
 
-Parties MAY name an escrow actor in a Trade Manifest as a
-third-party role that holds funds under rules outside this protocol
-(`MAY-T8-6`). Implementations of this specification MUST NOT take
+Parties MAY name an escrow actor as a third-party role that holds
+funds under rules outside this protocol (`MAY-T8-6`). That role has
+no label in a Trade Manifest or in any other object this document
+defines; it is carried, if at all, outside those objects.
+Implementations of this specification MUST NOT take
 custody or operate escrow (`MUST-T8-custody`).
 
 ## T9: Personally identifiable information (PII) leakage into the transparency log
@@ -2027,14 +3126,19 @@ A settled receipt with a null rail ref is outside the gap: no row of
 any extract can name it, so it is the completeness finding at either
 edge (step 5). The gap is bounded by the allowance, it keeps the guarantee
 conditional, and a deployment that wants it closed audits consecutive
-windows: the receipt side hardens when the adjacent window's extract
-is presented, and the record side when the adjacent window's receipts
-are presented in the same bag. An audit that runs consecutive windows
-as one does this at every inner edge. Both bags are presented there,
-so a settlement record deferred at an inner edge resolves when the
-adjacent window carries a receipt for its `ref` through that window's
-facing band (step 5), and is otherwise the completeness finding. Only
-the two outer edges of the run keep the warning. A single-window audit also cannot see
+windows: the receipt side hardens only when that adjacent extract
+verifies, abuts, and is empty or names the ref from inside its own
+window. A neighbour whose every row falls outside its own window
+leaves the receipt `boundary-deferred`. The record side hardens when
+the adjacent window's receipts are presented in the same bag. An audit that runs consecutive windows
+as one does this at every inner edge. Both bags are presented there.
+A record in both the inner band and the outer band stays pending, and
+that run can still succeed; that outcome precedes the next. An
+inner-edge settlement record that sits in an inner band and in no
+outer band resolves when the adjacent window carries a receipt for its
+`ref` through that window's facing band (step 5), and is otherwise the
+completeness finding. A record whose every band faces outside the run
+keeps the warning. A single-window audit also cannot see
 a `ref` that a receipt in the adjacent window's bag already used; the
 facing-band rule of step 5 keeps an adjacent extract from carrying a
 receipt through a settlement that window reconciles for itself, and
@@ -2050,16 +3154,16 @@ visible only to an audit that holds both bags.
 | SHOULD-T10-5 | Hosts SHOULD still apply T5 (no ungated rail in the model process). Completeness does not replace prevention. |
 | MUST-T10-6 | A `ref` that appears more than once among settled receipts or among extract rows MUST be reported as `duplicate-ref`. |
 | MUST-T10-7 | A verifier MUST obtain the extract from the rail or from a rail signature. With no pinned rail key the extract MUST be reported as `unauthenticated-extract`, whatever it carries, and the completeness guarantee is conditional. With a pinned key, see MUST-T10-8: the extract MUST fail closed rather than warn. |
-| MUST-T10-8 | A verifier MUST obtain the rail public key out of band and MUST verify the extract signature against that key. A key the extract carries MUST NOT be treated as the rail's identity and MUST NOT stand in for a key the verifier did not obtain. Without such a key the guarantee is conditional and the condition is reported as `unauthenticated-extract`. |
+| MUST-T10-8 | A verifier MUST obtain the rail public key out of band and MUST verify the extract signature against that key. The signature is checked under the key the extract carries, and that key's SubjectPublicKeyInfo MUST equal the pin: a carried key that differs is `extract-key-mismatch` and the rows are not reconciled, even when the signature bytes would verify under the pin. A key the extract carries MUST NOT be treated as the rail's identity and MUST NOT stand in for a key the verifier did not obtain. Without such a key the guarantee is conditional and the condition is reported as `unauthenticated-extract`. |
 | MUST-T10-9 | Keys MUST be compared by SubjectPublicKeyInfo DER encoding rather than by any text encoding. A pinned key that cannot be decoded MUST be reported as `trust-key-unreadable`, not as a key mismatch. |
 | MUST-T10-10 | Every settlement record whose `timestampMs` falls outside the extract's declared window MUST be reported as `extract-scope-mismatch`, identified by that record's `ref`. This check MUST run whether or not a key is pinned. |
 | MUST-T10-11 | When the verifier states an expected account, rail, or window, an extract that does not cover it MUST fail closed as `extract-scope-mismatch`. |
 | MUST-T10-12 | When an extract is supplied, the records it carries are the subject of reconciliation. A settlement list from another source MUST NOT be substituted; a disagreeing list MUST be reported as `extract-settlement-mismatch`. |
-| MUST-T10-13 | A `ref` reported as `duplicate-ref` MUST still be reconciled by aggregate amount per currency, and a shortfall MUST state the unaccounted amount. An unparseable amount MUST be reported as `malformed-amount` without aborting the audit. |
+| MUST-T10-13 | A `ref` reported as `duplicate-ref` that has records on both sides MUST still be reconciled by aggregate amount per currency, and a shortfall MUST state the unaccounted amount. Step 9 adds that comparison and does not replace `MUST-T10-2` or `MUST-T10-3`: when the other side has no record at all, those completeness findings stand, whatever the amounts. The window sieve of `MUST-T10-16` and the boundary allowance of `MUST-T10-17` apply to that record as they do to a single `ref`. An out-of-window copy is not, by the duplicate report alone, a member of the sum. An unparseable amount MUST be reported as `malformed-amount` without aborting the audit. |
 | MUST-T10-14 | An implementation MUST surface the guarantee and any warnings in any human-readable audit report it produces, not only in a returned structure. |
 | MUST-T10-15 | A verifier that supplies a rail pin but has not stated the period under audit MUST emit `unstated-audit-window` and MUST treat the guarantee as conditional; with no rail pin at all the condition reported is `unauthenticated-extract`. |
 | MUST-T10-16 | When an extract is supplied, a receipt whose `ref` appears on it is reconciled against it regardless of its own `timestampMs`; the window sieve applies only to receipts the extract does not name, and such a receipt outside the window MUST NOT be reported as a completeness failure against that extract. |
-| MUST-T10-17 | An unmatched settled receipt, and an unmatched settlement record, within the declared `clockSkewMs` of either window edge - less than `clockSkewMs` from the nearest instant inside the half-open window, so t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs - MUST be reported as `boundary-deferred`, a warning, rather than as a completeness failure. A settled receipt with a null rail ref is not deferred, because no row can name it. A receipt deferred at the closing edge resolves against the following window's extract, and one deferred at the opening edge against the previous window's extract; each hardens into the completeness finding when that adjacent extract is presented, verifies, abuts the window, and does not name the `ref`. A deferred settlement record resolves only against a receipt in the presented bag that names its `ref`, and no extract hardens it. In an audit that runs consecutive windows as one, the bags on both sides of an inner edge are presented together: a settlement record deferred there resolves when the adjacent window carries a receipt for its `ref`, and is otherwise the completeness finding. Absent a declared `clockSkewMs`, the profile default of 300000 milliseconds applies. |
+| MUST-T10-17 | An unmatched settled receipt, and an unmatched settlement record, within the declared `clockSkewMs` of either window edge, which is t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs with no far-side cap, so a timestamp an hour past `windowEndMs` is inside the closing predicate when the allowance is 1 and is also `extract-scope-mismatch` - MUST be reported as `boundary-deferred`, a warning, rather than as a completeness failure. That is the general rule. Absent a declared `clockSkewMs`, the profile default of 300000 milliseconds applies. The exceptions follow in this order of precedence, and the first that matches is the only outcome. A settled receipt with a null rail ref is not deferred, because no row can name it, and it is the completeness finding. A signed neighbour extract that verifies, abuts, and carries no row hardens the deferred receipt to `receipt-without-settlement`. A neighbour whose every row falls outside its own window leaves the receipt `boundary-deferred`. The single-window warning stands when the adjacent extract is not presented. A receipt deferred at the closing edge resolves against the following window's extract, and one deferred at the opening edge against the previous window's extract, only through a row in the band facing this window. A deferred settlement record resolves only against a receipt in the presented bag that names its `ref`, and no extract hardens it. A record in both the inner band and the outer band of a two-window run stays pending, and that run can still succeed. An inner-edge settlement record that sits in an inner band and in no outer band resolves when the adjacent window carries a receipt for its `ref` through that window's facing band, and is otherwise the completeness finding. Consecutive windows tile by exact `startMs` and `endMs`; `[0, 20)` does not cover an expected `[0, 19)`, which is `extract-scope-mismatch` and not a boundary outcome. |
 | MUST-T10-18 | A verifier that supplies a rail pin but has not stated the account or the rail under audit MUST emit `unstated-audit-scope` and MUST treat the guarantee as conditional; with no rail pin at all the condition reported is `unauthenticated-extract`. |
 | MUST-T10-19 | A report MUST name the account, rail and window the extract declared, in the printed report, in the finding object it returns, and in every other structure the implementation returns for that audit, a tool result or an export included. Where no extract was presented there is no declared population, and the structure names none. This requirement governs what the report names; it does not suspend step 8, which still reports every settled receipt that has no extract row. |
 | MUST-T10-20 | Where a stated rail pin refuses the presented extract and the verifier reports `extract-key-mismatch`, the verifier MUST NOT read a settlement finding out of that document's body: not a mismatch against a receipt, not money reported as unaccounted for, and not a receipt left unmatched by rows the refused document omits. The verifier MUST report `settlement-comparison-skipped` in the same result. A pinned key the verifier cannot decode is `trust-key-unreadable` and is not a refusal of the document, so it does not reach this requirement. |
@@ -2286,6 +3390,168 @@ Applications that use this media type:
 Required parameters, optional parameters, fragment identifier considerations, additional information, contact, intended usage, restrictions on usage, author, change controller:
 : As for application/cedulon-receipt+cbor.
 
+# Reference behaviour of this revision {#reference-06}
+
+The algorithm states the findings. This section states the cases an
+implementer otherwise has to discover by running the code.
+
+A hash claim that is text, and whose only defect is the spelling,
+fails the audit and stays in the match set. A missing hash or a
+number, under a usable issuer pin, is still `malformed-policy-hash`
+and the receipt's covering count is 0. On a checkpoint the same grammar's effect under each pin state
+is the generated table in {{CEDULON-CHECKPOINT}}. The
+direct verifiers do not all re-check every hash grammar.
+
+A missing extract body, a `settlements` value that is not an array,
+or a null settlement row can surface as `presented-object-malformed`,
+because the body is read before the shape helper. Other shape
+refusals are reported as `extract-key-mismatch` when a pin can be
+read. With no pin, a named body refusal such as a missing `accountId`
+can leave the audit successful, the guarantee conditional, and
+`settlement-comparison-skipped` set. `missing-extract-body` is the
+name the signer and the shape helper use. It does not always reach
+the audit under that name.
+
+A refused extract body still emits `extract-scope-mismatch`, and a
+caller-supplied list can still emit `extract-settlement-mismatch`.
+`MUST-T10-20` forbids settlement-match findings from that body. It
+does not forbid those two.
+
+An inner-edge settlement row is closed by a receipt in the facing band
+of the neighbouring window when the amount and the currency are
+equal. The beneficiary is not
+checked on that carried match. A band that looks at the outer edge
+can stay deferred. A receipt the issuer pin rejected is not
+immediately `settlement-without-receipt`; the edge rule still
+applies.
+
+`duplicate-ref` is reported before the time sieve. Step 8's
+`receipt-without-settlement` and `settlement-without-receipt` apply to
+a repeated ref whose other side has no record, whatever the amounts,
+and step 9 does not replace them. Step 9's aggregate runs when the ref
+has records on both sides, and only on the in-scope group. The
+duplicate report alone does not put an out-of-window receipt into
+that sum. A repeated ref inside the edge band stays `boundary-deferred`.
+
+When the issuer pin cannot be read, manifest departure and a
+repeated receipt ref are still reported on the diagnostic path. The
+chain walk returns the first break. More than ten foreign receipts
+collapse under one `issuer-key-mismatch`, and the individual refusal
+names are not repeated. Under a fully unreadable issuer pin the
+chain walks an empty coverage list, so some decoder refusals are
+never named. A Trade Manifest `coseHex` the decoder refuses by name
+is still named: under a publisher pin that cannot be read the name
+is in the `trust-key-unreadable` detail.
+
+A pinless anchor is ignored on this revision. The chain break is
+reported only when the chain depends on that ignored anchor, and a
+genesis chain does not break. Its presented hash claims are still held to the grammar. Version 0.18.0 used a valid-looking pinless anchor. This
+revision does not derive `checkpoint-withheld` or `equivocation`
+from a witness body without a usable issuer pin. Version 0.18.0
+did. An empty inclusion list warns `witness-inclusion-not-exercised`
+only when no tier-2 input was supplied. Beside `layer2: {}` the warning is absent and the only code is `witness-inclusion-invalid`. Absence of the list warns nothing.
+Version 0.18.0 did not. An empty list does not prove that a witness
+was queried or that the log is empty. The witness wire, the legacy
+three-entry payload, and the separation from the RFC 9942 receipt
+wire are in {{CEDULON-CHECKPOINT}}.
+
+An empty epoch's `chainHeadHash` is null and does not carry the
+previous receipt head.
+
+`unguardedSettle`, the path that takes no policy engine, can settle a
+payment without a Decision Token. `audit()` does not settle, and a
+token on the input does not change the report.
+Called with no engine, `gatedSettle` returns `engine-unavailable`
+and mints no receipt, and only after the earlier refusals pass. A
+missing payment header is `payment-required`. A short nonce is
+`nonce-too-short`. A request that carries `manifestHash` and no
+manifest is `manifest-hash-without-manifest`. A pinless manifest is
+`manifest-unauthenticated`. A hash claim outside the
+64-lowercase-hex grammar is the named `malformed-*-hash` refusal.
+`unguardedSettle` returns 200 for an expired manifest that verifies
+only against the key it carries. `audit()` takes no token and does
+not settle. The payment profile
+is `gatedSettle` called with a policy engine. With issuer keys, that
+path mints a Decision Token and consumes it on the first settlement
+attempt of the matching request (`MUST-T6-2`): success, or a
+fail-closed abort, both consume it, and a second attempt is
+`decision-replay`. With a policy engine and no issuer keys the same
+path consumes the decision id and can still return 200 without
+minting a token. Consumption is that first attempt. It is not a
+successful settlement, and it is not the reservation release of
+`MUST-T12-2`. A decision that was not consumed is not, by that fact,
+a released reservation. `decision-mismatch` does not consume the
+decision.
+
+`extra-settlements-with-extract` is a refusal of the MCP
+`cedulon_audit` call when `extraSettlements` is non-empty. It is not
+an audit finding. An empty caller list beside an extract that carries rows is `extract-settlement-mismatch`. An empty `extraSettlements` list is accepted. `audit()` with a
+different list reports `extract-settlement-mismatch` and continues
+on the extract.
+
+The optional escrow actor is not a profile field of a Spend Receipt,
+an epoch checkpoint, a Trade Manifest, a Decision Token, or a witness
+receipt. An x402 STARK proof is not a profile field of those objects
+either. Not defining a profile field does not forbid a
+carrier-specific member inside a signed Rail Extract: a rail MAY add
+members, and a private `escrowActor` on the signed extract body, or
+`starkProof` on a row verified under the rail pin, is that kind of
+member.
+
+The durable obligations of T12 apply when persistence is enabled.
+The default session and the mock ledger do not persist.
+
+The reversal branch of `MUST-T12-4` is specified and not executed.
+This tree has no authenticated external-rail path that would run it.
+The extract-indeterminate path is implemented.
+
+Checkpoint and witness finding codes live in {{CEDULON-CHECKPOINT}}.
+The codes of Appendix B are the core algorithm's.
+
+# Changes since -05 {#changes-05}
+
+- A rail signature is checked against the carried Ed25519 key, and a carried key that differs from the pin is `extract-key-mismatch` with the rows not reconciled, even when the bytes would verify under the pin.
+- A rail key that is not Ed25519 does not verify.
+- PEM and bare base64 SubjectPublicKeyInfo of the same Ed25519 key verify the same COSE object.
+- For a Spend Receipt, an epoch checkpoint, a countersignature, a Trade Manifest, a Rail Extract, and a witness receipt, a carried key that differs, or that is missing, null, or non-text, is {{unsigned-surfaces}}. A witness receipt requires the carried SubjectPublicKeyInfo to equal the pin.
+- A countersignature that verifies under the pinned payee key stays approval when the carried PEM is rewritten ({{unsigned-surfaces}}).
+- A countersignature that fails the pin and verifies under the carried key is `countersign-key-mismatch` and is not approval; failing both is `countersign-bad`.
+- `deliveredHash` is compared with the acceptance hash in the manifest COSE payload. Where a publisher pin is held, both ends were checked under a signature. Where no pin is held, the manifest signature is not checked and the hash is still read from the payload the receipt's `manifestHash` names. A JSON body that differs does not raise `delivery-mismatch` or `manifest-terms-mismatch`.
+- The three unsigned surfaces of a Trade Manifest (the carried PEM, the JSON body, and `coseHex`, including a missing, null, or non-text value) are {{unsigned-surfaces}}. The terms and the hash grammar are the payload. With no pin the content type is not read. The hash grammar is skipped when the payload does not decode or the pin refuses the manifest.
+- A malformed hash that is text, and whose only defect is the spelling, fails the audit and does not remove the receipt from the match set. A missing hash or a number under a usable issuer pin is still the malformed-hash code and covering is 0. On a checkpoint the same grammar's effect under each pin state is the generated table in {{CEDULON-CHECKPOINT}}.
+- `encoding` is an acceptance condition of a Spend Receipt (`receipt-not-cose`) and is not read on a checkpoint, a manifest, or a Decision Token. An outer signature copy is not an acceptance condition; unpadded base64 still verifies.
+- A high surrogate that is the last code unit is `lone-surrogate`.
+- A table `uint` is an integer in 0 to 2^53-1; a wider integer is `cbor-too-large`.
+- A hash claim is 64 lowercase hex. Version 0.18.0's extra spellings were `coseHex`, refused here by `hex-not-lowercase`, `hex-odd`, and `hex-not-hex`. A negative uint does not verify and is not a row of {{refusals}}.
+- The reference audit and `unguardedSettle`, the path that takes no policy engine, can omit a Decision Token. `unguardedSettle` returns 200 for an expired manifest verified only against its carried key. `gatedSettle` refuses, in order, a missing header (`payment-required`), a short nonce (`nonce-too-short`), a hash with no manifest (`manifest-hash-without-manifest`), a pinless manifest (`manifest-unauthenticated`), and a hash outside the grammar, before `engine-unavailable`. The payment profile is `gatedSettle` with an engine: consumption is the first settlement attempt of the matching request (`MUST-T6-2`), not a successful settlement and not `MUST-T12-2`. A keyless engine can still return 200 without minting a token. `audit()` takes no token and does not settle.
+- A missing extract body can be `presented-object-malformed`; other shape refusals follow the pin; `missing-extract-body` does not always reach the audit under that name.
+- A refused extract body can still emit `extract-scope-mismatch` and a caller-list `extract-settlement-mismatch`.
+- A bare settlements list with no extract is a simulation input, and step 8's missing-extract rule does not apply to it.
+- `clockSkewMs` of 0 does not defer a timestamp equal to `windowEndMs`.
+- A null rail ref is not deferred; both `settled-without-ref` and `receipt-without-settlement` apply when the receipt is in the comparison set.
+- An inner-edge row is closed from the facing band by ref, amount, and currency; the beneficiary is not part of that carried match.
+- `duplicate-ref` is reported before the time sieve. `MUST-T10-2` and `MUST-T10-3` apply to every settled receipt and every row, repeated or not. Step 9 adds the amount comparison when a repeated ref has records on both sides and does not replace those findings. A repeated ref inside the edge band stays `boundary-deferred`.
+- An unreadable issuer pin still reports manifest departure and repeated refs; the chain walk returns the first break; more than ten foreign receipts collapse under one `issuer-key-mismatch`.
+- A pinless anchor is ignored, and its presented hash claims are still held to the grammar; a witness body without a usable issuer pin does not withhold or equivocate; an empty inclusion list warns only when no tier-2 input was supplied. Beside `{}` the warning is absent and the only code is `witness-inclusion-invalid`. Absence of the list warns nothing.
+- An empty epoch does not carry the previous receipt head. Anchoring an uninterrupted chain on that empty epoch is `receipt-chain-break`.
+- The witness payload, the hash grammar, and the RFC 9942 separation are in checkpoint-02.
+- Appendix C's extract row carries `timestampMs` and no beneficiary, and the card anecdote is not this document's reconciliation.
+- CBOR null for `ap2MandateHash` is omitted from the presented JSON; a literal JSON null there is a body that differs from the payload ({{presentation}}).
+- `trust-key-unreadable` is the rail, the issuer, or the publisher; an unreadable witness pin is `unauthenticated-witness`.
+- `renamed-settlement-timestampMs` is a missing `timestampMs` or one that is not a JSON number. `malformed-settlement-timestampMs` is a number that is not a safe integer. This tree names `non-finite-number`.
+- `counterparty-unbound` fires when an extract is presented and neither the signed payload names a payee nor a row names a beneficiary, including when the comparison was skipped or the audit failed. It does not fire with no extract, and it does not change the verdict or the guarantee.
+- `extra-settlements-with-extract` is a refusal of MCP `cedulon_audit` when `extraSettlements` is non-empty. An empty `extraSettlements` list is accepted. An empty caller list beside an extract that carries rows is `extract-settlement-mismatch`. `audit()` with another list reports `extract-settlement-mismatch` and continues on the extract.
+- A nonce of at least 16 UTF-8 bytes is a shape check, not an entropy check.
+- The escrow actor and an x402 STARK proof are not profile fields of the objects this document defines. A rail MAY still add a carrier-specific member inside the signed extract, including `escrowActor` on the body and `starkProof` on a row.
+- Durable T12 applies when persistence is enabled.
+- Hosted Linux and macOS refuse to run as root; the Windows workflow does not check that; the 1086 figure is commit 068861e.
+- The posted series is not all in 0.9.0; private packages sit beside the nine public packages at 0.18.0 on npm.
+- Appendix A's `policyHash` is SHA-256 of the raw ASCII string, and the key is the RFC 8032 Section 7.1 TEST 1 seed.
+- The countersignature is a separate Sign1, not RFC 9338 label 11 or label 12.
+- The one-to-one comparison reads no amount as a number.
+- An unconditional guarantee requires a stated account and a stated rail, and a scope record does not withhold it.
+- The findings that block an unconditional guarantee are the list in {{verification}}, which includes `issuer-key-mismatch` and `presented-object-malformed`.
+
 # Implementation Status {#impl-status}
 
 This section is to be removed before publishing as an RFC.
@@ -2309,14 +3575,23 @@ Maturity:
   implementation; the same code agreeing with itself on three machines
   rules out a local accident and nothing more. One reader reports an
   independent implementation of the Signed Statement identity, kept
-  deliberately separate from this codebase; no independent
-  implementation of the reconciliation algorithm is known to the
-  author. One reader rebuilt the regenerated receipt vector of
+  deliberately separate from this codebase; an independent
+  implementation pass of the tranche-1 audit is known and named in
+  the next paragraph, and no independent implementation of the
+  reconciliation algorithm beyond that pass is known to the author.
+  One reader rebuilt the regenerated receipt vector of
   Appendix A from this text alone, in an independent toolchain, and
   obtained the published 307 octets byte for byte, SHA-256
   `0f1fe8859faf25de906b08142674f1270656d8ea7bfc00853c2fc6e9d3f5a10b`;
   that reader had read parts of the public repository and says so, so
   it is not a clean-room result.
+
+: Tiago Pinto ran a pre-registered, timestamped implementation pass of
+  the tranche-1 audit (core-05 Section 12.1 steps 1 to 11 and
+  checkpoint-01 Section 2.5 steps 1 to 3). The implementation was
+  built from the posted text and frozen before it was compared with
+  this codebase. Its author had seen parts of the public repository
+  before, so it is not a clean-room result.
 
 Coverage:
 : The receipt, checkpoint, extract, reconciliation and verification
@@ -2342,17 +3617,32 @@ Coverage:
   quoting the sentence of this document it tests, and a test holds the
   quotations to the text. A vector carries no code of the companion
   implementation; running one still needs a runner that builds the
-  case it describes. A separate function reports, before an audit,
-  each place a presented bundle departs from {{presented-form}}.
+  case it describes. `checkPresentedForm` reports the outer members
+  it walks: `receipts`, `checkpoints`, `anchorCheckpoint`, `manifest`,
+  `extract`, `previousExtract`, and `nextExtract`, and on each the
+  signature, the PEM, the encoding, and `coseHex` or
+  `counterCoseHex`. It does not walk a rail-body row and it does not
+  walk `inclusionReceipts`. An extract row `{amount: 1, timestampMs:
+  "50"}` with no currency, and `inclusionReceipts: [{}]`, are both
+  an empty report from that function.
 
-: Continuous integration runs the pre-release suite - the post-release
+: Continuous integration of the pre-release suite - the post-release
   registry checks are a separate job, deliberately excluded, so "the
-  suite" names exactly what was measured - on three hosted runners,
-  each as a non-root user: Linux, macOS and Windows. At the commit
-  this revision describes, all three assert every case, 1174 of 1174,
-  with none skipped. A local Windows run without symbolic-link
-  privilege skips four POSIX-mode cases with a stated reason rather
-  than passing silently.
+  suite" names exactly what was measured - is not claimed here:
+  no hosted-runner count is stated for the commit this revision describes.
+  The Linux and macOS workflows refuse to run as root. The Windows
+  workflow does not make that check, so this sentence does not claim
+  the Windows runner was a non-root user. The count of 1086 cases is
+  the figure -05 described and entered with commit 068861e; this
+  revision does not cite a hosted job log for that figure.
+  A local Windows run without symbolic-link privilege measures
+  1295 cases, 4 skipped with a stated reason rather than passing
+  silently. A count of three hosted runners, none skipped, is written
+  here only when that commit's Linux, macOS and Windows records exist.
+  {{CEDULON-CHECKPOINT}} is a normative reference to
+  draft-dogru-cedulon-checkpoint-02. That Internet-Draft is not in the
+  IETF archive. The two drafts are submitted together, and this
+  revision does not claim that post.
 
 Licensing:
 : Apache-2.0.
@@ -2373,14 +3663,19 @@ unattributable manifest and writing that manifest's hash into the
 receipt, and refusing it is a change in behaviour that a version number
 ought to announce.
 
-Note on distribution: everything the posted series {{CEDULON-DT}} added is in the
-published packages at version 0.9.0, and the nine workspace packages
-are published at 0.18.0 as this revision is written. A reader can
+Note on distribution: the posted series {{CEDULON-DT}} is not all in
+the packages at version 0.9.0. That series itself places the extended
+`MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
+and the nine workspace packages are prepared at 0.19.0 as this
+revision is written and are not a published npm release; npm serves
+those nine at 0.18.0. Private packages
+(the base extract, the MCP guard, and the demo) sit beside those nine
+and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: the refusals this revision adds to
-Appendix B, the anchor checkpoint rule, the empty witness list, and
-the `receipt-without-settlement` finding for a settled receipt with a
-null rail ref are in the working tree and in no published version yet.
+working tree, with one limit: every behaviour the 0.19.0 section of
+the companion repository's `docs/UPGRADING.md` lists is in this
+working tree and in no published version yet. That section is the
+list. This sentence does not repeat it.
 
 A second implementation is named here. Same author as this document;
 not an independent implementation.
@@ -2514,8 +3809,9 @@ The drafts below are complementary, and none of them defines
 rail-extract completeness. draft-bates-atp {{BATES-ATP}} covers
 tamper-evident causal lineage as a signed directed acyclic graph.
 draft-vauban-x402-stark-receipts {{VAUBAN}} specifies x402
-receipt-format variants that a Cedulon Spend Receipt MAY carry as a
-rail proof. draft-schrock-ep-outcome-binding {{SCHROCK}} compares
+receipt-format variants. A Cedulon Spend Receipt does not carry one:
+the proof, if a deployment keeps it, sits outside the objects this
+document defines. draft-schrock-ep-outcome-binding {{SCHROCK}} compares
 authorized action bytes to independently observed effects.
 draft-marques-asqav-compliance-receipts {{MARQUES}} profiles
 access-control action receipts (the broader Acta family includes
@@ -2550,6 +3846,207 @@ payment step; neither document profiles the other, and the
 conversation record does not define rail-extract completeness.
 
 --- back
+
+# Test Vectors {#vectors}
+
+These vectors use the RFC 8032 Section 7.1 TEST 1 secret key seed
+(fixture only; never a production key). Hex is lowercase.
+
+The vectors below MUST stand as the locked tests of this document:
+an implementation matches them or it does not, and where an
+implementation and a vector disagree, one of the two is wrong and this
+document does not say in advance which.
+
+Receipt COSE_Sign1:
+
+Claims: payer=`payer-1`, payee=`payee-1`, amount=`1`,
+currency=`USD`, policyHash=
+`fca4142da8ad241d24928227893894f4b5365efb746a4529fe9df0119d10da2c`
+(the SHA-256 of the UTF-8 octets of the ASCII string
+`cedulon/appendix-policy`, standing in for a canonical policy
+document. That digest is SHA-256 of those raw ASCII octets. It is
+not the JCS encoding of a JSON string. The field's input rule is in
+{{hash-inputs}}),
+manifestHash=null,
+noManifest=true, x402PaymentRef=null, timestampMs=1700000000000,
+nonce=`n100000000000000`, prevReceiptHash=null, outcome=`aborted`.
+
+COSE_Sign1 hex (whitespace ignored):
+
+~~~~
+845830a301320378206170706c69636174696f6e2f636564756c6f6e2d
+726563656970742b63626f72044806e3fd8fda29bb60a058bbac3a0001
+11706770617965722d313a000111716770617965652d313a0001117261
+313a00011173635553443a000111747840666361343134326461386164
+323431643234393238323237383933383934663462353336356566623734
+366134353239666539646630313139643130646132633a00011175f63a
+00011176f53a00011177f63a000111781b0000018bcfe568003a000111
+79706e3130303030303030303030303030303a0001117af63a0001117b
+6761626f7274656458400a24269b7521d409ebe462db297c3aa25b23d6
+c697aa4a864b1b3a3edb5b30537b34b048a797073eaee41af371effb68
+ecbb47b80e62d7e775e8cae5b066c30c
+~~~~
+
+Manifest COSE_Sign1:
+
+Claims: description=`fixture-goods`, amount=`1`, currency=`USD`,
+acceptanceCriteriaHash=
+`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
+(the SHA-256 of an empty delivery; the field is a digest of the exact
+delivery bytes, so the vector carries a well-formed one),
+cancelCondition=`none`,
+expiresAtMs=1700000000000, ap2MandateHash=null.
+
+COSE_Sign1 hex (whitespace ignored):
+
+~~~~
+845831a301320378216170706c69636174696f6e2f636564756c6f6e2d
+6d616e69666573742b63626f72044806e3fd8fda29bb60a05889a73a00
+0112386d666978747572652d676f6f64733a0001123961313a0001123a
+635553443a0001123b7840653362306334343239386663316331343961
+666266346338393936666239323432376165343165343634396239333
+463613439353939316237383532623835353a0001123c646e6f6e653a
+0001123d1b0000018bcfe568003a0001123ef65840599b5b1cc7bfd3fe
+8b8e65cdd876652aeca13660e6bdccc93afe12188a295b20fdfe8e6e48
+ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
+~~~~
+
+# Finding Codes {#finding-code-table}
+
+| Code | Effect | Meaning |
+|---|---|---|
+| settlement-without-receipt | audit fails | Extract row has no matching settled receipt, including each row of a repeated ref whose other side has no record, or a repeating `ref` with records on both sides that settled more than it receipted |
+| receipt-without-settlement | audit fails | Settled receipt ref is not on the extract, including each settled receipt of a repeated ref whose other side has no record |
+| settlement-mismatch | audit fails | Same `ref`, different amount or currency, including a repeating `ref` that settled less than it receipted |
+| duplicate-ref | audit fails under a usable issuer pin; warning without one | Ref appears more than once on one side. Without a usable issuer key the repeated receipt ref cannot be attributed to a party and is a warning; a repeated extract row is the rail's and keeps the failing severity. Step 9 adds the amount comparison when the ref has records on both sides and does not replace `MUST-T10-2` or `MUST-T10-3` when the other side has no record. The two severities are the two branches of `MUST-T8-9` |
+| settled-without-ref | audit fails | `outcome` is settled and `x402PaymentRef` is null |
+| receipt-chain-break | audit fails | Signature or `prevReceiptHash` failed, or the links cannot place a receipt (issuer order, step 6) |
+| unauthenticated-extract | guarantee conditional | No verifier-supplied rail key, whatever the extract carries: a signature that verifies establishes internal consistency and not that the named rail produced the extract, and one that fails or is refused is not a key verdict either. The same code is reported when a rail key is pinned and no extract was presented at all, because there is nothing to check the pin against. A presented extract that does not verify under a pinned key is `extract-key-mismatch` instead |
+| extract-key-mismatch | audit fails | A readable pinned rail key, and the carried Ed25519 key's SubjectPublicKeyInfo differs from it, or the signature does not verify under the carried key. A difference stands even when the signature bytes would verify under the pin, and the rows are not reconciled. A missing outer object, `0`, or `""` is absence, not this code. An outer `[]` is `presented-object-malformed` |
+| settlement-comparison-skipped | guarantee conditional | The pinned rail key refused the presented extract, or, with or without a pin, a refusal of the table below refused its body, so its rows were not reconciled against the receipts (`MUST-T10-20`). The code says what did not run; a key refusal itself is reported as `extract-key-mismatch`, and a refusal of the body is named in this code's detail |
+| trust-key-unreadable | audit fails | A pinned key - rail, issuer, or manifest publisher - could not be decoded; the verifier's configuration is at fault, and nothing falls back to the keys the objects carry. An unreadable witness pin is `unauthenticated-witness` in {{CEDULON-CHECKPOINT}}, not this code |
+| issuer-key-mismatch | audit fails | An object is signed by a key other than the pinned issuer key, or does not verify under it at all, so it is not coverage for anything it names. A checkpoint reaches this code by either route: unlike a receipt, which is named in the chain walk as `receipt-chain-break` when it claims the pin and fails, a checkpoint that claims the pin and fails is reported here and leaves its window uncovered. This finding also prevents an unconditional guarantee |
+| countersign-key-mismatch | conditional | A countersignature verifies under a key other than the one pinned for that payee; unattributable, discarded as approval evidence, and the receipt it rode beside is unaffected ({{countersign}}). An unreadable payee pin is not `trust-key-unreadable`. The carried key is what is tried: a signature that verifies under it is `countersign-key-mismatch`, one that does not is `countersign-bad`, and `countersign-missing` stays open either way ({{unsigned-surfaces}}) |
+| countersign-missing | conditional | A payee key is pinned and a settled receipt for that payee carries no attributable countersignature; a discarded garbage or foreign-key object leaves this open |
+| unauthenticated-issuer | conditional | No verifier-supplied issuer key and at least one receipt or checkpoint presented; their signatures are checked against the keys the objects carry ({{presentation}}), which establishes that each object is internally consistent and not that the named issuer produced it. Identified by `anchor`, it is also reported for an anchor checkpoint presented with no issuer key pinned: there is no issuer root for it to answer to, so it anchors nothing (`MUST-T11-20`) |
+| unauthenticated-countersigner | conditional | No verifier-supplied payee key; a countersignature is present but proves no approval |
+| unauthenticated-manifest | conditional | No verifier-supplied manifest key and a Trade Manifest was presented; its signature is not checked at all, because the check that exists under a pin (`manifest-key-mismatch`) has no key to run against and the key the manifest carries is not a fallback for one. An audit presented with no Trade Manifest is not this condition |
+| manifest-key-mismatch | audit fails | The COSE signature does not verify under the pinned publisher key, or a named refusal rejects the object. The refusal is named in the detail. A carried PEM that differs while the signature still verifies under the pin is `carried-key-mismatch`, not this code, and the manifest stays attributed. A presented body that differs from the decoded payload while the signature verifies is `manifest-body-mismatch`, not this code |
+| manifest-body-mismatch | conditional | The Trade Manifest verifies under the pinned publisher key and the presented JSON body differs from the decoded payload. The unsigned surface was rewritten. The manifest stays attributed and the terms are the payload. With no publisher pin the difference is not reported |
+| manifest-covers-no-receipt | conditional | A presented Trade Manifest is referenced by no presented receipt, including aborted ones and those outside the extract window; the manifest states terms no presented receipt names. It is reported on what was presented, not on whether the manifest was attributed, so it appears beside `manifest-key-mismatch` as well |
+| manifest-terms-mismatch | audit fails under a usable issuer pin; warning without one | A receipt names this Trade Manifest but departs from the COSE payload in amount, currency, settlement time, or, where that payload states one, payee. The JSON body is not the terms when it differs from the payload. A manifest refused by a stated publisher pin is not compared at all; a gate applying `MUST-T8-2` and `MUST-T3-3` would have refused the payment. The two severities are the two branches of `MUST-T8-9` |
+| extract-scope-mismatch | audit fails | A record falls outside the declared window, or the extract does not cover the expected account, rail, or window |
+| extract-settlement-mismatch | audit fails | A caller-supplied settlement list disagrees with the extract on `ref`, amount, currency or timestamp, which are the fields compared; the extract is authoritative. A beneficiary that differs is not part of this comparison and is reached by `beneficiary-mismatch`, against the receipt payee |
+| malformed-amount | audit fails | An amount read as a number is outside the grammar `0|[1-9][0-9]*`: a receipt amount in a checkpoint window's totals (identified by the epoch), or an amount on a `ref` already reported as repeating (step 9) |
+| unstated-audit-window | guarantee conditional | A supplied rail pin states no period, so the extract defined its own. Where no rail key is pinned at all the period is equally unstated, and `unauthenticated-extract` is the condition reported |
+| unstated-audit-scope | guarantee conditional | A supplied rail pin states no account or no rail, so the extract defined the settlement path it reported on. The same "no pin at all" case is `unauthenticated-extract` |
+| countersign-bad | conditional | Present payee countersignature failed verify (signature, content type, or payload binding); unattributable, discarded as approval evidence. One verifiable under another key is `countersign-key-mismatch` |
+| carried-key-mismatch | conditional | A Spend Receipt, epoch checkpoint, countersignature, or Trade Manifest verifies under its pin but the key carried beside the signature is a different one. The unsigned surface was rewritten and the object stays attested or attributed ({{presentation}}) |
+| boundary-deferred | conditional | An unmatched receipt or settlement record meets t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs, with no far-side cap; deferred rather than reported as a completeness failure. A timestamp outside the declared window is also `extract-scope-mismatch`. A settled receipt with a null rail ref is not deferred, because no row can name it. A receipt resolves or hardens against the adjacent window's extract on its side; a record resolves against a receipt in the presented bag (step 5). A record in both the inner band and the outer band of a two-window run stays pending; an inner-edge record in no outer band is otherwise the completeness finding |
+| beneficiary-mismatch | audit fails | On a singular local match, a settlement record declares a `beneficiary` and the matched receipt's `payee` differs. A repeated-ref aggregate and the carried edge match do not compare `beneficiary` |
+| counterparty-unbound | scope record; verdict and guarantee unchanged | An extract was presented, the signed manifest payload names no `payee`, and no settlement row declares a string `beneficiary`. Raised even when the comparison was skipped or the audit failed. Not raised when no extract was presented. It does not prove identity and does not say the reconciliation closed |
+| delivery-mismatch | audit fails | An attributable countersignature carries `deliveredHash`, its receipt names a Trade Manifest the audit did not refuse, and the digest differs from the acceptance-criteria hash in that manifest's COSE payload (`MAY-T8-11`). Where a usable publisher pin is held, that payload's signature was checked. Where no publisher pin is held, the manifest signature is not checked; the hash is the one in the payload the receipt's `manifestHash` names. The JSON body's hash is not the comparison when it differs from the payload. The comparison is not made when `acceptanceCriteriaHash` is not 64 lowercase hex. A receipt that names no manifest, or another one, is not compared. Where a stated publisher pin refuses the manifest, its acceptance hash founds nothing and this comparison is not made (`MUST-T8-9`) |
+| malformed-policy-hash (and its family: malformed-acceptance-criteria-hash, malformed-manifest-hash, malformed-prev-receipt-hash, malformed-chain-head-hash, malformed-prev-checkpoint-hash, malformed-ap-two-mandate-hash) | audit fails | A hash-shaped claim does not match the 64-lowercase-hex grammar of {{receipt-labels}}; the claim is named in the code. On a receipt, text whose only defect is the spelling stays in the match set. A missing hash or a number under a usable issuer pin is still this code and covering is 0. On a checkpoint the same grammar's effect under each pin state is the generated table in {{CEDULON-CHECKPOINT}}. On a Trade Manifest the grammar is the signed payload, and it is not read when that payload does not decode or a stated publisher pin refuses the manifest. `malformed-request-hash` and `malformed-receipt-hash` name claims the audit does not read |
+| presented-object-malformed | audit fails | the audit input or its configuration could not be read; no report could be computed |
+
+## Refusals {#refusals}
+
+The refusals of the Finding codes section are named, and the name
+travels with the condition the refused object leaves behind in the
+report. The reference implementation uses these:
+
+| Refusal | Raised when |
+|---|---|
+| cbor-too-large | An input exceeds the encoded-size, element-count or string-length floor of {{presented-form}}, or an integer falls outside 0 to 2^53-1 (`MUST-T4-19`) |
+| cbor-too-deep | An item is nested more than 16 levels below the outermost one (`MUST-T4-19`) |
+| cbor-eof | The encoded item ends before its declared length |
+| cbor-trailing | Octets follow the single encoded item |
+| cbor-duplicate-key | A CBOR map repeats an encoded key (`MUST-T4-18`) |
+| cbor-non-deterministic | An item is not in the deterministic encoding of {{cose-profile}} (`MUST-T4-1`) |
+| cbor-invalid-text | A text string is not valid UTF-8 |
+| cbor-unsupported | An item is a tag, a floating-point number or a simple value other than false, true and null: outside the item types of {{cose-profile}} |
+| cbor-indefinite | An item uses an indefinite length or a reserved additional-information value |
+| cbor-not-array | The outermost item is not an array, so it is not a COSE_Sign1 structure |
+| cbor-not-map | The payload of a COSE_Sign1 structure is not a CBOR map, so it carries no claim map |
+| cose-sign1-length | The COSE_Sign1 array does not have four elements |
+| cose-sign1-types | The protected header, payload or signature of the COSE_Sign1 array is not a byte string |
+| cose-protected-header | The protected header is not the map {{cose-profile}} requires |
+| cose-sign1-unprotected | The unprotected header is not an empty map (`MUST-T4-21`) |
+| hex-odd, hex-not-lowercase, hex-not-hex | The hex text an object travels as (`coseHex`, not a hash claim) has an odd number of digits, an uppercase digit, or a character that is not a hex digit. Version 0.18.0 accepted some of those spellings. A hash claim outside `[0-9a-f]{64}` is the `malformed-*-hash` row, in 0.18.0 and in this revision |
+| json-duplicate-key | A JSON text repeats a member name at any depth (`MUST-T4-20`) |
+| receipt-not-cose | A Spend Receipt is presented in an encoding other than COSE (`MUST-T4-1`) |
+| lone-surrogate | A JSON text carries a lone surrogate ({{canonical-json}}) |
+| non-finite-number | A JSON value to be canonicalized is a number that is not finite (NaN or an infinity), which {{canonical-json}} cannot encode. This revision names it `non-finite-number`. Version 0.18.0 named it `non-finite number` |
+| unencodable | A JSON value to be canonicalized is not a JSON value at all (undefined, a function or a symbol) |
+| missing-extract-body | The Rail Extract body is absent or is not a JSON object ({{rail-extract}}) |
+| missing-extract-accountId, -railId, -windowStartMs, -windowEndMs, -settlements | A required member of the Rail Extract body is absent or not of its type ({{rail-extract}}) |
+| malformed-extract-windowStartMs, malformed-extract-windowEndMs | A window bound is not a safe integer |
+| malformed-extract-window | `windowEndMs` is not after `windowStartMs`: the window declares no population |
+| malformed-extract-clockSkewMs | A declared allowance is not a non-negative safe integer |
+| renamed-settlement-ref, -amount, -currency, -timestampMs | A settlement record lacks a required member, carries it under no recognised name, or carries it as the wrong JSON type. `renamed-settlement-timestampMs` is a missing `timestampMs` or one that is not a JSON number, including the string `"5"`. An `amount` outside `0|[1-9][0-9]*` is `renamed-settlement-amount` |
+| malformed-settlement-timestampMs, malformed-settlement-beneficiary | `malformed-settlement-timestampMs` is a timestamp that is not a safe integer. A declared `beneficiary` that is not a string is `malformed-settlement-beneficiary` |
+
+# Worked Example: A 10.00 TRY Spend {#example}
+
+This appendix is informative. An agent pays 10.00 Turkish lira (TRY)
+for a file. Amounts are integer minor units, so the amount is `1000`.
+The run used the companion implementation with keys generated for the
+run; the keys are not published, so signatures and hashes are not
+shown. No real rail was involved.
+
+1. The PDP allows the request (amount `1000`, currency `TRY`, payee
+   `shop-1`) and the adapter settles it under rail reference
+   `x402-n-10try-example-0001`.
+2. The Receipt Issuer signs a Spend Receipt with these claims
+   (`policyHash` omitted):
+
+~~~~
+payer=agent-1   payee=shop-1   amount=1000   currency=TRY
+manifestHash=null   noManifest=true
+x402PaymentRef=x402-n-10try-example-0001
+timestampMs=1789400600000   nonce=n-10try-example-0001
+prevReceiptHash=null   outcome=settled
+~~~~
+
+{: start="3"}
+3. The rail signs an extract for account `acct-1`, rail `rail-1` and
+   the one-hour window `[1789400000000, 1789403600000)`, with one row:
+   ref `x402-n-10try-example-0001`, amount `1000`, currency `TRY`,
+   timestampMs `1789400600000`. The row names no beneficiary. The
+   receipt timestamp falls inside that window. The
+   issuer signs one checkpoint for the same hour.
+4. A verifier that holds the issuer key and the rail key, and states
+   that account, rail and window, reconciles them. The result is
+   balanced under an unconditional guarantee. It carries the scope
+   record `counterparty-unbound`, because no manifest names a payee
+   and the row names no beneficiary.
+
+The same audit was then run against an extract the rail signed with a
+second 10.00 TRY row, ref `rail-ref-unreceipted`, twenty minutes into
+the window, that no receipt names. The verifier reported
+`settlement-without-receipt` for that ref and the audit failed. That
+row is the case this document exists to detect: money that left
+through the rail without a receipt.
+
+The card payment that follows is not a reconciliation under this
+document. It was run once with real money, by a related
+implementation from the same author that records a spend as a signed
+decision and effect record rather than as the Spend Receipt of this
+document. On 6 September 2026 an agent asked to spend 10.00 TRY on
+advertising, the policy deferred the request, it was approved under the
+operator's account, and the amount was paid by card to the advertising
+platform. The next day the payer's bank statement arrived, and its line
+for that payment was reconciled against the approved spend: one
+matched, none unaccounted for. Two limits apply. The statement was
+received as an image rather than as a signed file from the bank, and
+the line was transcribed from it, so under this document the result
+would be conditional (`unauthenticated-extract`). The line also did not
+carry the spend reference, because the platform billed under its own
+descriptor, so the match rested on amount, currency and date alone.
+That match is the anecdote's own method. Under this document, equal
+amount, currency, and date with no common ref do not pass the core
+audit. A second row with a different ref is
+`settlement-without-receipt`.
 
 # Acknowledgments
 {:numbered="false"}
@@ -2602,194 +4099,3 @@ Field survey notes and the informative threat-model narrative in the
 companion repository helped shape the requirement identifiers used
 here. Those identifiers are defined in {{security}} and, for T11, in
 {{CEDULON-CHECKPOINT}}.
-
-# Appendix A. Test Vectors {#vectors}
-{:numbered="false"}
-
-These vectors use RFC 8032 Ed25519 secret scalar #1 (fixture only;
-never a production key). Hex is lowercase.
-
-The vectors below MUST stand as the locked tests of this document:
-an implementation matches them or it does not, and where an
-implementation and a vector disagree, one of the two is wrong and this
-document does not say in advance which.
-
-Receipt COSE_Sign1:
-
-Claims: payer=`payer-1`, payee=`payee-1`, amount=`1`,
-currency=`USD`, policyHash=
-`fca4142da8ad241d24928227893894f4b5365efb746a4529fe9df0119d10da2c`
-(the SHA-256 of the UTF-8 octets of the ASCII string
-`cedulon/appendix-policy`, standing in for a canonical policy
-document; the field's input rule is in {{hash-inputs}}),
-manifestHash=null,
-noManifest=true, x402PaymentRef=null, timestampMs=1700000000000,
-nonce=`n100000000000000`, prevReceiptHash=null, outcome=`aborted`.
-
-COSE_Sign1 hex (whitespace ignored):
-
-~~~~
-845830a301320378206170706c69636174696f6e2f636564756c6f6e2d
-726563656970742b63626f72044806e3fd8fda29bb60a058bbac3a0001
-11706770617965722d313a000111716770617965652d313a0001117261
-313a00011173635553443a000111747840666361343134326461386164
-323431643234393238323237383933383934663462353336356566623734
-366134353239666539646630313139643130646132633a00011175f63a
-00011176f53a00011177f63a000111781b0000018bcfe568003a000111
-79706e3130303030303030303030303030303a0001117af63a0001117b
-6761626f7274656458400a24269b7521d409ebe462db297c3aa25b23d6
-c697aa4a864b1b3a3edb5b30537b34b048a797073eaee41af371effb68
-ecbb47b80e62d7e775e8cae5b066c30c
-~~~~
-
-Manifest COSE_Sign1:
-
-Body: description=`fixture-goods`, amount=`1`, currency=`USD`,
-acceptanceCriteriaHash=
-`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
-(the SHA-256 of an empty delivery; the field is a digest of the exact
-delivery bytes, so the vector carries a well-formed one),
-cancelCondition=`none`,
-expiresAtMs=1700000000000, ap2MandateHash=null.
-
-COSE_Sign1 hex (whitespace ignored):
-
-~~~~
-845831a301320378216170706c69636174696f6e2f636564756c6f6e2d
-6d616e69666573742b63626f72044806e3fd8fda29bb60a05889a73a00
-0112386d666978747572652d676f6f64733a0001123961313a0001123a
-635553443a0001123b7840653362306334343239386663316331343961
-666266346338393936666239323432376165343165343634396239333
-463613439353939316237383532623835353a0001123c646e6f6e653a
-0001123d1b0000018bcfe568003a0001123ef65840599b5b1cc7bfd3fe
-8b8e65cdd876652aeca13660e6bdccc93afe12188a295b20fdfe8e6e48
-ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
-~~~~
-
-# Appendix B. Finding Codes {#finding-code-table}
-{:numbered="false"}
-
-| Code | Effect | Meaning |
-|---|---|---|
-| settlement-without-receipt | audit fails | Extract row has no matching settled receipt, or a repeating `ref` settled more than it receipted |
-| receipt-without-settlement | audit fails | Settled receipt ref is not on the extract |
-| settlement-mismatch | audit fails | Same `ref`, different amount or currency, including a repeating `ref` that settled less than it receipted |
-| duplicate-ref | audit fails under a usable issuer pin; warning without one | Ref appears more than once on one side. Without a usable issuer key the repeated receipt ref cannot be attributed to a party and is a warning; a repeated extract row is the rail's and keeps the failing severity. Step 9 still reconciles the ref's amounts either way. The two severities are the two branches of `MUST-T8-9` |
-| settled-without-ref | audit fails | `outcome` is settled and `x402PaymentRef` is null |
-| receipt-chain-break | audit fails | Signature or `prevReceiptHash` failed, or the links cannot place a receipt (issuer order, step 6) |
-| unauthenticated-extract | guarantee conditional | No verifier-supplied rail key, whatever the extract carries: a signature that verifies establishes internal consistency and not that the named rail produced the extract, and one that fails or is refused is not a key verdict either. The same code is reported when a rail key is pinned and no extract was presented at all, because there is nothing to check the pin against. A presented extract that does not verify under a pinned key is `extract-key-mismatch` instead |
-| extract-key-mismatch | audit fails | Extract is signed by a key other than the pinned rail key, or does not verify against it |
-| settlement-comparison-skipped | guarantee conditional | The pinned rail key refused the presented extract, or, with or without a pin, a refusal of the table below refused its body, so its rows were not reconciled against the receipts (`MUST-T10-20`). The code says what did not run; a key refusal itself is reported as `extract-key-mismatch`, and a refusal of the body is named in this code's detail |
-| trust-key-unreadable | audit fails | A pinned key - rail, issuer, or manifest publisher - could not be decoded; the verifier's configuration is at fault, and nothing falls back to the keys the objects carry |
-| issuer-key-mismatch | audit fails | An object is signed by a key other than the pinned issuer key, or does not verify under it at all, so it is not coverage for anything it names. A checkpoint reaches this code by either route: unlike a receipt, which is named in the chain walk as `receipt-chain-break` when it claims the pin and fails, a checkpoint that claims the pin and fails is reported here and leaves its window uncovered |
-| countersign-key-mismatch | conditional | A countersignature verifies under a key other than the one pinned for that payee; unattributable, discarded as approval evidence, and the receipt it rode beside is unaffected ({{countersign}}) |
-| countersign-missing | conditional | A payee key is pinned and a settled receipt for that payee carries no attributable countersignature; a discarded garbage or foreign-key object leaves this open |
-| unauthenticated-issuer | conditional | No verifier-supplied issuer key and at least one receipt or checkpoint presented; their signatures are checked against the keys the objects carry ({{presentation}}), which establishes that each object is internally consistent and not that the named issuer produced it. Identified by `anchor`, it is also reported for an anchor checkpoint presented with no issuer key pinned: there is no issuer root for it to answer to, so it anchors nothing (`MUST-T11-20`) |
-| unauthenticated-countersigner | conditional | No verifier-supplied payee key; a countersignature is present but proves no approval |
-| unauthenticated-manifest | conditional | No verifier-supplied manifest key and a Trade Manifest was presented; its signature is not checked at all, because the check that exists under a pin (`manifest-key-mismatch`) has no key to run against and the key the manifest carries is not a fallback for one. An audit presented with no Trade Manifest is not this condition |
-| manifest-key-mismatch | audit fails | A presented Trade Manifest is signed by a key other than the pinned publisher key, or does not verify against it |
-| manifest-covers-no-receipt | conditional | A presented Trade Manifest is referenced by no presented receipt, including aborted ones and those outside the extract window; the manifest states terms no presented receipt names. It is reported on what was presented, not on whether the manifest was attributed, so it appears beside `manifest-key-mismatch` as well |
-| manifest-terms-mismatch | audit fails under a usable issuer pin; warning without one | A receipt names this Trade Manifest but departs from it in amount, currency, settlement time, or, where the manifest states one, payee. A manifest refused by a stated publisher pin is not compared at all; a gate applying `MUST-T8-2` and `MUST-T3-3` would have refused the payment. The two severities are the two branches of `MUST-T8-9` |
-| extract-scope-mismatch | audit fails | A record falls outside the declared window, or the extract does not cover the expected account, rail, or window |
-| extract-settlement-mismatch | audit fails | A caller-supplied settlement list disagrees with the extract on `ref`, amount, currency or timestamp, which are the fields compared; the extract is authoritative. A beneficiary that differs is not part of this comparison and is reached by `beneficiary-mismatch`, against the receipt payee |
-| malformed-amount | audit fails | An amount read as a number is outside the grammar `0|[1-9][0-9]*`: a receipt amount in a checkpoint window's totals (identified by the epoch), or an amount on a `ref` already reported as repeating (step 9) |
-| unstated-audit-window | guarantee conditional | A supplied rail pin states no period, so the extract defined its own. Where no rail key is pinned at all the period is equally unstated, and `unauthenticated-extract` is the condition reported |
-| unstated-audit-scope | guarantee conditional | A supplied rail pin states no account or no rail, so the extract defined the settlement path it reported on. The same "no pin at all" case is `unauthenticated-extract` |
-| countersign-bad | conditional | Present payee countersignature failed verify (signature, content type, or payload binding); unattributable, discarded as approval evidence. One verifiable under another key is `countersign-key-mismatch` |
-| carried-key-mismatch | conditional | An object verifies under a pinned issuer key but the key carried beside its signature is a different one; the unsigned surface was rewritten, the object stays attested ({{issuer-root}}) |
-| boundary-deferred | conditional | An unmatched receipt or settlement record sits within the declared `clockSkewMs` of either window edge (less than `clockSkewMs` from the nearest instant inside the window); deferred rather than reported as a completeness failure. A settled receipt with a null rail ref is not deferred, because no row can name it. A receipt resolves or hardens against the adjacent window's extract on its side; a record resolves against a receipt in the presented bag (step 5) |
-| beneficiary-mismatch | audit fails | A settlement record declares a `beneficiary` and the matched receipt's `payee` differs |
-| counterparty-unbound | scope record; verdict and guarantee unchanged | Neither the manifest names a `payee` nor any settlement record declares a `beneficiary`: ref, amount and currency closed against the payer's account extract, and the counterparty's identity was not bound |
-| delivery-mismatch | audit fails | An attributable countersignature carries `deliveredHash`, its receipt names a Trade Manifest the audit did not refuse, and the digest differs from that manifest's acceptance-criteria hash; both ends are signed (`MAY-T8-11`). A receipt that names no manifest, or another one, is not compared. Where a stated publisher pin refuses the manifest, its acceptance hash founds nothing and this comparison is not made (`MUST-T8-9`) |
-| malformed-policy-hash (and its family: malformed-request-hash, malformed-acceptance-criteria-hash, malformed-manifest-hash, malformed-receipt-hash, malformed-prev-receipt-hash, malformed-chain-head-hash, malformed-prev-checkpoint-hash, malformed-ap-two-mandate-hash) | audit fails | A hash-shaped claim does not match the 64-lowercase-hex grammar of {{receipt-labels}}; the claim is named in the code |
-| presented-object-malformed | audit fails | the audit input or its configuration could not be read; no report could be computed |
-
-The refusals of the Finding codes section are named, and the name
-travels with the condition the refused object leaves behind in the
-report. The reference implementation uses these:
-
-| Refusal | Raised when |
-|---|---|
-| cbor-too-large | An input exceeds the encoded-size, element-count or string-length floor of {{presented-form}} (`MUST-T4-19`) |
-| cbor-too-deep | An item is nested more than 16 levels below the outermost one (`MUST-T4-19`) |
-| cbor-eof | The encoded item ends before its declared length |
-| cbor-trailing | Octets follow the single encoded item |
-| cbor-duplicate-key | A CBOR map repeats an encoded key (`MUST-T4-18`) |
-| cbor-non-deterministic | An item is not in the deterministic encoding of {{cose-profile}} (`MUST-T4-1`) |
-| cbor-invalid-text | A text string is not valid UTF-8 |
-| cbor-unsupported | An item is a tag, a floating-point number or a simple value other than false, true and null: outside the item types of {{cose-profile}} |
-| cbor-indefinite | An item uses an indefinite length or a reserved additional-information value |
-| cbor-not-array | The outermost item is not an array, so it is not a COSE_Sign1 structure |
-| cbor-not-map | The payload of a COSE_Sign1 structure is not a CBOR map, so it carries no claim map |
-| cose-sign1-length | The COSE_Sign1 array does not have four elements |
-| cose-sign1-types | The protected header, payload or signature of the COSE_Sign1 array is not a byte string |
-| cose-protected-header | The protected header is not the map {{cose-profile}} requires |
-| cose-sign1-unprotected | The unprotected header is not an empty map (`MUST-T4-21`) |
-| hex-odd, hex-not-lowercase, hex-not-hex | The hex text an object travels as has an odd number of digits, an uppercase digit, or a character that is not a hex digit: each would otherwise be read as a second spelling of the same octets |
-| json-duplicate-key | A JSON text repeats a member name at any depth (`MUST-T4-20`) |
-| receipt-not-cose | A Spend Receipt is presented in an encoding other than COSE (`MUST-T4-1`) |
-| lone-surrogate | A JSON text carries a lone surrogate ({{canonical-json}}) |
-| non-finite-number | A JSON value to be canonicalized is a number that is not finite (NaN or an infinity), which {{canonical-json}} cannot encode |
-| unencodable | A JSON value to be canonicalized is not a JSON value at all (undefined, a function or a symbol) |
-| missing-extract-body | The Rail Extract body is absent or is not a JSON object ({{rail-extract}}) |
-| missing-extract-accountId, -railId, -windowStartMs, -windowEndMs, -settlements | A required member of the Rail Extract body is absent or not of its type ({{rail-extract}}) |
-| malformed-extract-windowStartMs, malformed-extract-windowEndMs | A window bound is not a safe integer |
-| malformed-extract-window | `windowEndMs` is not after `windowStartMs`: the window declares no population |
-| malformed-extract-clockSkewMs | A declared allowance is not a non-negative safe integer |
-| renamed-settlement-ref, -amount, -currency, -timestampMs | A settlement record lacks a required member, carries it under no recognised name, or carries one outside its grammar (an `amount` outside `0|[1-9][0-9]*` included) |
-| malformed-settlement-timestampMs, malformed-settlement-beneficiary | A settlement timestamp is not a safe integer, or a declared `beneficiary` is not a string |
-
-# Appendix C. Worked Example: A 10.00 TRY Spend {#example}
-{:numbered="false"}
-
-This appendix is informative. An agent pays 10.00 Turkish lira (TRY)
-for a file. Amounts are integer minor units, so the amount is `1000`.
-The run used the companion implementation with keys generated for the
-run; the keys are not published, so signatures and hashes are not
-shown. No real rail was involved.
-
-1. The PDP allows the request (amount `1000`, currency `TRY`, payee
-   `shop-1`) and the adapter settles it under rail reference
-   `x402-n-10try-example-0001`.
-2. The Receipt Issuer signs a Spend Receipt with these claims
-   (`policyHash` omitted):
-
-~~~~
-payer=agent-1   payee=shop-1   amount=1000   currency=TRY
-manifestHash=null   noManifest=true
-x402PaymentRef=x402-n-10try-example-0001
-timestampMs=1789400600000   nonce=n-10try-example-0001
-prevReceiptHash=null   outcome=settled
-~~~~
-
-{: start="3"}
-3. The rail signs an extract for account `acct-1`, rail `rail-1` and
-   the one-hour window `[1789400000000, 1789403600000)`, with one row:
-   ref `x402-n-10try-example-0001`, amount `1000`, currency `TRY`. The
-   issuer signs one checkpoint for the same hour.
-4. A verifier that holds the issuer key and the rail key, and states
-   that account, rail and window, reconciles them. The result is
-   balanced under an unconditional guarantee. It carries the scope
-   record `counterparty-unbound`, because no manifest names a payee.
-
-The same audit was then run against an extract the rail signed with a
-second 10.00 TRY row, ref `rail-ref-unreceipted`, twenty minutes into
-the window, that no receipt names. The verifier reported
-`settlement-without-receipt` for that ref and the audit failed. That
-row is the case this document exists to detect: money that left
-through the rail without a receipt.
-
-The same control has also been run once with real money, by a related
-implementation from the same author that records a spend as a signed
-decision and effect record rather than as the Spend Receipt of this
-document. On 6 September 2026 an agent asked to spend 10.00 TRY on
-advertising, the policy deferred the request, it was approved under the
-operator's account, and the amount was paid by card to the advertising
-platform. The next day the payer's bank statement arrived, and its line
-for that payment was reconciled against the approved spend: one
-matched, none unaccounted for. Two limits apply. The statement was
-received as an image rather than as a signed file from the bank, and
-the line was transcribed from it, so under this document the result
-would be conditional (`unauthenticated-extract`). The line also did not
-carry the spend reference, because the platform billed under its own
-descriptor, so the match rested on amount, currency and date alone.

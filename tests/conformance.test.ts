@@ -183,18 +183,25 @@ describe("conformance vectors run in the suite", () => {
     assert.equal(row?.status, "error", `${row?.status}: ${row?.detail}`);
   });
 
-  it("core-05 vectors cover the four edge quadrants, the facing band and the anchor", () => {
-    const core05 = living().filter((v) => v.doc === "draft-dogru-cedulon-core-05");
-    const kinds = new Set(core05.map((v) => v.kind));
+  it("core vectors of this revision quote the living draft", () => {
+    const livingName = basename(livingCoreDraftPath(root), ".md");
+    const coreVecs = living().filter((v) => v.id.startsWith("V-C5-"));
+    assert.ok(coreVecs.length >= 18, `expected the edge, band and anchor vectors, got ${coreVecs.length}`);
+    for (const v of coreVecs) {
+      assert.equal(v.doc, livingName, `${v.id} quotes ${v.doc ?? "no doc"}`);
+    }
+    const kinds = new Set(coreVecs.map((v) => v.kind));
     for (const k of ["boundary-deferred", "row-by-receipt", "facing-band", "anchor"]) {
-      assert.ok(kinds.has(k), `no core-05 vector of kind ${k}`);
+      assert.ok(kinds.has(k), `no living-draft vector of kind ${k}`);
     }
     const quadrants = new Set(
-      core05
+      coreVecs
         .filter((v) => v.kind === "boundary-deferred" && v.expectWarning === "boundary-deferred")
         .map((v) => `${v.side}:${v.timestampMs! < (v.windowStartMs! + v.windowEndMs!) / 2 ? "opening" : "closing"}`),
     );
     assert.deepEqual([...quadrants].sort(), ["record:closing", "record:opening", "row:closing", "row:opening"]);
+    const stale = living().filter((v) => v.doc === "draft-dogru-cedulon-core-05");
+    assert.deepEqual(stale.map((v) => v.id), []);
   });
 
   it("GREEN: living vectors match the counted split list", () => {

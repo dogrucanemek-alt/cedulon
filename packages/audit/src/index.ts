@@ -10,6 +10,7 @@ import {
 } from "@cedulon/cose";
 import {
   applyInclusionProof,
+  checkpointFromCbor,
   checkpointHash,
   decodeInclusionPayload,
   findCheckpointChainBreak,
@@ -27,8 +28,9 @@ import {
   type InclusionReceipt,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
-import { manifestHash, verifyManifest, type SignedManifest } from "@cedulon/manifest";
+import { manifestBodyDiffers, manifestHash, manifestSignedBody, verifyManifest, type SignedManifest } from "@cedulon/manifest";
 import {
+  claimsFromCbor,
   countersignDeliveredHashHex,
   hashClaimRefusal,
   receiptEncodeRefusal,
@@ -49,6 +51,7 @@ import {
 import {
   decisionRecordHash,
   findDecisionRecordChainBreak,
+  isValidAmountText,
   verifyDecisionRecord,
   type SignedDecisionRecord,
 } from "@cedulon/core";
@@ -100,6 +103,7 @@ export const FINDING_CODES = [
   "countersign-key-mismatch",
   "extract-key-mismatch",
   "manifest-key-mismatch",
+  "manifest-body-mismatch",
   "manifest-covers-no-receipt",
   "manifest-terms-mismatch",
   "extract-scope-mismatch",
@@ -205,6 +209,51 @@ function pinPemsOf(pin: string | readonly string[]): string[] {
   return typeof pin === "string" ? [pin] : [...pin];
 }
 
+/**
+ * A carried key is unsigned. Text that is not a key differs; a value that is
+ * not text differs the same way. This does not read a pin: a non-string pin
+ * still throws in `toSpkiDer` and the safety net keeps that report.
+ */
+function carriedMatches(carried: unknown, pinPem: string): boolean {
+  return typeof carried === "string" && sameSpkiKey(carried, pinPem);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+/**
+ * A JSON body that is not an object is not the decoded claim set. Rebuild a
+ * claim set from the signed octets and change one field so verification fails
+ * the way a differing object fails, and field reads do not throw.
+ */
+function receiptUnsignedClaims(r: PresentedRecord): PresentedRecord {
+  if (isPlainObject(r.claims)) return r;
+  try {
+    if (typeof r.coseHex !== "string") return { ...r, claims: Object.create(null) } as PresentedRecord;
+    const decoded = claimsFromCbor(decodeCoseSign1(hexToBytes(r.coseHex)).payload);
+    return { ...r, claims: { ...decoded, payer: `${decoded.payer}\u0000` } } as PresentedRecord;
+  } catch {
+    return { ...r, claims: Object.create(null) } as PresentedRecord;
+  }
+}
+
+function checkpointUnsignedClaims(cp: SignedCheckpoint): SignedCheckpoint {
+  if (isPlainObject(cp.claims)) return cp;
+  try {
+    if (typeof cp.coseHex !== "string") return { ...cp, claims: Object.create(null) as SignedCheckpoint["claims"] };
+    const decoded = checkpointFromCbor(decodeCoseSign1(hexToBytes(cp.coseHex)).payload);
+    return { ...cp, claims: { ...decoded, receiptCount: decoded.receiptCount + 1 } };
+  } catch {
+    return { ...cp, claims: Object.create(null) as SignedCheckpoint["claims"] };
+  }
+}
+
 function receiptAttestedByPins(r: SignedReceipt, pins: readonly string[]): boolean {
   return pins.some((pem) => toSpkiDer(pem) !== null && verifyReceiptUnderPin(r, pem));
 }
@@ -226,7 +275,7 @@ function kidMatchesPin(coseHex: string, pinPem: string): boolean {
 function receiptBelongsToPin(r: SignedReceipt, pins: readonly string[]): boolean {
   for (const pem of pins) {
     if (toSpkiDer(pem) === null) continue;
-    if (sameSpkiKey(r.publicKeyPem, pem)) return true;
+    if (carriedMatches(r.publicKeyPem, pem)) return true;
     if (r.coseHex && kidMatchesPin(r.coseHex, pem)) return true;
   }
   return false;
@@ -318,8 +367,10 @@ export type AuditCounts = {
     /** `receipt-without-settlement`, including a settled receipt that names no ref, which `settled-without-ref` also reports. */
     unmatched: number;
     /**
-     * Its ref repeats on one side, so it was taken to the aggregate comparison
-     * rather than matched by name; `malformed-amount` on that ref says the
+     * Its ref repeats and the other side also has a record, so it was taken
+     * to the aggregate comparison rather than matched by name. A repeated ref
+     * whose other side has no record is classed with a single ref: unmatched,
+     * deferred, or carried. `malformed-amount` on an aggregated ref says the
      * comparison could not finish.
      */
     repeated: number;
@@ -859,6 +910,24 @@ function adjacentNamesReceipt(
   });
 }
 
+function spendClaimAmount(record: PresentedRecord): unknown {
+  return "amount" in record.claims ? record.claims.amount : undefined;
+}
+
+function rowAmount(row: PresentedRow): unknown {
+  return "amount" in row ? row.amount : undefined;
+}
+
+/** Step 9 still names an amount outside the grammar when the other side is empty. */
+function noteUnreadableAmount(findings: Finding[], ref: string, amount: unknown): void {
+  if (isValidAmountText(amount)) return;
+  findings.push({
+    code: "malformed-amount",
+    id: ref,
+    detail: `ref ${ref} carries the amount ${JSON.stringify(amount)}, which is not an integer`,
+  });
+}
+
 function classifySettlementMatches(
   receipts: PresentedRecord[],
   settlements: PresentedRow[],
@@ -909,7 +978,7 @@ function classifySettlementMatches(
       // pair with; `settled-without-ref` and `receipt-without-settlement` name
       // it, and the class keeps the identity whole.
       unmatched: settled.length - receiptItems.length,
-      repeated: receiptItems.filter((item) => skip.has(item.ref)).length,
+      repeated: 0,
       unreconciled: 0,
     },
     settlements: {
@@ -917,30 +986,54 @@ function classifySettlementMatches(
       matched: 0,
       deferred: 0,
       unmatched: 0,
-      repeated: settlementItems.filter((item) => skip.has(item.ref)).length,
+      repeated: 0,
       unreconciled: 0,
     },
   };
 
-  // A ref that repeats is skipped by the ref-keyed match below, so compare the
-  // aggregate settled amount against the aggregate receipted amount instead.
-  // Otherwise a repeated ref hides the amount that is unaccounted for.
+  // A ref that repeats on both sides is skipped by the ref-keyed match below,
+  // and step 9 compares the totals. A repeated ref whose other side has no
+  // record at all is step 8's completeness finding, whatever the amounts;
+  // the boundary allowance applies to each of those records as it does to a
+  // single ref. Step 9 does not replace that finding. An amount outside the
+  // grammar is still `malformed-amount` on that ref. `===` cannot see NaN,
+  // so that ref stays in the repeated class and the sum reads nothing.
+  const countedRepeated = new Set<string>();
+  const oneSidedReceipts: Array<{ ref: string; receipt: PresentedRecord }> = [];
+  const oneSidedRows: Array<{ ref: string; settlement: PresentedRow }> = [];
   for (const ref of skip) {
-    const records = (receiptGroups.get(ref) ?? [])
-      .filter((item) => item.ref === ref)
-      .map((item) => item.receipt);
-    const rows = (settlementGroups.get(ref) ?? [])
-      .filter((item) => item.ref === ref)
-      .map((item) => item.settlement);
-    for (const f of profile.aggregate(ref, records, rows)) {
-      findings.push({
-        code: f.code as FindingCode,
-        id: f.id,
-        detail: f.detail,
-        ...(f.severity ? { severity: f.severity } : {}),
-      });
+    const recordGroup = (receiptGroups.get(ref) ?? []).filter((item) => item.ref === ref);
+    const rowGroup = (settlementGroups.get(ref) ?? []).filter((item) => item.ref === ref);
+    if (recordGroup.length > 0 && rowGroup.length > 0) {
+      countedRepeated.add(ref);
+      for (const f of profile.aggregate(
+        ref,
+        recordGroup.map((item) => item.receipt),
+        rowGroup.map((item) => item.settlement),
+      )) {
+        findings.push({
+          code: f.code as FindingCode,
+          id: f.id,
+          detail: f.detail,
+          ...(f.severity ? { severity: f.severity } : {}),
+        });
+      }
+    } else if (recordGroup.length > 0) {
+      if (profile.id === SPEND_PROFILE.id) {
+        for (const item of recordGroup) noteUnreadableAmount(findings, ref, spendClaimAmount(item.receipt));
+      }
+      for (const item of recordGroup) oneSidedReceipts.push({ ref, receipt: item.receipt });
+    } else if (rowGroup.length > 0) {
+      if (profile.id === SPEND_PROFILE.id) {
+        for (const item of rowGroup) noteUnreadableAmount(findings, ref, rowAmount(item.settlement));
+      }
+      for (const item of rowGroup) oneSidedRows.push({ ref, settlement: item.settlement });
+    } else {
+      countedRepeated.add(ref);
     }
   }
+  counts.receipts.repeated = receiptItems.filter((item) => countedRepeated.has(item.ref)).length;
+  counts.settlements.repeated = settlementItems.filter((item) => countedRepeated.has(item.ref)).length;
 
   const receiptsByRef = new Map<string, PresentedRecord>();
   for (const [ref, group] of receiptGroups) {
@@ -964,41 +1057,48 @@ function classifySettlementMatches(
   const upperCut = boundary ? boundary.windowEndMs - boundary.clockSkewMs : null;
   // The window is half-open, so "within clockSkewMs" is a distance below clockSkewMs from the nearest instant inside it:
   // t < start + skew at the opening edge, t >= end - skew at the closing edge, and a zero allowance defers nothing.
-  const nearOpen = (ts: number) => lowerCut !== null && ts < lowerCut;
-  const nearClose = (ts: number) => upperCut !== null && ts >= upperCut;
+  // A zero allowance defers nothing. `t >= end - 0` is every timestamp at
+  // or past the excluded end, which is outside the window, not inside a band.
+  const skew = boundary?.clockSkewMs ?? 0;
+  const nearOpen = (ts: number) => skew > 0 && lowerCut !== null && ts < lowerCut;
+  const nearClose = (ts: number) => skew > 0 && upperCut !== null && ts >= upperCut;
+
+  const classifyUnmatchedRow = (ref: string, s: PresentedRow): void => {
+    if (nearOpen(s.timestampMs) || nearClose(s.timestampMs)) {
+      counts.settlements.deferred += 1;
+      deferredRows.push({
+        ref,
+        edges: [
+          ...(nearOpen(s.timestampMs) ? (["opening"] as const) : []),
+          ...(nearClose(s.timestampMs) ? (["closing"] as const) : []),
+        ],
+      });
+      findings.push({
+        code: "boundary-deferred",
+        id: ref,
+        severity: "warn",
+        detail: nearOpen(s.timestampMs)
+          ? `${profile.words.row} ${s.ref} sits inside the opening δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`
+          : `${profile.words.row} ${s.ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`,
+        needs: { evidence: "receipts", ref },
+      });
+      return;
+    }
+    counts.settlements.unmatched += 1;
+    const againstRefusal = refusalRefs.has(ref);
+    findings.push({
+      code: (againstRefusal ? profile.codes.rowAgainstRefusal : profile.codes.rowWithoutRecord) as FindingCode,
+      id: ref,
+      detail: againstRefusal ? profile.rowAgainstRefusalDetail(s) : profile.rowWithoutRecordDetail(s),
+    });
+  };
+
+  for (const item of oneSidedRows) classifyUnmatchedRow(item.ref, item.settlement);
 
   for (const [ref, s] of settlementsByRef) {
     const r = receiptsByRef.get(ref);
     if (!r) {
-      if (nearOpen(s.timestampMs) || nearClose(s.timestampMs)) {
-        counts.settlements.deferred += 1;
-        deferredRows.push({
-          ref,
-          edges: [
-            ...(nearOpen(s.timestampMs) ? (["opening"] as const) : []),
-            ...(nearClose(s.timestampMs) ? (["closing"] as const) : []),
-          ],
-        });
-        findings.push({
-          code: "boundary-deferred",
-          id: ref,
-          severity: "warn",
-          detail: nearOpen(s.timestampMs)
-            ? `${profile.words.row} ${s.ref} sits inside the opening δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`
-            : `${profile.words.row} ${s.ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`,
-          needs: { evidence: "receipts", ref },
-        });
-      } else {
-        counts.settlements.unmatched += 1;
-        const againstRefusal = refusalRefs.has(ref);
-        findings.push({
-          code: (againstRefusal
-            ? profile.codes.rowAgainstRefusal
-            : profile.codes.rowWithoutRecord) as FindingCode,
-          id: ref,
-          detail: againstRefusal ? profile.rowAgainstRefusalDetail(s) : profile.rowWithoutRecordDetail(s),
-        });
-      }
+      classifyUnmatchedRow(ref, s);
       continue;
     }
     counts.settlements.matched += 1;
@@ -1026,76 +1126,82 @@ function classifySettlementMatches(
     }
   }
 
-  for (const [ref, r] of receiptsByRef) {
-    if (!settlementsByRef.has(ref)) {
-      const open = nearOpen(r.claims.timestampMs);
-      const close = nearClose(r.claims.timestampMs);
-      const namedByPrev =
-        consecutivePrev &&
-        adjacentNamesReceipt(r, ref, boundary!.prevRows, (row) => {
-          if (boundary!.prevWindowEndMs === undefined) return false;
-          const band = facingBand("prev", boundary!.prevWindowEndMs, boundary!.clockSkewMs);
-          return row.timestampMs >= band.rowFromMs;
-        });
-      const namedByNext =
-        consecutive &&
-        adjacentNamesReceipt(r, ref, boundary!.nextRows, (row) => {
-          if (boundary!.nextWindowStartMs === undefined) return false;
-          const band = facingBand("next", boundary!.nextWindowStartMs, boundary!.clockSkewMs);
-          return row.timestampMs < band.rowToMs;
-        });
-      if ((open && namedByPrev) || (close && namedByNext)) {
-        // The adjacent window carries this ref, so the row is that report's
-        // to reconcile. No finding here; the count is how a reader learns the
-        // row existed at all.
-        counts.receipts.carried += 1;
-        carried.push({ ref, edge: open && namedByPrev ? "opening" : "closing" });
-        continue;
-      }
-      if ((close && consecutive) || (open && consecutivePrev)) {
-        counts.receipts.unmatched += 1;
-        findings.push({
-          code: profile.codes.recordWithoutRow as FindingCode,
-          id: r.claims.nonce,
-          detail: profile.recordWithoutRowDetail(r, ref),
-        });
-      } else if (open || close) {
-        counts.receipts.deferred += 1;
-        const band = close
-          ? facingBand("next", boundary!.windowEndMs, boundary!.clockSkewMs)
-          : facingBand("prev", boundary!.windowStartMs, boundary!.clockSkewMs);
-        findings.push({
-          code: "boundary-deferred",
-          id: r.claims.nonce,
-          severity: "warn",
-          detail: close
-            ? `${profile.words.record} nonce=${r.claims.nonce} ref=${ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.recordWithoutRow}`
-            : `${profile.words.record} nonce=${r.claims.nonce} ref=${ref} sits inside the opening δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.recordWithoutRow}`,
-          needs: close
-            ? {
-                evidence: "nextExtract",
-                ref,
-                windowStartMs: boundary!.windowEndMs,
-                rowFromMs: band.rowFromMs,
-                rowToMs: band.rowToMs,
-              }
-            : {
-                evidence: "previousExtract",
-                ref,
-                windowEndMs: boundary!.windowStartMs,
-                rowFromMs: band.rowFromMs,
-                rowToMs: band.rowToMs,
-              },
-        });
-      } else {
-        counts.receipts.unmatched += 1;
-        findings.push({
-          code: profile.codes.recordWithoutRow as FindingCode,
-          id: r.claims.nonce,
-          detail: profile.recordWithoutRowDetail(r, ref),
-        });
-      }
+  const classifyUnmatchedReceipt = (ref: string, r: PresentedRecord): void => {
+    const open = nearOpen(r.claims.timestampMs);
+    const close = nearClose(r.claims.timestampMs);
+    const namedByPrev =
+      consecutivePrev &&
+      adjacentNamesReceipt(r, ref, boundary!.prevRows, (row) => {
+        if (boundary!.prevWindowEndMs === undefined) return false;
+        const band = facingBand("prev", boundary!.prevWindowEndMs, boundary!.clockSkewMs);
+        return row.timestampMs >= band.rowFromMs;
+      });
+    const namedByNext =
+      consecutive &&
+      adjacentNamesReceipt(r, ref, boundary!.nextRows, (row) => {
+        if (boundary!.nextWindowStartMs === undefined) return false;
+        const band = facingBand("next", boundary!.nextWindowStartMs, boundary!.clockSkewMs);
+        return row.timestampMs < band.rowToMs;
+      });
+    if ((open && namedByPrev) || (close && namedByNext)) {
+      // The adjacent window carries this ref, so the row is that report's
+      // to reconcile. No finding here; the count is how a reader learns the
+      // row existed at all.
+      counts.receipts.carried += 1;
+      carried.push({ ref, edge: open && namedByPrev ? "opening" : "closing" });
+      return;
     }
+    if ((close && consecutive) || (open && consecutivePrev)) {
+      counts.receipts.unmatched += 1;
+      findings.push({
+        code: profile.codes.recordWithoutRow as FindingCode,
+        id: r.claims.nonce,
+        detail: profile.recordWithoutRowDetail(r, ref),
+      });
+      return;
+    }
+    if (open || close) {
+      counts.receipts.deferred += 1;
+      const band = close
+        ? facingBand("next", boundary!.windowEndMs, boundary!.clockSkewMs)
+        : facingBand("prev", boundary!.windowStartMs, boundary!.clockSkewMs);
+      findings.push({
+        code: "boundary-deferred",
+        id: r.claims.nonce,
+        severity: "warn",
+        detail: close
+          ? `${profile.words.record} nonce=${r.claims.nonce} ref=${ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.recordWithoutRow}`
+          : `${profile.words.record} nonce=${r.claims.nonce} ref=${ref} sits inside the opening δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.recordWithoutRow}`,
+        needs: close
+          ? {
+              evidence: "nextExtract",
+              ref,
+              windowStartMs: boundary!.windowEndMs,
+              rowFromMs: band.rowFromMs,
+              rowToMs: band.rowToMs,
+            }
+          : {
+              evidence: "previousExtract",
+              ref,
+              windowEndMs: boundary!.windowStartMs,
+              rowFromMs: band.rowFromMs,
+              rowToMs: band.rowToMs,
+            },
+      });
+      return;
+    }
+    counts.receipts.unmatched += 1;
+    findings.push({
+      code: profile.codes.recordWithoutRow as FindingCode,
+      id: r.claims.nonce,
+      detail: profile.recordWithoutRowDetail(r, ref),
+    });
+  };
+
+  for (const item of oneSidedReceipts) classifyUnmatchedReceipt(item.ref, item.receipt);
+
+  for (const [ref, r] of receiptsByRef) {
+    if (!settlementsByRef.has(ref)) classifyUnmatchedReceipt(ref, r);
   }
 
   // A null ref is on no extract (MUST-T10-3), and no adjacent row can name it,
@@ -1330,6 +1436,8 @@ function inclusionFromPinnedLog(
   rec: InclusionReceipt,
   witnessKeyPem?: string | readonly string[],
 ): boolean {
+  const presented = rec as unknown;
+  if (presented === null || typeof presented !== "object") return false;
   // A named decoder refusal makes the receipt unverifiable, and an
   // unverifiable receipt is left out (MUST-T11-15) - it must not become an
   // uncaught exception that takes the whole audit down with it.
@@ -1393,6 +1501,12 @@ function findTransparencyWitness(
   inclusionReceipts: InclusionReceipt[],
   witnessKeyPem?: string | readonly string[],
   attestsCheckpoint?: ((cp: SignedCheckpoint) => boolean) | null,
+  /**
+   * Checkpoints presented beside the working set, such as a valid anchor.
+   * They count as presented for `checkpoint-withheld` and are not themselves
+   * checked for `checkpoint-not-anchored`: the anchor's window is not this audit.
+   */
+  alsoPresented: readonly SignedCheckpoint[] = [],
 ): { findings: Finding[]; warnings: Finding[] } {
   const findings: Finding[] = [];
   const warnings: Finding[] = [];
@@ -1414,7 +1528,7 @@ function findTransparencyWitness(
   // pin, a verifying body whose carried key matches the presented chain is not
   // an accusation - report it as unattributable instead of withholding.
   const presentedHashes = new Set(
-    checkpoints
+    [...checkpoints, ...alsoPresented]
       .map(statementHashIfReadable)
       .filter((hash): hash is string => hash !== null),
   );
@@ -1497,6 +1611,48 @@ function findCountersignFindings(input: {
   const approved = new Set<SignedReceipt>();
   for (const r of countersigned) {
     const pinned = input.payeeTrust?.[r.claims.payee];
+    const pinReadable = pinned !== undefined && toSpkiDer(pinned) !== null;
+    if (pinReadable) {
+      // The pin is the payee. The carried PEM is unsigned, so rewriting it
+      // must not turn a real approval into countersign-bad and then
+      // countersign-missing. A signature that fails the pin and verifies
+      // under the carried key is some other key.
+      const underPin = verifiesOrRefusal(() => verifyCounterSignature(r, pinned), r.counterCoseHex);
+      if (underPin.ok) {
+        const carried = r.payeePublicKeyPem;
+        if (!carriedMatches(carried, pinned)) {
+          warnings.push({
+            code: "carried-key-mismatch",
+            id: r.claims.nonce,
+            severity: "warn",
+            detail: `countersignature on nonce=${r.claims.nonce} verifies under the pinned payee key but the key carried beside it differs; the unsigned surface was rewritten and the approval stands`,
+          });
+        }
+        approved.add(r);
+        continue;
+      }
+      const underCarried = verifiesOrRefusal(() => verifyCounterSignature(r), r.counterCoseHex);
+      if (underCarried.ok) {
+        warnings.push({
+          code: "countersign-key-mismatch",
+          id: r.claims.nonce,
+          severity: "warn",
+          detail: `the countersignature on nonce=${r.claims.nonce} is by a key other than the one pinned for payee ${r.claims.payee}, so it is not that payee approving the payment; unattributable, discarded`,
+        });
+        continue;
+      }
+      const refusal = underPin.refusal ?? underCarried.refusal;
+      warnings.push({
+        code: "countersign-bad",
+        id: r.claims.nonce,
+        severity: "warn",
+        detail:
+          refusal !== null
+            ? `payee countersignature on nonce=${r.claims.nonce} refused: ${refusal} - a named refusal of the presented object, not a signature verdict; unattributable, discarded`
+            : `payee countersignature on nonce=${r.claims.nonce} failed verify; unattributable, discarded`,
+      });
+      continue;
+    }
     const v = verifiesOrRefusal(() => verifyCounterSignature(r), r.counterCoseHex);
     if (!v.ok) {
       warnings.push({
@@ -1514,7 +1670,7 @@ function findCountersignFindings(input: {
       continue;
     }
     const carried = r.payeePublicKeyPem;
-    if (carried === undefined || !sameSpkiKey(carried, pinned)) {
+    if (!carriedMatches(carried, pinned)) {
       warnings.push({
         code: "countersign-key-mismatch",
         id: r.claims.nonce,
@@ -1548,13 +1704,24 @@ function findCountersignFindings(input: {
       severity: "warn",
     });
   }
-  const acceptance = input.manifest?.body.acceptanceCriteriaHash;
+  // The acceptance hash is the one inside the signed payload. A JSON body that
+  // differs from it is unsigned and must not found delivery-mismatch.
+  const acceptance = input.manifest
+    ? manifestSignedBody(input.manifest)?.acceptanceCriteriaHash
+    : undefined;
   // A receipt that names no manifest, or another one, made no promise about
   // this one's acceptance criteria.
-  const namedHash = input.manifest ? manifestHash(input.manifest) : null;
-  if (typeof acceptance === "string") {
+  const namedHash = input.manifest ? manifestHashIfReadable(input.manifest) : null;
+  // A digest that is not 64 lowercase hex is malformed-acceptance-criteria-hash.
+  // It is not a delivery comparison: there are no 32 octets to compare.
+  if (typeof acceptance === "string" && hashClaimRefusal("acceptanceCriteriaHash", acceptance) === null) {
     for (const r of input.receipts) {
       if (!approved.has(r)) {
+        continue;
+      }
+      // noManifest made no statement about this manifest, even when the
+      // hash field is filled. That filling is not a consistent binding.
+      if (r.claims.noManifest === true) {
         continue;
       }
       if (r.claims.manifestHash !== namedHash) {
@@ -1813,16 +1980,15 @@ function findMalformedHashClaims(input: AuditInput): Finding[] {
     pushHashRefusal(findings, "chainHeadHash", input.anchorCheckpoint.claims.chainHeadHash, "anchor", true);
     pushHashRefusal(findings, "prevCheckpointHash", input.anchorCheckpoint.claims.prevCheckpointHash, "anchor", true);
   }
-  if (input.manifest) {
-    pushHashRefusal(
-      findings,
-      "acceptanceCriteriaHash",
-      input.manifest.body.acceptanceCriteriaHash,
-      "manifest",
-    );
-    pushHashRefusal(findings, "ap2MandateHash", input.manifest.body.ap2MandateHash ?? null, "manifest", true);
-  }
   return findings;
+}
+
+/** Both ends absent is unstated. Anything else must be two safe integers, start < end. */
+function expectedWindowState(start: unknown, end: unknown): "absent" | "valid" | "invalid" {
+  if (start === undefined && end === undefined) return "absent";
+  if (typeof start !== "number" || typeof end !== "number") return "invalid";
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end) return "invalid";
+  return "valid";
 }
 
 export function audit(input: AuditInput): AuditReport {
@@ -1859,7 +2025,23 @@ function auditDetailed(input: AuditInput): AuditDetailed {
   });
 }
 
-function auditDetailedBody(input: AuditInput): AuditDetailed {
+function auditDetailedBody(raw: AuditInput): AuditDetailed {
+  // Unsigned JSON bodies that are not objects take the "differs" path. The
+  // caller's object is left as it was presented.
+  const input: AuditInput = {
+    ...raw,
+    receipts: raw.receipts.map(receiptUnsignedClaims),
+    checkpoints: raw.checkpoints.map(checkpointUnsignedClaims),
+    ...(raw.anchorCheckpoint ? { anchorCheckpoint: checkpointUnsignedClaims(raw.anchorCheckpoint) } : {}),
+    ...(raw.inclusionReceipts
+      ? {
+          inclusionReceipts: raw.inclusionReceipts.map((rec) => {
+            if (!rec || typeof rec !== "object" || !isPlainObject(rec.checkpoint)) return rec;
+            return { ...rec, checkpoint: checkpointUnsignedClaims(rec.checkpoint) };
+          }),
+        }
+      : {}),
+  };
   const profile = (input.profile ?? SPEND_PROFILE) as ReconciliationProfile<PresentedRecord, PresentedRow>;
   const pop = populationOf(profile);
   const w = profile.words;
@@ -1963,7 +2145,8 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
               : `${withArticle(w.extractKey)} was pinned but the extract signature does not verify against the key it carries`,
         });
       } else if (extractDers.length > 0) {
-        const carriedDer = toSpkiDer(input.extract.publicKeyPem);
+        const carriedPem = input.extract.publicKeyPem;
+        const carriedDer = typeof carriedPem === "string" ? toSpkiDer(carriedPem) : null;
         if (carriedDer === null || !extractDers.some((der) => der.equals(carriedDer))) {
           extractRejected = true;
           findings.push({
@@ -1989,21 +2172,29 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
           detail: `${w.extract} covers ${w.rail} ${coveredRail}, not the expected ${t.railId}`,
         });
       }
-      if (t.windowStartMs !== undefined && body.windowStartMs > t.windowStartMs) {
+      const windowState = expectedWindowState(t.windowStartMs, t.windowEndMs);
+      if (windowState === "invalid") {
+        findings.push({
+          code: "extract-scope-mismatch",
+          id: "extract",
+          detail: `the expected audit window is not two safe integers with start < end (${String(t.windowStartMs)}, ${String(t.windowEndMs)})`,
+        });
+      }
+      if (windowState === "valid" && body.windowStartMs > (t.windowStartMs as number)) {
         findings.push({
           code: "extract-scope-mismatch",
           id: "extract",
           detail: `${w.extract} starts at ${body.windowStartMs}, after the expected window start ${t.windowStartMs}`,
         });
       }
-      if (t.windowEndMs !== undefined && body.windowEndMs < t.windowEndMs) {
+      if (windowState === "valid" && body.windowEndMs < (t.windowEndMs as number)) {
         findings.push({
           code: "extract-scope-mismatch",
           id: "extract",
           detail: `${w.extract} ends at ${body.windowEndMs}, before the expected window end ${t.windowEndMs}`,
         });
       }
-      if (t.windowStartMs === undefined || t.windowEndMs === undefined) {
+      if (windowState === "absent") {
         // Without a stated period the extract picks its own scope, and an
         // extract that reports on a millisecond balances as easily as one that
         // reports on a month. Pinning the key says who signed; only a stated
@@ -2068,12 +2259,15 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
     } else {
       const { usable: manifestDers, unreadable } = pinnedKeys(input.manifestTrust.publicKeyPem);
       if (unreadable > 0 || manifestDers.length === 0) {
+        const refusal = manifestDers.length === 0 ? coseDecodeRefusalHex(input.manifest.coseHex) : null;
         findings.push({
           code: "trust-key-unreadable",
           id: "manifest",
           detail:
             manifestDers.length === 0
-              ? "no pinned manifest key could be read as a public key; supply PEM or base64 SPKI"
+              ? refusal !== null
+                ? `no pinned manifest key could be read as a public key; supply PEM or base64 SPKI; the presented Trade Manifest was refused: ${refusal} - a named refusal of the presented object, not a key verdict`
+                : "no pinned manifest key could be read as a public key; supply PEM or base64 SPKI"
               : `${unreadable} of the pinned manifest keys could not be read as a public key; the rest are still in use`,
         });
       }
@@ -2101,7 +2295,39 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
                 ? `the presented Trade Manifest was refused: ${refusal} - a named refusal of the presented object, not a key verdict`
                 : "the presented Trade Manifest is signed by a key other than the pinned manifest key, or does not verify against it",
           });
+        } else {
+          // The pin verified the COSE. Neither unsigned surface decides that.
+          if (!pems.some((pem) => carriedMatches(input.manifest!.publicKeyPem, pem))) {
+            warnings.push({
+              code: "carried-key-mismatch",
+              id: "manifest",
+              severity: "warn",
+              detail:
+                "the Trade Manifest verifies under the pinned publisher key but the key carried beside it differs; the unsigned surface was rewritten and the manifest stays attributed",
+            });
+          }
+          if (manifestBodyDiffers(input.manifest!)) {
+            warnings.push({
+              code: "manifest-body-mismatch",
+              id: "manifest",
+              severity: "warn",
+              detail:
+                "the Trade Manifest verifies under the pinned publisher key but the presented body differs from the decoded payload; the unsigned surface was rewritten, the manifest stays attributed, and the terms are the payload",
+            });
+          }
         }
+      }
+    }
+
+    // The hash grammar is the signed payload. The JSON body is unsigned, so
+    // reading it would let a rewrite found a failure or hide one. A payload
+    // that does not decode, or a pin that has refused the manifest, founds
+    // nothing: the same rule as a terms charge taken from a refused document.
+    if (!manifestRejected) {
+      const payload = manifestSignedBody(input.manifest);
+      if (payload !== null) {
+        pushHashRefusal(findings, "acceptanceCriteriaHash", payload.acceptanceCriteriaHash, "manifest");
+        pushHashRefusal(findings, "ap2MandateHash", payload.ap2MandateHash ?? null, "manifest", true);
       }
     }
 
@@ -2189,7 +2415,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         : [];
       const foreign = rejected.filter((r) =>
         isDecisionRecord(r, pop)
-          ? !issuerPins.some((pem) => sameSpkiKey(r.publicKeyPem, pem))
+          ? !issuerPins.some((pem) => carriedMatches(r.publicKeyPem, pem))
           : !receiptBelongsToPin(r, issuerPins),
       );
       const NAMED_LIMIT = 10;
@@ -2215,13 +2441,19 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
       for (const cp of namesMismatches ? input.checkpoints : []) {
         if (!attestsCheckpoint(cp)) {
           const refusal = coseDecodeRefusalHex(cp.coseHex);
+          const grammar = [
+            hashClaimRefusal("chainHeadHash", cp.claims.chainHeadHash, true),
+            hashClaimRefusal("prevCheckpointHash", cp.claims.prevCheckpointHash, true),
+          ].filter((name): name is string => name !== null);
           findings.push({
             code: "issuer-key-mismatch",
             id: `epoch-${cp.claims.epoch}`,
             detail:
               refusal !== null
                 ? `checkpoint epoch ${cp.claims.epoch} refused: ${refusal} - not a key verdict, so it covers no window`
-                : `checkpoint epoch ${cp.claims.epoch} is signed by a key other than the pinned ${w.issuer} key`,
+                : grammar.length > 0
+                  ? `checkpoint epoch ${cp.claims.epoch} does not verify under the pinned ${w.issuer} key: ${grammar.join(", ")}, so it covers no window`
+                  : `checkpoint epoch ${cp.claims.epoch} is signed by a key other than the pinned ${w.issuer} key`,
           });
         }
       }
@@ -2230,7 +2462,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         const verifying = issuerPins.filter((pem) =>
           isDecisionRecord(r, pop) ? verifyDecisionRecord(r, pem) : verifyReceiptUnderPin(r, pem),
         );
-        if (verifying.length > 0 && !verifying.some((pem) => sameSpkiKey(r.publicKeyPem, pem))) {
+        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(r.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: r.claims.nonce,
@@ -2241,7 +2473,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
       }
       for (const cp of input.checkpoints.filter((c) => attestsCheckpoint!(c))) {
         const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(cp, pem));
-        if (verifying.length > 0 && !verifying.some((pem) => sameSpkiKey(cp.publicKeyPem, pem))) {
+        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(cp.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: `epoch-${cp.claims.epoch}`,
@@ -2299,17 +2531,24 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
           detail: `anchor refused: ${refusal} - a named refusal of the presented object, not a signature verdict`,
         });
       } else if (!attestsCheckpoint(anchor)) {
+        const grammar = [
+          hashClaimRefusal("chainHeadHash", anchor.claims.chainHeadHash, true),
+          hashClaimRefusal("prevCheckpointHash", anchor.claims.prevCheckpointHash, true),
+        ].filter((name): name is string => name !== null);
         findings.push({
           code: "issuer-key-mismatch",
           id: "anchor",
-          detail: `anchor checkpoint is signed by a key other than the pinned ${w.issuer} key`,
+          detail:
+            grammar.length > 0
+              ? `anchor checkpoint does not verify under the pinned ${w.issuer} key: ${grammar.join(", ")}, so it anchors nothing`
+              : `anchor checkpoint is signed by a key other than the pinned ${w.issuer} key`,
         });
       } else {
         signatureOk = true;
       }
       if (signatureOk) {
         const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(anchor, pem));
-        if (verifying.length > 0 && !verifying.some((pem) => sameSpkiKey(anchor.publicKeyPem, pem))) {
+        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(anchor.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: "anchor",
@@ -2388,9 +2627,15 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
   const presentedManifestHash = input.manifest ? manifestHashIfReadable(input.manifest) : null;
   if (input.manifest && !manifestRejected && presentedManifestHash !== null) {
     const presentedHash = presentedManifestHash;
-    const terms = input.manifest.body;
+    // Terms are the signed payload. The JSON body is an unsigned copy; when it
+    // differs, reading it would let a rewrite invent or hide a charge.
+    const terms = manifestSignedBody(input.manifest);
+    if (terms === null) {
+      // The decoder already refused this manifest, or its payload is not a
+      // manifest. There are no signed terms to compare.
+    } else {
     for (const r of issuerPinUsable ? attested : unpinnedWorkingSet) {
-      if (isDecisionRecord(r, pop) || r.claims.manifestHash !== presentedHash) continue;
+      if (isDecisionRecord(r, pop) || r.claims.noManifest === true || r.claims.manifestHash !== presentedHash) continue;
       const broken = profile.terms(r, terms);
       if (broken.length > 0) {
         const charge = {
@@ -2401,6 +2646,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         if (issuerPinUsable) findings.push(charge);
         else warnings.push({ ...charge, severity: "warn" });
       }
+    }
     }
   }
 
@@ -2626,7 +2872,8 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
     },
     settlements: matchCounts.settlements,
   };
-  const manifestPayeeBound = Boolean(input.manifest && typeof input.manifest.body.payee === "string");
+  const signedManifest = input.manifest ? manifestSignedBody(input.manifest) : null;
+  const manifestPayeeBound = Boolean(signedManifest && typeof signedManifest.payee === "string");
   const counterpartyUnbound = input.extract ? profile.counterpartyUnbound(reconciled, manifestPayeeBound) : null;
   if (counterpartyUnbound !== null) {
     warnings.push({
@@ -2658,7 +2905,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         (r) =>
           recordAttestedByPins(r, issuerPins, pop) ||
           (isDecisionRecord(r, pop)
-            ? issuerPins.some((pem) => sameSpkiKey(r.publicKeyPem, pem))
+            ? issuerPins.some((pem) => carriedMatches(r.publicKeyPem, pem))
             : receiptBelongsToPin(r, issuerPins)),
       )
     : // With no issuer key stated, the walk also takes the receipts outside
@@ -2739,11 +2986,19 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
 
   if (input.inclusionReceipts) {
     if (witnessConfigured) {
+      const anchorPresented =
+        input.anchorCheckpoint !== undefined &&
+        issuerPinUsable &&
+        attestsCheckpoint !== null &&
+        attestsCheckpoint(input.anchorCheckpoint)
+          ? [input.anchorCheckpoint]
+          : [];
       const witness = findTransparencyWitness(
         workingCheckpoints,
         input.inclusionReceipts,
         witnessPem,
         issuerPinUsable ? attestsCheckpoint : null,
+        anchorPresented,
       );
       findings.push(...witness.findings);
       warnings.push(...witness.warnings);
@@ -2762,7 +3017,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
 
   if (input.layer2) {
     const proof = input.layer2.inclusionProof;
-    if (proof === undefined) {
+    if (proof == null) {
       findings.push({
         code: "witness-inclusion-invalid",
         id: "witness-layer2",
@@ -2815,6 +3070,7 @@ function auditDetailedBody(input: AuditInput): AuditDetailed {
         } else {
           let hit = false;
           for (const rec of input.inclusionReceipts ?? []) {
+            if (rec == null || typeof rec !== "object") continue;
             if (
               rec.statementHash !== statementHash ||
               proof.leafIndex !== rec.index ||

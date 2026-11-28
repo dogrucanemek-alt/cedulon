@@ -76,6 +76,9 @@ export function signDecisionToken(
   privateKeyPem: string,
   publicKeyPem: string,
 ): SignedDecisionToken {
+  if (typeof claims.nonce !== "string" || typeof claims.singleUseId !== "string") {
+    throw new Error("decision-tstr");
+  }
   const request = hashClaimRefusal("requestHash", claims.requestHash);
   if (request) throw new Error(request);
   const policy = hashClaimRefusal("policyHash", claims.policyHash);
@@ -99,6 +102,9 @@ export function verifyDecisionToken(
   nowMs?: number,
   expectedIssuerKeyPem?: string,
 ): boolean {
+  // The carried PEM is unsigned. A non-string value differs; it must not throw
+  // before the signature question is asked.
+  if (typeof signed.publicKeyPem !== "string") return false;
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
     return false;
   }
@@ -110,6 +116,12 @@ export function verifyDecisionToken(
     const msg = decodeCoseSign1(bytes);
     const decoded = decisionTokenFromCbor(msg.payload);
     if (canonical(decoded) !== canonical(signed.claims)) {
+      return false;
+    }
+    // The claim table's hash grammar is a verification rule, not only a
+    // signer check. An empty requestHash verifies the signature and still
+    // is not a Decision Token.
+    if (hashClaimRefusal("requestHash", decoded.requestHash) || hashClaimRefusal("policyHash", decoded.policyHash)) {
       return false;
     }
     if (nowMs !== undefined && signed.claims.expiryMs < nowMs) {

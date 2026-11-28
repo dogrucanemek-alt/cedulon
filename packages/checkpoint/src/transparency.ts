@@ -346,6 +346,11 @@ export function validInclusionProof(proof: unknown): proof is InclusionProof {
   if (alg !== undefined) {
     return false;
   }
+  // A legacy proof does not carry treeSize. null is a present field, and
+  // the RFC 9162 walk is the other form.
+  if (treeSize !== undefined) {
+    return false;
+  }
   return leafIndex < 2 ** siblings.length;
 }
 
@@ -490,6 +495,11 @@ export function verifyInclusionEnvelope(
   receipt: InclusionReceipt,
   expectedWitnessKeyPem?: string,
 ): boolean {
+  // A list item that is not a receipt is not evidence. Reading a missing or
+  // non-text key used to throw and take the rest of the audit with it.
+  const presented = receipt as unknown;
+  if (presented === null || typeof presented !== "object") return false;
+  if (typeof (presented as InclusionReceipt).issuerPublicKeyPem !== "string") return false;
   if (receipt.alg !== undefined && receipt.alg !== RFC9162_ALG) {
     return false;
   }
