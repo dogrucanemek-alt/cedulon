@@ -3575,14 +3575,23 @@ Maturity:
   implementation; the same code agreeing with itself on three machines
   rules out a local accident and nothing more. One reader reports an
   independent implementation of the Signed Statement identity, kept
-  deliberately separate from this codebase; no independent
-  implementation of the reconciliation algorithm is known to the
-  author. One reader rebuilt the regenerated receipt vector of
+  deliberately separate from this codebase; an independent
+  implementation pass of the tranche-1 audit is known and named in
+  the next paragraph, and no independent implementation of the
+  reconciliation algorithm beyond that pass is known to the author.
+  One reader rebuilt the regenerated receipt vector of
   Appendix A from this text alone, in an independent toolchain, and
   obtained the published 307 octets byte for byte, SHA-256
   `0f1fe8859faf25de906b08142674f1270656d8ea7bfc00853c2fc6e9d3f5a10b`;
   that reader had read parts of the public repository and says so, so
   it is not a clean-room result.
+
+: Tiago Pinto ran a pre-registered, timestamped implementation pass of
+  the tranche-1 audit (core-05 Section 12.1 steps 1 to 11 and
+  checkpoint-01 Section 2.5 steps 1 to 3). The implementation was
+  built from the posted text and frozen before it was compared with
+  this codebase. Its author had seen parts of the public repository
+  before, so it is not a clean-room result.
 
 Coverage:
 : The receipt, checkpoint, extract, reconciliation and verification
