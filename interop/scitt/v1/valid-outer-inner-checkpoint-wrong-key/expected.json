@@ -1,0 +1,35 @@
+{
+  "description": "The Signed Statement and the receipt verify. The inner checkpoint was signed by a different key, so it does not verify under the issuer key.",
+  "payload_sha256": "fe30286c64e33028e641cdb0b090d3d198985066cc716eda4036a6da26e0722e",
+  "protected_header": {
+    "statement": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "content_type": "application/cedulon-checkpoint+cbor",
+      "cwt_claims_label": 15,
+      "issuer": "https://test-vectors.cedulon.invalid",
+      "subject": "urn:cedulon:test-vectors:scitt:v1:valid-outer-inner-checkpoint-wrong-key"
+    },
+    "receipt": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "vds_label": 395,
+      "vds": 1
+    }
+  },
+  "leaf_entry": "86e956a8cac351e9387eea90c62c1a5fad8e9438502291a166e62adc9260d561",
+  "leaf_index": 2,
+  "tree_size": 8,
+  "inclusion_path": [
+    "79cadd915f9158b2e1ebe66d5678516fd31cb1c184f4fefe944d27a27407f0a3",
+    "95a69a89fc03db728aab97974545226faf13bdc31c051b18380bcda4cfb06728",
+    "25b1efdfe19f7a478c180377dda6d776a6d8889da88f17c9ece6123e0d6438fe"
+  ],
+  "reconstructed_root": "682122d465c4927bd04af08a14a67e39a194dc6aebff794d2c3cbe11f5d29a57",
+  "statement_signature_valid": true,
+  "receipt_valid": true,
+  "result": "VALID",
+  "cedulon_inner_checkpoint": {
+    "verifies_under_issuer_key": false
+  }
+}

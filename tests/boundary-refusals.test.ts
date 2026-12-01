@@ -571,11 +571,17 @@ describe("the suite runs every test file on disk", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
       scripts: Record<string, string>;
     };
+    // scitt-envelope.test.ts is on test:all and test:interop-scitt only.
+    // test:pre-release feeds scripts/impl-status-gate.ts, which compares
+    // that run's case count with the published core-06 Implementation
+    // Status sentence. A new case there turns the gate red.
+    const omitFromPreRelease = new Set(["scitt-envelope.test.ts"]);
     for (const script of ["test:all", "test:pre-release"]) {
       const listed = new Set(
         [...pkg.scripts[script]!.matchAll(/tests\/([\w.-]+\.test\.ts)/g)].map((m) => m[1]!),
       );
-      const missing = onDisk.filter((f) => !listed.has(f));
+      const exempt = script === "test:pre-release" ? omitFromPreRelease : new Set<string>();
+      const missing = onDisk.filter((f) => !listed.has(f) && !exempt.has(f));
       assert.deepEqual(
         missing,
         [],
@@ -583,6 +589,16 @@ describe("the suite runs every test file on disk", () => {
       );
       const vanished = [...listed].filter((f) => !onDisk.includes(f)).sort();
       assert.deepEqual(vanished, [], `${script} names files that are gone: ${vanished.join(", ")}`);
+      if (script === "test:pre-release") {
+        for (const name of omitFromPreRelease) {
+          assert.equal(onDisk.includes(name), true, `${name} is not a test file`);
+          assert.equal(listed.has(name), false, `${name} is on test:pre-release`);
+        }
+      } else {
+        for (const name of omitFromPreRelease) {
+          assert.equal(listed.has(name), true, `${name} is missing from test:all`);
+        }
+      }
     }
   });
 });

@@ -41,3 +41,4 @@ jobs:
           echo "uid=$(id -u) user=$(id -un)"
       - run: npm ci --ignore-scripts
       - run: npm run test:pre-release
+      - run: npm run test:interop-scitt
