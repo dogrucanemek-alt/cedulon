@@ -22,12 +22,16 @@ log, and one other key. It writes the public PEM files only. Private
 keys are not stored. The keys are test keys for this set. The files
 under `v1/` are already in the repository; that set is the reference.
 `manifest.json` sets `stability` to `append-only`. Here that means
-those `v1/` bytes are not revised in place. Running the generator
-again draws new keys and rewrites every byte under `v1/`,
-`manifest.json`, and `SHA256SUMS`. That output is a new version, not
-a change to `v1`.
+those `v1/` bytes are not revised in place.
 
-After `npm run build:packages`:
+The command below is how `v1/` was made. Running it again draws new
+keys and overwrites every file under `v1/`, `manifest.json`, and
+`SHA256SUMS` in place, still labelled `v1`. It is not a verification
+step; if it was run on a checkout, `git checkout -- interop/scitt`
+restores the reference set. A revised set belongs in a new version
+directory, which this generator does not write.
+
+It was run once, after `npm run build:packages`:
 
 ```bash
 node --experimental-strip-types interop/scitt/make-vectors.ts
