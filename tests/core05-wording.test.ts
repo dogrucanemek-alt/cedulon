@@ -413,7 +413,7 @@ describe("the published-package sentence follows the workspace", () => {
     );
   });
 
-  it("RED: the version the draft says npm serves must be the version STATUS names", () => {
+  it("RED: the version the draft says npm serves must be the one STATUS names, or after the publish the one STATUS says answered until then", () => {
     const drifted = swap(core, "npm serves those nine at 0.18.0.", "npm serves those nine at 0.17.0.");
     const failures = publishedPackagesFailures(drifted, packages, preReleaseStatus);
     assert.ok(
@@ -441,6 +441,39 @@ describe("the published-package sentence follows the workspace", () => {
     assert.ok(
       publishedPackagesFailures(core, packages, longer).some((f) => /answered until 0\.19\.0/.test(f)),
       "a longer version that starts with the prepared one was taken for it",
+    );
+    const build = postReleaseStatus.replace("answered until 0.19.0.", "answered until 0.19.0+build.1.");
+    assert.notEqual(build, postReleaseStatus);
+    assert.ok(
+      publishedPackagesFailures(core, packages, build).some((f) => /answered until 0\.19\.0/.test(f)),
+      "a version with build metadata was taken for the prepared one",
+    );
+    const mirror = postReleaseStatus.replace(
+      "`0.18.0` is published on npm across all nine packages",
+      "`0.18.0` is published on npm-mirror across all nine packages",
+    );
+    assert.notEqual(mirror, postReleaseStatus);
+    assert.ok(
+      publishedPackagesFailures(core, packages, mirror).some((f) => /answered until 0\.19\.0/.test(f)),
+      "a paragraph that does not say npm was taken for the record",
+    );
+    const notOpening = postReleaseStatus.replace(
+      "`0.18.0` is published on npm across all nine packages",
+      "No longer true: `0.18.0` is published on npm across all nine packages",
+    );
+    assert.notEqual(notOpening, postReleaseStatus);
+    assert.ok(
+      publishedPackagesFailures(core, packages, notOpening).some((f) => /answered until 0\.19\.0/.test(f)),
+      "a sentence that does not open its paragraph was taken for the record",
+    );
+    const heading = postReleaseStatus.replace(
+      "installed package answered until 0.19.0. It comes out of a line-by-line review.",
+      "installed package previously answered.\n# An installed package answered until 0.19.0.",
+    );
+    assert.notEqual(heading, postReleaseStatus);
+    assert.ok(
+      publishedPackagesFailures(core, packages, heading).some((f) => /answered until 0\.19\.0/.test(f)),
+      "a line run into the paragraph after its sentence was taken for the record",
     );
     const split = postReleaseStatus.replace(
       "installed package answered until 0.19.0. It comes out of a line-by-line review.",

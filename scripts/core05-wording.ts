@@ -523,17 +523,22 @@ function versionPattern(version: string): string {
 }
 
 /**
- * Whether one STATUS paragraph opens with `served` as published on npm and, in that
- * same paragraph, says an installed package answered until `next`: the record that
- * `served` is what npm served until `next` was published.
+ * Whether one STATUS paragraph opens with a sentence that names `served` as published
+ * on npm and ends by saying an installed package answered until `next`: the record
+ * that `served` is what npm served until `next` was published. The opening and the
+ * clause have to be one sentence (no full stop outside code spans between them), and
+ * `next` has to end that sentence, so a line after the sentence, a heading run into
+ * the paragraph, or a longer version string does not count as the record.
  */
 function statusRecordsServedUntil(status: string, served: string, next: string): boolean {
-  const opens = new RegExp(`^\`${versionPattern(served)}\` is published on npm\\b`);
-  const until = new RegExp(`installed package answered until ${versionPattern(next)}(?![\\w-]|\\.\\d)`);
+  const record = new RegExp(
+    `^\`${versionPattern(served)}\` is published on npm[ ,](?:[^.\`]|\`[^\`]*\`)*?` +
+      `installed package answered until ${versionPattern(next)}\\.(?: |$)`,
+  );
   return status
     .split(/\n[ \t\r]*\n/)
     .map((paragraph) => paragraph.replace(/\s+/g, " ").trim())
-    .some((paragraph) => opens.test(paragraph) && until.test(paragraph));
+    .some((paragraph) => record.test(paragraph));
 }
 
 /**
