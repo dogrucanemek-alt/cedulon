@@ -518,6 +518,24 @@ function statusPublishedVersion(status: string): string | null {
   return STATUS_PUBLISHED_ON_NPM.exec(status)?.[1] ?? null;
 }
 
+function versionPattern(version: string): string {
+  return version.replace(/\./g, "\\.");
+}
+
+/**
+ * Whether one STATUS paragraph opens with `served` as published on npm and, in that
+ * same paragraph, says an installed package answered until `next`: the record that
+ * `served` is what npm served until `next` was published.
+ */
+function statusRecordsServedUntil(status: string, served: string, next: string): boolean {
+  const opens = new RegExp(`^\`${versionPattern(served)}\` is published on npm\\b`);
+  const until = new RegExp(`installed package answered until ${versionPattern(next)}(?![\\w-]|\\.\\d)`);
+  return status
+    .split(/\n[ \t\r]*\n/)
+    .map((paragraph) => paragraph.replace(/\s+/g, " ").trim())
+    .some((paragraph) => opens.test(paragraph) && until.test(paragraph));
+}
+
 /**
  * The core sentence names as many public workspace packages, at the one version they share.
  * A prepared version is not a published one. "published at V" has to be the version
@@ -526,7 +544,10 @@ function statusPublishedVersion(status: string): string | null {
  * is a second refusal, not the only one. The version npm serves is a separate number
  * and, while the draft says this revision is not a published release, has to be the
  * one STATUS names. After publish, the draft may say "published at" the manifest
- * version once STATUS names that same version.
+ * version once STATUS names that same version. A posted revision cannot be brought up
+ * to the publish, so its prepared sentence also stands once STATUS names the prepared
+ * version as published, provided STATUS records the version the draft says npm serves
+ * as the one an installed package answered until the prepared version.
  */
 export function publishedPackagesFailures(
   core: string,
@@ -583,9 +604,15 @@ export function publishedPackagesFailures(
       if (!statusNpm) {
         failures.push("STATUS does not name a published npm version");
       } else if (statusNpm !== npmNamed[1]) {
-        failures.push(
-          `the core document says npm serves ${npmNamed[1]}; STATUS says published on npm at ${statusNpm}`,
-        );
+        if (statusNpm !== prepared[2]) {
+          failures.push(
+            `the core document says npm serves ${npmNamed[1]}; STATUS says published on npm at ${statusNpm}`,
+          );
+        } else if (!statusRecordsServedUntil(status, npmNamed[1], prepared[2])) {
+          failures.push(
+            `the core document says npm serves ${npmNamed[1]}; STATUS says published on npm at ${statusNpm} and has no paragraph where \`${npmNamed[1]}\` is published on npm and an installed package answered until ${prepared[2]}`,
+          );
+        }
       }
     }
   }

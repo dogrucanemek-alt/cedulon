@@ -320,6 +320,33 @@ describe("CBOR and JSON encodings are named apart", () => {
 
 describe("the published-package sentence follows the workspace", () => {
   const packages = workspacePackages(root);
+  // STATUS as it read before 0.19.0 was published, and as it reads after. The
+  // RED cases about a premature "published" claim are about the first state,
+  // so they read this text rather than the live file, which moves on publish.
+  const preReleaseStatus = [
+    "`0.19.0` is prepared in this tree and is not a published npm release; the tag",
+    "publishes it, and this paragraph is brought up to what was published once the",
+    "registry answers.",
+    "",
+    "`0.18.0` is published on npm across all nine packages, each with a SLSA v1",
+    "provenance attestation and reporting `gitHead` `98405c1`, and it is what an",
+    "installed package now answers.",
+    "",
+    "Nine packages are published on npm at `0.18.0`, so the server runs without a",
+    "clone: `npx -y @cedulon/mcp-server`.",
+  ].join("\n");
+  const postReleaseStatus = [
+    "`0.19.0` is published on npm across all nine packages, each with a SLSA v1",
+    "provenance attestation and reporting `gitHead` `b0ef2d8`, and it is what an",
+    "installed package now answers.",
+    "",
+    "`0.18.0` is published on npm across all nine packages, each with a SLSA v1",
+    "provenance attestation and reporting `gitHead` `98405c1`, and it is what an",
+    "installed package answered until 0.19.0. It comes out of a line-by-line review.",
+    "",
+    "Nine packages are published on npm at `0.19.0`, so the server runs without a",
+    "clone: `npx -y @cedulon/mcp-server`.",
+  ].join("\n");
 
   it("the count and version are those of the public workspace packages", () => {
     assert.ok(packages.some((p) => !p.private), "no public workspace package found");
@@ -357,7 +384,7 @@ describe("the published-package sentence follows the workspace", () => {
       "and the nine workspace packages are prepared at 0.19.0 as this revision is written and are not a published npm release; npm serves those nine at 0.18.0.",
       "and the nine workspace packages are published at 0.19.0 as this revision is written.",
     );
-    const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
+    const status = preReleaseStatus;
     const paraphrased = early.replace("in no published version yet", "in no published release yet");
     assert.doesNotMatch(paraphrased, /in no published version yet/);
     const paraphrasedFailures = publishedPackagesFailures(paraphrased, packages, status);
@@ -385,13 +412,53 @@ describe("the published-package sentence follows the workspace", () => {
 
   it("RED: the version the draft says npm serves must be the version STATUS names", () => {
     const drifted = swap(core, "npm serves those nine at 0.18.0.", "npm serves those nine at 0.17.0.");
-    const failures = publishedPackagesFailures(
-      drifted,
-      packages,
-      readFileSync(join(root, "docs", "STATUS.md"), "utf8"),
-    );
+    const failures = publishedPackagesFailures(drifted, packages, preReleaseStatus);
     assert.ok(
       failures.some((f) => /npm serves 0\.17\.0/.test(f) && /published on npm at 0\.18\.0/.test(f)),
+      failures.join(" | "),
+    );
+  });
+
+  it("the prepared sentence stands before the publish and after it, under STATUS as it reads at each", () => {
+    assert.deepEqual(publishedPackagesFailures(core, packages, preReleaseStatus), []);
+    assert.deepEqual(publishedPackagesFailures(core, packages, postReleaseStatus), []);
+  });
+
+  it("RED: after the publish, the version the draft says npm serves must be the one STATUS says answered until then", () => {
+    const drifted = swap(core, "npm serves those nine at 0.18.0.", "npm serves those nine at 0.17.0.");
+    const failures = publishedPackagesFailures(drifted, packages, postReleaseStatus);
+    assert.ok(
+      failures.some((f) => /npm serves 0\.17\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
+      failures.join(" | "),
+    );
+  });
+
+  it("RED: after the publish, STATUS has to say an installed package answered until the prepared version", () => {
+    const other = postReleaseStatus.replace("answered until 0.19.0.", "answered until 0.18.1.");
+    assert.notEqual(other, postReleaseStatus);
+    const failures = publishedPackagesFailures(core, packages, other);
+    assert.ok(
+      failures.some((f) => /npm serves 0\.18\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
+      failures.join(" | "),
+    );
+    const longer = postReleaseStatus.replace("answered until 0.19.0.", "answered until 0.19.01.");
+    assert.notEqual(longer, postReleaseStatus);
+    assert.ok(
+      publishedPackagesFailures(core, packages, longer).some((f) => /answered until 0\.19\.0/.test(f)),
+      "a longer version that starts with the prepared one was taken for it",
+    );
+  });
+
+  it("RED: after the publish, the served version and its successor have to be named in one STATUS paragraph", () => {
+    const split = postReleaseStatus.replace(
+      "installed package answered until 0.19.0. It comes out of a line-by-line review.",
+      "installed package answered.\n\nIt was what an installed package answered until 0.19.0.",
+    );
+    assert.notEqual(split, postReleaseStatus);
+    assert.match(split, /answered until 0\.19\.0/);
+    const failures = publishedPackagesFailures(core, packages, split);
+    assert.ok(
+      failures.some((f) => /npm serves 0\.18\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
       failures.join(" | "),
     );
   });
