@@ -1,0 +1,35 @@
+{
+  "description": "Ed25519 Signed Statement over a bare Cedulon checkpoint, plus an RFC9162_SHA256 receipt. The statement, the receipt, and the inner checkpoint all verify.",
+  "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+  "protected_header": {
+    "statement": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "content_type": "application/cedulon-checkpoint+cbor",
+      "cwt_claims_label": 15,
+      "issuer": "https://test-vectors.cedulon.invalid",
+      "subject": "urn:cedulon:test-vectors:scitt:v1:valid-ed25519"
+    },
+    "receipt": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "vds_label": 395,
+      "vds": 1
+    }
+  },
+  "leaf_entry": "02eff12772663e1164f9e0e5617d3ac55d660d0a3fa87769de2bffe9c553438c",
+  "leaf_index": 2,
+  "tree_size": 8,
+  "inclusion_path": [
+    "acce595fdb331aa848b993619dc271e34fb20f74ce5c842776461389fbccf98e",
+    "592e055ede98636f36edaf5a107be9058639aa84255749d2674fcf2eaa6de58e",
+    "76d26ed6202d4eb7502e2d26918c215f2864ba6da4ae55e13586f53597e39fd4"
+  ],
+  "reconstructed_root": "c6bddd43345ec12b06bc76d6381de3d5f641e9e07b7d992d4af77d37dcdacc24",
+  "statement_signature_valid": true,
+  "receipt_valid": true,
+  "result": "VALID",
+  "cedulon_inner_checkpoint": {
+    "verifies_under_issuer_key": true
+  }
+}

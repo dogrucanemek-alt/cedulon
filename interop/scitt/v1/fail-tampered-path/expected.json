@@ -1,0 +1,36 @@
+{
+  "description": "The first byte of the first audit-path node is flipped after the receipt is signed. The statement is unchanged. The receipt does not verify.",
+  "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+  "protected_header": {
+    "statement": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "content_type": "application/cedulon-checkpoint+cbor",
+      "cwt_claims_label": 15,
+      "issuer": "https://test-vectors.cedulon.invalid",
+      "subject": "urn:cedulon:test-vectors:scitt:v1:fail-tampered-path"
+    },
+    "receipt": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "vds_label": 395,
+      "vds": 1
+    }
+  },
+  "leaf_entry": "cea48034ca06c7d5b178283004a608840a062d0aa356a243151847a811d2c78b",
+  "leaf_index": 2,
+  "tree_size": 8,
+  "inclusion_path": [
+    "c947c464453c7bbe370a7418ec4526528a3311edff4c38f215ec0514719c1036",
+    "a78bc28d87f65a5a5adfd0180d467c769ab6923a0b712d4dd2ddd7f706e21eb7",
+    "d909637f42acb1426736e7b466faf6d936fdfca5d67b88bd6ef51a149881ebcb"
+  ],
+  "reconstructed_root": null,
+  "statement_signature_valid": true,
+  "receipt_valid": false,
+  "result": "INVALID",
+  "failure_code": "TAMPERED_INCLUSION_PATH",
+  "cedulon_inner_checkpoint": {
+    "verifies_under_issuer_key": true
+  }
+}

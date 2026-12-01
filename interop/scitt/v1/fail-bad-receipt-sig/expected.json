@@ -1,0 +1,36 @@
+{
+  "description": "The receipt is signed by a key other than the log key in log-key.pub. The statement and the inclusion path are unchanged.",
+  "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+  "protected_header": {
+    "statement": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "content_type": "application/cedulon-checkpoint+cbor",
+      "cwt_claims_label": 15,
+      "issuer": "https://test-vectors.cedulon.invalid",
+      "subject": "urn:cedulon:test-vectors:scitt:v1:fail-bad-receipt-sig"
+    },
+    "receipt": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "vds_label": 395,
+      "vds": 1
+    }
+  },
+  "leaf_entry": "5863f109bb1ab5e06ad3bc629cb051544be4e8853ad328fc1af4995bd4179e52",
+  "leaf_index": 2,
+  "tree_size": 8,
+  "inclusion_path": [
+    "dcfa3754f6faa91a756962713fa514b4d25bf687cb805fd69552b8064be7e30d",
+    "462064972927ad364521a61a39c44aac6cceeadd4022a5cbf86980329c38bb98",
+    "cacff818ca9bbcf6efc50bfc334c3a9f2eb50b09589df0eea5ddb630db3ec4dd"
+  ],
+  "reconstructed_root": null,
+  "statement_signature_valid": true,
+  "receipt_valid": false,
+  "result": "INVALID",
+  "failure_code": "BAD_RECEIPT_SIGNATURE",
+  "cedulon_inner_checkpoint": {
+    "verifies_under_issuer_key": true
+  }
+}

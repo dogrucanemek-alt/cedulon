@@ -1,0 +1,36 @@
+{
+  "description": "The receipt's protected vds (label 395) is 2, not 1. The statement and the inclusion proof are otherwise unchanged.",
+  "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+  "protected_header": {
+    "statement": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "content_type": "application/cedulon-checkpoint+cbor",
+      "cwt_claims_label": 15,
+      "issuer": "https://test-vectors.cedulon.invalid",
+      "subject": "urn:cedulon:test-vectors:scitt:v1:fail-unsupported-vds"
+    },
+    "receipt": {
+      "alg": "Ed25519",
+      "alg_code": -19,
+      "vds_label": 395,
+      "vds": 2
+    }
+  },
+  "leaf_entry": "6133a98c2f300c74068053b772e320dae4a8097bf93910381b5e232445e0325c",
+  "leaf_index": 2,
+  "tree_size": 8,
+  "inclusion_path": [
+    "dbacd181f7eee1db3824e86c25a6936b2c4022fa18cb7044430e4b30e9f650ed",
+    "9316aa4bd789cd72bc04e6afef568faf0619e8d61dd7b6dd53ef93114bfb1c9c",
+    "bfd2e5b8975c71034d48d7491d7fe120cac79ae97deda7c6b4a7ae1fe1d09f02"
+  ],
+  "reconstructed_root": null,
+  "statement_signature_valid": true,
+  "receipt_valid": false,
+  "result": "INVALID",
+  "failure_code": "UNSUPPORTED_VDS",
+  "cedulon_inner_checkpoint": {
+    "verifies_under_issuer_key": true
+  }
+}

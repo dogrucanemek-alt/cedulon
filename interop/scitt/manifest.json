@@ -1,0 +1,267 @@
+{
+  "version": "v1",
+  "stability": "append-only",
+  "provenance": {
+    "generator": "interop/scitt/make-vectors.ts",
+    "base_commit": "7db5f99",
+    "note": "One run creates fresh TEST-ONLY Ed25519 keys and writes only the public halves. Private keys are not stored. Running the generator again replaces the bytes."
+  },
+  "leaf_entry_definition": "SHA-256 digest of the complete Signed Statement (COSE_Sign1) bytes, hex-encoded",
+  "tree_construction": "tree_size=8; statement digest at leaf_index=2; filler leaf i = SHA-256('cedulon scitt test vectors v1 :: <vector-id> :: filler leaf <i>'); leaves in index order; RFC 9162 SHA-256 tree",
+  "vectors": [
+    {
+      "id": "valid-ed25519",
+      "dir": "v1/valid-ed25519",
+      "description": "Ed25519 Signed Statement over a bare Cedulon checkpoint, plus an RFC9162_SHA256 receipt. The statement, the receipt, and the inner checkpoint all verify.",
+      "expected_result": "VALID",
+      "expected": {
+        "description": "Ed25519 Signed Statement over a bare Cedulon checkpoint, plus an RFC9162_SHA256 receipt. The statement, the receipt, and the inner checkpoint all verify.",
+        "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+        "protected_header": {
+          "statement": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "content_type": "application/cedulon-checkpoint+cbor",
+            "cwt_claims_label": 15,
+            "issuer": "https://test-vectors.cedulon.invalid",
+            "subject": "urn:cedulon:test-vectors:scitt:v1:valid-ed25519"
+          },
+          "receipt": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "vds_label": 395,
+            "vds": 1
+          }
+        },
+        "leaf_entry": "02eff12772663e1164f9e0e5617d3ac55d660d0a3fa87769de2bffe9c553438c",
+        "leaf_index": 2,
+        "tree_size": 8,
+        "inclusion_path": [
+          "acce595fdb331aa848b993619dc271e34fb20f74ce5c842776461389fbccf98e",
+          "592e055ede98636f36edaf5a107be9058639aa84255749d2674fcf2eaa6de58e",
+          "76d26ed6202d4eb7502e2d26918c215f2864ba6da4ae55e13586f53597e39fd4"
+        ],
+        "reconstructed_root": "c6bddd43345ec12b06bc76d6381de3d5f641e9e07b7d992d4af77d37dcdacc24",
+        "statement_signature_valid": true,
+        "receipt_valid": true,
+        "result": "VALID",
+        "cedulon_inner_checkpoint": {
+          "verifies_under_issuer_key": true
+        }
+      }
+    },
+    {
+      "id": "fail-tampered-path",
+      "dir": "v1/fail-tampered-path",
+      "description": "The first byte of the first audit-path node is flipped after the receipt is signed. The statement is unchanged. The receipt does not verify.",
+      "expected_result": "INVALID",
+      "failure_code": "TAMPERED_INCLUSION_PATH",
+      "expected": {
+        "description": "The first byte of the first audit-path node is flipped after the receipt is signed. The statement is unchanged. The receipt does not verify.",
+        "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+        "protected_header": {
+          "statement": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "content_type": "application/cedulon-checkpoint+cbor",
+            "cwt_claims_label": 15,
+            "issuer": "https://test-vectors.cedulon.invalid",
+            "subject": "urn:cedulon:test-vectors:scitt:v1:fail-tampered-path"
+          },
+          "receipt": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "vds_label": 395,
+            "vds": 1
+          }
+        },
+        "leaf_entry": "cea48034ca06c7d5b178283004a608840a062d0aa356a243151847a811d2c78b",
+        "leaf_index": 2,
+        "tree_size": 8,
+        "inclusion_path": [
+          "c947c464453c7bbe370a7418ec4526528a3311edff4c38f215ec0514719c1036",
+          "a78bc28d87f65a5a5adfd0180d467c769ab6923a0b712d4dd2ddd7f706e21eb7",
+          "d909637f42acb1426736e7b466faf6d936fdfca5d67b88bd6ef51a149881ebcb"
+        ],
+        "reconstructed_root": null,
+        "statement_signature_valid": true,
+        "receipt_valid": false,
+        "result": "INVALID",
+        "failure_code": "TAMPERED_INCLUSION_PATH",
+        "cedulon_inner_checkpoint": {
+          "verifies_under_issuer_key": true
+        }
+      }
+    },
+    {
+      "id": "fail-unsupported-vds",
+      "dir": "v1/fail-unsupported-vds",
+      "description": "The receipt's protected vds (label 395) is 2, not 1. The statement and the inclusion proof are otherwise unchanged.",
+      "expected_result": "INVALID",
+      "failure_code": "UNSUPPORTED_VDS",
+      "expected": {
+        "description": "The receipt's protected vds (label 395) is 2, not 1. The statement and the inclusion proof are otherwise unchanged.",
+        "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+        "protected_header": {
+          "statement": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "content_type": "application/cedulon-checkpoint+cbor",
+            "cwt_claims_label": 15,
+            "issuer": "https://test-vectors.cedulon.invalid",
+            "subject": "urn:cedulon:test-vectors:scitt:v1:fail-unsupported-vds"
+          },
+          "receipt": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "vds_label": 395,
+            "vds": 2
+          }
+        },
+        "leaf_entry": "6133a98c2f300c74068053b772e320dae4a8097bf93910381b5e232445e0325c",
+        "leaf_index": 2,
+        "tree_size": 8,
+        "inclusion_path": [
+          "dbacd181f7eee1db3824e86c25a6936b2c4022fa18cb7044430e4b30e9f650ed",
+          "9316aa4bd789cd72bc04e6afef568faf0619e8d61dd7b6dd53ef93114bfb1c9c",
+          "bfd2e5b8975c71034d48d7491d7fe120cac79ae97deda7c6b4a7ae1fe1d09f02"
+        ],
+        "reconstructed_root": null,
+        "statement_signature_valid": true,
+        "receipt_valid": false,
+        "result": "INVALID",
+        "failure_code": "UNSUPPORTED_VDS",
+        "cedulon_inner_checkpoint": {
+          "verifies_under_issuer_key": true
+        }
+      }
+    },
+    {
+      "id": "fail-bad-statement-sig",
+      "dir": "v1/fail-bad-statement-sig",
+      "description": "The last byte of the Signed Statement is flipped. The receipt is minted over the digest of those bytes and verifies.",
+      "expected_result": "INVALID",
+      "failure_code": "BAD_STATEMENT_SIGNATURE",
+      "expected": {
+        "description": "The last byte of the Signed Statement is flipped. The receipt is minted over the digest of those bytes and verifies.",
+        "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+        "protected_header": {
+          "statement": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "content_type": "application/cedulon-checkpoint+cbor",
+            "cwt_claims_label": 15,
+            "issuer": "https://test-vectors.cedulon.invalid",
+            "subject": "urn:cedulon:test-vectors:scitt:v1:fail-bad-statement-sig"
+          },
+          "receipt": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "vds_label": 395,
+            "vds": 1
+          }
+        },
+        "leaf_entry": "4ef92cf4c0e6a578183ca8b084dae78bf5acc882f5549e0796220d0039fd531c",
+        "leaf_index": 2,
+        "tree_size": 8,
+        "inclusion_path": [
+          "c46f40f554642f7b360dfa122af2e888107f6bcc39f16a56a9a2a4411690e05a",
+          "9c37ddb0a93fcbf0734cdd8b2a885fb2b911ad1338e489f824539f04d788f837",
+          "0e7f0824a4dc08bde9a67524878a6e87165d97bb2517ef2a446e23e6cd0e12da"
+        ],
+        "reconstructed_root": "62a2dd8858897bae27afe2e4084777fdc15c09cd2d754c330c1bbebb470b2574",
+        "statement_signature_valid": false,
+        "receipt_valid": true,
+        "result": "INVALID",
+        "failure_code": "BAD_STATEMENT_SIGNATURE",
+        "cedulon_inner_checkpoint": {
+          "verifies_under_issuer_key": true
+        }
+      }
+    },
+    {
+      "id": "fail-bad-receipt-sig",
+      "dir": "v1/fail-bad-receipt-sig",
+      "description": "The receipt is signed by a key other than the log key in log-key.pub. The statement and the inclusion path are unchanged.",
+      "expected_result": "INVALID",
+      "failure_code": "BAD_RECEIPT_SIGNATURE",
+      "expected": {
+        "description": "The receipt is signed by a key other than the log key in log-key.pub. The statement and the inclusion path are unchanged.",
+        "payload_sha256": "0128dbe22937a495bdf8fc541cd85b38b48a91c8d748df69461859bc06f84737",
+        "protected_header": {
+          "statement": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "content_type": "application/cedulon-checkpoint+cbor",
+            "cwt_claims_label": 15,
+            "issuer": "https://test-vectors.cedulon.invalid",
+            "subject": "urn:cedulon:test-vectors:scitt:v1:fail-bad-receipt-sig"
+          },
+          "receipt": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "vds_label": 395,
+            "vds": 1
+          }
+        },
+        "leaf_entry": "5863f109bb1ab5e06ad3bc629cb051544be4e8853ad328fc1af4995bd4179e52",
+        "leaf_index": 2,
+        "tree_size": 8,
+        "inclusion_path": [
+          "dcfa3754f6faa91a756962713fa514b4d25bf687cb805fd69552b8064be7e30d",
+          "462064972927ad364521a61a39c44aac6cceeadd4022a5cbf86980329c38bb98",
+          "cacff818ca9bbcf6efc50bfc334c3a9f2eb50b09589df0eea5ddb630db3ec4dd"
+        ],
+        "reconstructed_root": null,
+        "statement_signature_valid": true,
+        "receipt_valid": false,
+        "result": "INVALID",
+        "failure_code": "BAD_RECEIPT_SIGNATURE",
+        "cedulon_inner_checkpoint": {
+          "verifies_under_issuer_key": true
+        }
+      }
+    },
+    {
+      "id": "valid-outer-inner-checkpoint-wrong-key",
+      "dir": "v1/valid-outer-inner-checkpoint-wrong-key",
+      "description": "The Signed Statement and the receipt verify. The inner checkpoint was signed by a different key, so it does not verify under the issuer key.",
+      "expected_result": "VALID",
+      "expected": {
+        "description": "The Signed Statement and the receipt verify. The inner checkpoint was signed by a different key, so it does not verify under the issuer key.",
+        "payload_sha256": "fe30286c64e33028e641cdb0b090d3d198985066cc716eda4036a6da26e0722e",
+        "protected_header": {
+          "statement": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "content_type": "application/cedulon-checkpoint+cbor",
+            "cwt_claims_label": 15,
+            "issuer": "https://test-vectors.cedulon.invalid",
+            "subject": "urn:cedulon:test-vectors:scitt:v1:valid-outer-inner-checkpoint-wrong-key"
+          },
+          "receipt": {
+            "alg": "Ed25519",
+            "alg_code": -19,
+            "vds_label": 395,
+            "vds": 1
+          }
+        },
+        "leaf_entry": "86e956a8cac351e9387eea90c62c1a5fad8e9438502291a166e62adc9260d561",
+        "leaf_index": 2,
+        "tree_size": 8,
+        "inclusion_path": [
+          "79cadd915f9158b2e1ebe66d5678516fd31cb1c184f4fefe944d27a27407f0a3",
+          "95a69a89fc03db728aab97974545226faf13bdc31c051b18380bcda4cfb06728",
+          "25b1efdfe19f7a478c180377dda6d776a6d8889da88f17c9ece6123e0d6438fe"
+        ],
+        "reconstructed_root": "682122d465c4927bd04af08a14a67e39a194dc6aebff794d2c3cbe11f5d29a57",
+        "statement_signature_valid": true,
+        "receipt_valid": true,
+        "result": "VALID",
+        "cedulon_inner_checkpoint": {
+          "verifies_under_issuer_key": false
+        }
+      }
+    }
+  ]
+}
