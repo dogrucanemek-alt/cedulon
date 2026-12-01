@@ -34,6 +34,7 @@ import {
   sigStructure,
   toSpkiDer,
   type CborMap,
+  type CborVal,
   type Signer,
 } from "@cedulon/cose";
 
@@ -44,12 +45,38 @@ const COSE_SIGN1_TAG = 0xd2;
 const HDR_CWT_CLAIMS = 15;
 const CWT_ISS = 1;
 const CWT_SUB = 2;
+/** RFC 9052 crit. It is accepted only in the protected header. */
+const HDR_CRIT = 2;
 /** RFC 9942 verifiable data structure. 1 is RFC9162_SHA256. */
 const HDR_VDS = 395;
 /** RFC 9942 verifiable data proofs. */
 const HDR_VDP = 396;
 const VDP_INCLUSION_PROOFS = -1;
 const VDS_RFC9162_SHA256 = 1;
+
+/**
+ * Protected labels `verifySignedStatement` reads. A crit array may name
+ * only these. crit itself is in the set because this verifier checks it.
+ */
+const STATEMENT_UNDERSTOOD_LABELS: ReadonlySet<number> = new Set([
+  COSE_HDR_ALG,
+  HDR_CRIT,
+  COSE_HDR_CONTENT_TYPE,
+  COSE_HDR_KID,
+  HDR_CWT_CLAIMS,
+]);
+
+/**
+ * Protected labels `verifyReceipt` reads. verifiable-data-proofs (396)
+ * is unprotected, so a crit array that names it is not accepted.
+ */
+const RECEIPT_UNDERSTOOD_LABELS: ReadonlySet<number> = new Set([
+  COSE_HDR_ALG,
+  HDR_CRIT,
+  COSE_HDR_KID,
+  HDR_CWT_CLAIMS,
+  HDR_VDS,
+]);
 
 export const TAMPERED_INCLUSION_PATH = "TAMPERED_INCLUSION_PATH";
 export const UNSUPPORTED_VDS = "UNSUPPORTED_VDS";
@@ -71,6 +98,9 @@ export const PAYLOAD_NOT_DETACHED = "PAYLOAD_NOT_DETACHED";
 export const MISSING_VDS = "MISSING_VDS";
 export const MISSING_VDP = "MISSING_VDP";
 export const BAD_INCLUSION_PROOF = "BAD_INCLUSION_PROOF";
+export const UNKNOWN_CRITICAL_HEADER = "UNKNOWN_CRITICAL_HEADER";
+export const DUPLICATE_HEADER = "DUPLICATE_HEADER";
+export const TREE_HEAD_MISMATCH = "TREE_HEAD_MISMATCH";
 
 export const TREE_SIZE = 8;
 export const STATEMENT_LEAF_INDEX = 2;
@@ -88,12 +118,36 @@ export type SignedStatementResult = {
   payload?: Uint8Array;
 };
 
+/**
+ * A tree head the caller has already authenticated. This module does not
+ * decide how. `rootHex` is the 32-byte Merkle root as hex.
+ */
+export type TrustedTreeHead = {
+  treeSize: number;
+  rootHex: string;
+};
+
 export type ReceiptVerifyResult = {
   ok: boolean;
   code?: string;
   root?: string;
+  /**
+   * Copied from the unprotected inclusion proof. Not authenticated unless
+   * `positionAuthenticated` is true.
+   */
   treeSize?: number;
+  /**
+   * Copied from the unprotected inclusion proof. Not authenticated unless
+   * `positionAuthenticated` is true.
+   */
   leafIndex?: number;
+  /**
+   * True only when `trustedTreeHead` was passed and the proof's tree size
+   * and rebuilt root equal it. Without that argument, `ok` means the log
+   * key signed the root rebuilt from this leaf and path, and `treeSize`
+   * and `leafIndex` are not authenticated.
+   */
+  positionAuthenticated?: boolean;
 };
 
 export type OpenedSign1 = {
@@ -173,6 +227,8 @@ export function verifySignedStatement(bytes: Uint8Array, issuerPublicKeyPem: str
     const opened = openTaggedSign1(bytes);
     if (!opened.ok) return { ok: false, code: opened.code };
     const { protectedHeader, protectedHeaderBytes, unprotected, payload, signature } = opened.message;
+    const headerCode = coseHeaderRules(protectedHeader, unprotected, STATEMENT_UNDERSTOOD_LABELS);
+    if (headerCode !== null) return { ok: false, code: headerCode };
     if (!(payload instanceof Uint8Array)) return { ok: false, code: PAYLOAD_NOT_ATTACHED };
     if (unprotected.$map.length !== 0) return { ok: false, code: UNPROTECTED_NOT_EMPTY };
 
@@ -183,7 +239,7 @@ export function verifySignedStatement(bytes: Uint8Array, issuerPublicKeyPem: str
     const kid = mapGet(protectedHeader, COSE_HDR_KID);
     if (!(kid instanceof Uint8Array)) return { ok: false, code: MISSING_KID };
     const claims = mapGet(protectedHeader, HDR_CWT_CLAIMS);
-    if (!isCborMap(claims)) return { ok: false, code: MISSING_CWT_CLAIMS };
+    if (claims === undefined || !isCborMap(claims)) return { ok: false, code: MISSING_CWT_CLAIMS };
     const iss = mapGet(claims, CWT_ISS);
     if (typeof iss !== "string") return { ok: false, code: MISSING_ISS };
     const sub = mapGet(claims, CWT_SUB);
@@ -237,11 +293,14 @@ export function verifyReceipt(
   receiptBytes: Uint8Array,
   leafEntryHexValue: string,
   logPublicKeyPem: string,
+  trustedTreeHead?: TrustedTreeHead,
 ): ReceiptVerifyResult {
   try {
     const opened = openTaggedSign1(receiptBytes);
     if (!opened.ok) return { ok: false, code: opened.code };
     const { protectedHeader, protectedHeaderBytes, unprotected, payload, signature } = opened.message;
+    const headerCode = coseHeaderRules(protectedHeader, unprotected, RECEIPT_UNDERSTOOD_LABELS);
+    if (headerCode !== null) return { ok: false, code: headerCode };
     if (payload !== null) return { ok: false, code: PAYLOAD_NOT_DETACHED };
 
     const vds = mapGet(protectedHeader, HDR_VDS);
@@ -254,7 +313,7 @@ export function verifyReceipt(
     const kid = mapGet(protectedHeader, COSE_HDR_KID);
     if (!(kid instanceof Uint8Array)) return { ok: false, code: MISSING_KID };
     const claims = mapGet(protectedHeader, HDR_CWT_CLAIMS);
-    if (!isCborMap(claims)) return { ok: false, code: MISSING_CWT_CLAIMS };
+    if (claims === undefined || !isCborMap(claims)) return { ok: false, code: MISSING_CWT_CLAIMS };
     if (typeof mapGet(claims, CWT_ISS) !== "string") return { ok: false, code: MISSING_ISS };
     if (typeof mapGet(claims, CWT_SUB) !== "string") return { ok: false, code: MISSING_SUB };
 
@@ -265,7 +324,9 @@ export function verifyReceipt(
     const root = rootFromInclusion(leafHash, proof.leafIndex, proof.treeSize, proof.siblings);
     if (root === null) return { ok: false, code: BAD_INCLUSION_PROOF };
 
-    const position = { treeSize: proof.treeSize, leafIndex: proof.leafIndex };
+    // Size and index stay unauthenticated until a trusted head matches both
+    // the proof's tree size and this rebuilt root.
+    const position = { treeSize: proof.treeSize, leafIndex: proof.leafIndex, positionAuthenticated: false };
     if (!ed25519Verify(logPublicKeyPem, protectedHeaderBytes, hexToBytes(root), signature)) {
       // The root is detached, so a signature miss over the rebuilt root does
       // not say whether the path or the signing key is wrong. This set
@@ -276,7 +337,16 @@ export function verifyReceipt(
       return { ok: false, code, ...position };
     }
     if (!kidMatches(logPublicKeyPem, kid)) return { ok: false, code: KID_MISMATCH, ...position };
-    return { ok: true, root, ...position };
+    if (trustedTreeHead !== undefined && !treeHeadMatches(trustedTreeHead, proof.treeSize, root)) {
+      return { ok: false, code: TREE_HEAD_MISMATCH, root, ...position };
+    }
+    return {
+      ok: true,
+      root,
+      treeSize: proof.treeSize,
+      leafIndex: proof.leafIndex,
+      positionAuthenticated: trustedTreeHead !== undefined,
+    };
   } catch {
     return { ok: false, code: MALFORMED };
   }
@@ -380,9 +450,57 @@ function ed25519Verify(
   return verify(null, Buffer.from(toBeSigned), key, Buffer.from(signature));
 }
 
+/**
+ * RFC 9052 §3. crit (label 2) in the protected header is accepted only
+ * as a non-empty array whose every label this verifier understands and
+ * checks. crit in the unprotected header is rejected. A label that
+ * appears in both header maps is rejected.
+ */
+function coseHeaderRules(
+  protectedHeader: CborMap,
+  unprotected: CborMap,
+  understood: ReadonlySet<number>,
+): string | null {
+  if (mapGet(unprotected, HDR_CRIT) !== undefined) return UNKNOWN_CRITICAL_HEADER;
+  if (sharedHeaderLabel(protectedHeader, unprotected)) return DUPLICATE_HEADER;
+  const crit = mapGet(protectedHeader, HDR_CRIT);
+  if (crit === undefined) return null;
+  if (!Array.isArray(crit) || crit.length === 0) return UNKNOWN_CRITICAL_HEADER;
+  for (const label of crit) {
+    if (typeof label !== "number" || !Number.isSafeInteger(label)) return UNKNOWN_CRITICAL_HEADER;
+    if (!understood.has(label)) return UNKNOWN_CRITICAL_HEADER;
+  }
+  return null;
+}
+
+function sharedHeaderLabel(protectedHeader: CborMap, unprotected: CborMap): boolean {
+  const labels = new Set<string>();
+  for (const [key] of protectedHeader.$map) {
+    const id = headerLabelId(key);
+    if (id !== null) labels.add(id);
+  }
+  for (const [key] of unprotected.$map) {
+    const id = headerLabelId(key);
+    if (id !== null && labels.has(id)) return true;
+  }
+  return false;
+}
+
+function headerLabelId(key: CborVal): string | null {
+  if (typeof key === "number" && Number.isSafeInteger(key)) return `n:${key}`;
+  if (typeof key === "string") return `t:${key}`;
+  if (key instanceof Uint8Array) return `b:${bytesToHex(key)}`;
+  return null;
+}
+
+function treeHeadMatches(head: TrustedTreeHead, treeSize: number, root: string): boolean {
+  if (typeof head.rootHex !== "string" || !Number.isSafeInteger(head.treeSize)) return false;
+  return head.treeSize === treeSize && head.rootHex.toLowerCase() === root;
+}
+
 function readInclusionProof(unprotected: CborMap): { treeSize: number; leafIndex: number; siblings: string[] } | null {
   const vdp = mapGet(unprotected, HDR_VDP);
-  if (!isCborMap(vdp)) return null;
+  if (vdp === undefined || !isCborMap(vdp)) return null;
   const proofs = mapGet(vdp, VDP_INCLUSION_PROOFS);
   if (!Array.isArray(proofs) || proofs.length !== 1 || !(proofs[0] instanceof Uint8Array)) return null;
   let decoded: ReturnType<typeof asArray>;
@@ -410,7 +528,7 @@ function readInclusionProof(unprotected: CborMap): { treeSize: number; leafIndex
  * The package does not export a root-returning fold. The result is kept
  * only when that function accepts it.
  */
-function rootFromInclusion(leafHash: string, leafIndex: number, treeSize: number, siblings: string[]): string | null {
+export function rootFromInclusion(leafHash: string, leafIndex: number, treeSize: number, siblings: string[]): string | null {
   if (!Number.isSafeInteger(treeSize) || !Number.isSafeInteger(leafIndex)) return null;
   if (treeSize < 1 || treeSize > 0xffffffff || leafIndex < 0 || leafIndex >= treeSize) return null;
   if (siblings.length !== rfc9162PathLength(treeSize, leafIndex)) return null;

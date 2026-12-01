@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -7,23 +7,49 @@ import { fileURLToPath } from "node:url";
 
 import {
   checkpointFromCbor,
+  rfc9162InclusionProof,
+  rfc9162LeafHash,
+  rfc9162Root,
   rfc9162VerifyInclusion,
   verifyCheckpointUnderPin,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
-import { CTY_CHECKPOINT, asArray, decodeCbor, decodeCoseSign1, isCborMap, kidFromPublicKeyPem, mapGet } from "@cedulon/cose";
+import {
+  COSE_ALG_ED25519,
+  CTY_CHECKPOINT,
+  asArray,
+  cborMap,
+  decodeCbor,
+  decodeCoseSign1,
+  encodeCbor,
+  hexToBytes,
+  isCborMap,
+  kidFromPublicKeyPem,
+  mapGet,
+  pemSigner,
+  sigStructure,
+  type CborMap,
+  type CborVal,
+  type Signer,
+} from "@cedulon/cose";
 
 import {
   ALG_NAME_ED25519,
+  DUPLICATE_HEADER,
   STATEMENT_LEAF_INDEX,
   TAMPERED_INCLUSION_PATH,
   TEST_ISS,
+  TREE_HEAD_MISMATCH,
   TREE_SIZE,
+  UNKNOWN_CRITICAL_HEADER,
   UNSUPPORTED_VDS,
+  buildSignedStatement,
   leafEntry,
+  leafEntryHex,
   logLeafEntries,
   merkleOverEntries,
   openTaggedSign1,
+  rootFromInclusion,
   testSubject,
   verifyReceipt,
   verifySignedStatement,
@@ -99,6 +125,111 @@ function listFiles(dir: string): string[] {
 
 function loadExpected(dir: string): Expected {
   return JSON.parse(readFileSync(join(dir, "expected.json"), "utf8")) as Expected;
+}
+
+const HDR_CRIT = 2;
+const HDR_CWT_CLAIMS = 15;
+const HDR_VDS = 395;
+const HDR_VDP = 396;
+const VDP_INCLUSION_PROOFS = -1;
+
+function freshSigner(): { publicKeyPem: string; signer: Signer } {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const publicKeyPem = publicKey.export({ type: "spki", format: "pem" });
+  const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" });
+  if (typeof publicKeyPem !== "string" || typeof privateKeyPem !== "string") {
+    throw new Error("ed25519-pem");
+  }
+  return { publicKeyPem, signer: pemSigner(privateKeyPem, publicKeyPem) };
+}
+
+function tag18(body: Uint8Array): Uint8Array {
+  const out = new Uint8Array(body.length + 1);
+  out[0] = 0xd2;
+  out.set(body, 1);
+  return out;
+}
+
+function signTagged(
+  protectedHeader: CborMap,
+  unprotected: CborMap,
+  payloadSlot: Uint8Array | null,
+  signedPayload: Uint8Array,
+  signer: Signer,
+): Uint8Array {
+  const protectedHeaderBytes = encodeCbor(protectedHeader);
+  const signature = signer.sign(sigStructure(protectedHeaderBytes, signedPayload));
+  return tag18(encodeCbor([protectedHeaderBytes, unprotected, payloadSlot, signature]));
+}
+
+function claimsMap(subject: string): CborMap {
+  return cborMap([
+    [1, TEST_ISS],
+    [2, subject],
+  ]);
+}
+
+function statementProtected(kid: Uint8Array, subject: string, crit?: CborVal): CborMap {
+  const entries: Array<[CborVal, CborVal]> = [
+    [1, COSE_ALG_ED25519],
+    [3, CTY_CHECKPOINT],
+    [4, kid],
+    [HDR_CWT_CLAIMS, claimsMap(subject)],
+  ];
+  if (crit !== undefined) entries.push([HDR_CRIT, crit]);
+  return cborMap(entries);
+}
+
+function receiptProtected(kid: Uint8Array, subject: string, crit?: CborVal): CborMap {
+  const entries: Array<[CborVal, CborVal]> = [
+    [1, COSE_ALG_ED25519],
+    [4, kid],
+    [HDR_CWT_CLAIMS, claimsMap(subject)],
+    [HDR_VDS, 1],
+  ];
+  if (crit !== undefined) entries.push([HDR_CRIT, crit]);
+  return cborMap(entries);
+}
+
+function receiptUnprotected(
+  proof: { treeSize: number; leafIndex: number; siblings: string[] },
+  extra: Array<[CborVal, CborVal]> = [],
+): CborMap {
+  const inclusion = encodeCbor([
+    proof.treeSize,
+    proof.leafIndex,
+    proof.siblings.map((hex) => hexToBytes(hex)),
+  ]);
+  return cborMap([[HDR_VDP, cborMap([[VDP_INCLUSION_PROOFS, [inclusion]]])], ...extra]);
+}
+
+function signedLog(id: string): {
+  publicKeyPem: string;
+  signer: Signer;
+  payload: Uint8Array;
+  statement: Uint8Array;
+  leaf: string;
+  rootHex: string;
+  proof: { treeSize: number; leafIndex: number; siblings: string[] };
+} {
+  const { publicKeyPem, signer } = freshSigner();
+  const payload = Uint8Array.from([1, 2, 3, 4]);
+  const statement = buildSignedStatement({
+    payload,
+    iss: TEST_ISS,
+    sub: testSubject(id),
+    signer,
+  });
+  const tree = merkleOverEntries(logLeafEntries(id, statement));
+  return {
+    publicKeyPem,
+    signer,
+    payload,
+    statement,
+    leaf: leafEntryHex(statement),
+    rootHex: tree.rootHex,
+    proof: tree.proof,
+  };
 }
 
 describe("SCITT envelope vectors", () => {
@@ -190,7 +321,9 @@ describe("SCITT envelope vectors", () => {
       assert.ok(bytesEqual(statementKid, kidFromPublicKeyPem(issuerPem)));
       assert.equal(expected.protected_header.statement.cwt_claims_label, 15);
       const statementClaims = mapGet(statementHeader, 15);
-      assert.ok(isCborMap(statementClaims));
+      if (statementClaims === undefined || !isCborMap(statementClaims)) {
+        assert.fail("statement CWT claims");
+      }
       assert.equal(mapGet(statementClaims, 1), expected.protected_header.statement.issuer);
       assert.equal(mapGet(statementClaims, 2), expected.protected_header.statement.subject);
 
@@ -201,6 +334,7 @@ describe("SCITT envelope vectors", () => {
         assert.equal(receipt.root, expected.reconstructed_root);
         assert.equal(receipt.treeSize, expected.tree_size);
         assert.equal(receipt.leafIndex, expected.leaf_index);
+        assert.equal(receipt.positionAuthenticated, false);
       } else {
         assert.equal(receipt.root, undefined);
         assert.equal(expected.reconstructed_root, null);
@@ -229,11 +363,15 @@ describe("SCITT envelope vectors", () => {
       if (id === "fail-bad-receipt-sig") assert.equal(bytesEqual(receiptKid, logKid), false);
       else assert.ok(bytesEqual(receiptKid, logKid));
       const receiptClaims = mapGet(receiptHeader, 15);
-      assert.ok(isCborMap(receiptClaims));
+      if (receiptClaims === undefined || !isCborMap(receiptClaims)) {
+        assert.fail("receipt CWT claims");
+      }
       assert.equal(mapGet(receiptClaims, 1), TEST_ISS);
       assert.equal(mapGet(receiptClaims, 2), testSubject(id));
       const vdp = mapGet(openedReceipt.message.unprotected, 396);
-      assert.ok(isCborMap(vdp));
+      if (vdp === undefined || !isCborMap(vdp)) {
+        assert.fail("vdp");
+      }
       const proofs = mapGet(vdp, -1);
       assert.ok(Array.isArray(proofs) && proofs.length === 1 && proofs[0] instanceof Uint8Array);
       const proof = asArray(decodeCbor(proofs[0]));
@@ -289,4 +427,177 @@ describe("SCITT envelope vectors", () => {
       if (expected.result === "VALID") assert.equal(expected.failure_code, undefined);
     });
   }
+
+  it("authenticates receipt tree size and root only against a trusted tree head", () => {
+    const dir = join(scittDir, "v1", "valid-ed25519");
+    const expected = loadExpected(dir);
+    const receiptBytes = readBytes(join(dir, "receipt.cose"));
+    const logPem = readFileSync(join(dir, "log-key.pub"), "utf8");
+    const plain = verifyReceipt(receiptBytes, expected.leaf_entry, logPem);
+    assert.equal(plain.ok, true, plain.code);
+    assert.equal(plain.positionAuthenticated, false);
+    const rootHex = plain.root;
+    const treeSize = plain.treeSize;
+    if (typeof rootHex !== "string" || typeof treeSize !== "number") {
+      assert.fail("unauthenticated receipt omitted root or tree size");
+    }
+
+    const authed = verifyReceipt(receiptBytes, expected.leaf_entry, logPem, { treeSize, rootHex });
+    assert.equal(authed.ok, true, authed.code);
+    assert.equal(authed.positionAuthenticated, true);
+    assert.equal(authed.root, rootHex);
+    assert.equal(authed.treeSize, treeSize);
+    assert.equal(authed.leafIndex, plain.leafIndex);
+
+    const wrongSize = verifyReceipt(receiptBytes, expected.leaf_entry, logPem, {
+      treeSize: treeSize + 1,
+      rootHex,
+    });
+    assert.equal(wrongSize.ok, false);
+    assert.equal(wrongSize.code, TREE_HEAD_MISMATCH);
+    assert.equal(wrongSize.positionAuthenticated, false);
+
+    const flipped = (Number.parseInt(rootHex.slice(0, 2), 16) ^ 0xff).toString(16).padStart(2, "0");
+    const wrongRoot = verifyReceipt(receiptBytes, expected.leaf_entry, logPem, {
+      treeSize,
+      rootHex: flipped + rootHex.slice(2),
+    });
+    assert.equal(wrongRoot.ok, false);
+    assert.equal(wrongRoot.code, TREE_HEAD_MISMATCH);
+    assert.equal(wrongRoot.positionAuthenticated, false);
+  });
+
+  it("rootFromInclusion matches rfc9162Root, and one changed path byte changes that root", () => {
+    for (let treeSize = 1; treeSize <= 64; treeSize += 1) {
+      const leaves: string[] = [];
+      for (let index = 0; index < treeSize; index += 1) {
+        leaves.push(rfc9162LeafHash(Buffer.from(`cedulon-scitt-fold:${treeSize}:${index}`, "ascii")));
+      }
+      const root = rfc9162Root(leaves);
+      for (let index = 0; index < treeSize; index += 1) {
+        const leaf = leaves[index];
+        if (typeof leaf !== "string") assert.fail(`leaf ${treeSize}:${index}`);
+        const proof = rfc9162InclusionProof(leaves, index);
+        const rebuilt = rootFromInclusion(leaf, index, treeSize, proof.siblings);
+        assert.equal(rebuilt, root);
+        assert.equal(rfc9162VerifyInclusion(leaf, proof, root), true);
+        for (let siblingIndex = 0; siblingIndex < proof.siblings.length; siblingIndex += 1) {
+          const siblingHex = proof.siblings[siblingIndex];
+          if (typeof siblingHex !== "string") assert.fail(`sibling ${treeSize}:${index}:${siblingIndex}`);
+          const node = Buffer.from(siblingHex, "hex");
+          const first = node[0] ?? 0;
+          node[0] = first ^ 0x01;
+          const mutated = proof.siblings.slice();
+          mutated[siblingIndex] = node.toString("hex");
+          const changed = rootFromInclusion(leaf, index, treeSize, mutated);
+          assert.equal(typeof changed, "string");
+          assert.notEqual(changed, root);
+        }
+      }
+    }
+  });
+
+  it("rejects crit unless it is a non-empty array of labels this verifier checks", () => {
+    const log = signedLog("crit-rule");
+    const kid = kidFromPublicKeyPem(log.publicKeyPem);
+    const subject = testSubject("crit-rule");
+
+    const unknownStatement = signTagged(
+      statementProtected(kid, subject, [99]),
+      cborMap([]),
+      log.payload,
+      log.payload,
+      log.signer,
+    );
+    assert.equal(verifySignedStatement(unknownStatement, log.publicKeyPem).code, UNKNOWN_CRITICAL_HEADER);
+
+    const emptyCrit = signTagged(
+      statementProtected(kid, subject, []),
+      cborMap([]),
+      log.payload,
+      log.payload,
+      log.signer,
+    );
+    assert.equal(verifySignedStatement(emptyCrit, log.publicKeyPem).code, UNKNOWN_CRITICAL_HEADER);
+
+    const critNotArray = signTagged(
+      statementProtected(kid, subject, 1),
+      cborMap([]),
+      log.payload,
+      log.payload,
+      log.signer,
+    );
+    assert.equal(verifySignedStatement(critNotArray, log.publicKeyPem).code, UNKNOWN_CRITICAL_HEADER);
+
+    const unprotectedCrit = signTagged(
+      statementProtected(kid, subject),
+      cborMap([[HDR_CRIT, [1]]]),
+      log.payload,
+      log.payload,
+      log.signer,
+    );
+    assert.equal(verifySignedStatement(unprotectedCrit, log.publicKeyPem).code, UNKNOWN_CRITICAL_HEADER);
+
+    const understoodStatement = signTagged(
+      statementProtected(kid, subject, [1, 2, 3, 4, 15]),
+      cborMap([]),
+      log.payload,
+      log.payload,
+      log.signer,
+    );
+    assert.equal(verifySignedStatement(understoodStatement, log.publicKeyPem).ok, true);
+
+    const unknownReceipt = signTagged(
+      receiptProtected(kid, subject, [99]),
+      receiptUnprotected(log.proof),
+      null,
+      hexToBytes(log.rootHex),
+      log.signer,
+    );
+    assert.equal(verifyReceipt(unknownReceipt, log.leaf, log.publicKeyPem).code, UNKNOWN_CRITICAL_HEADER);
+
+    const receiptCritOutside = signTagged(
+      receiptProtected(kid, subject),
+      receiptUnprotected(log.proof, [[HDR_CRIT, [1, 395]]]),
+      null,
+      hexToBytes(log.rootHex),
+      log.signer,
+    );
+    assert.equal(verifyReceipt(receiptCritOutside, log.leaf, log.publicKeyPem).code, UNKNOWN_CRITICAL_HEADER);
+
+    const understoodReceipt = signTagged(
+      receiptProtected(kid, subject, [1, 2, 4, 15, 395]),
+      receiptUnprotected(log.proof),
+      null,
+      hexToBytes(log.rootHex),
+      log.signer,
+    );
+    const understood = verifyReceipt(understoodReceipt, log.leaf, log.publicKeyPem);
+    assert.equal(understood.ok, true, understood.code);
+    assert.equal(understood.positionAuthenticated, false);
+  });
+
+  it("rejects a COSE label that is in both the protected and unprotected headers", () => {
+    const log = signedLog("duplicate-header");
+    const kid = kidFromPublicKeyPem(log.publicKeyPem);
+    const subject = testSubject("duplicate-header");
+
+    const statementDup = signTagged(
+      statementProtected(kid, subject),
+      cborMap([[4, kid]]),
+      log.payload,
+      log.payload,
+      log.signer,
+    );
+    assert.equal(verifySignedStatement(statementDup, log.publicKeyPem).code, DUPLICATE_HEADER);
+
+    const receiptDup = signTagged(
+      receiptProtected(kid, subject),
+      receiptUnprotected(log.proof, [[HDR_CWT_CLAIMS, claimsMap(subject)]]),
+      null,
+      hexToBytes(log.rootHex),
+      log.signer,
+    );
+    assert.equal(verifyReceipt(receiptDup, log.leaf, log.publicKeyPem).code, DUPLICATE_HEADER);
+  });
 });

@@ -19,9 +19,13 @@ does not generate it again.
 
 The generator creates three Ed25519 keys for the process: an issuer, a
 log, and one other key. It writes the public PEM files only. Private
-keys are not stored. The keys are test keys for this set. Running the
-generator again replaces every byte under `v1/`, `manifest.json`, and
-`SHA256SUMS`.
+keys are not stored. The keys are test keys for this set. The files
+under `v1/` are already in the repository; that set is the reference.
+`manifest.json` sets `stability` to `append-only`. Here that means
+those `v1/` bytes are not revised in place. Running the generator
+again draws new keys and rewrites every byte under `v1/`,
+`manifest.json`, and `SHA256SUMS`. That output is a new version, not
+a change to `v1`.
 
 After `npm run build:packages`:
 
@@ -124,7 +128,9 @@ over the rebuilt root. `verifyReceipt` uses the `kid` to choose
 
 ## Verify
 
-From the repo root, after the generator has been run once:
+The frozen vectors are already in this repository, under `v1/`.
+Verifying them does not require the generator to have run. From the
+repo root:
 
 ```bash
 npm run test:interop-scitt
@@ -134,9 +140,11 @@ That builds the packages and runs `tests/scitt-envelope.test.ts` only.
 The same file is on `npm run test:all`. It is not on `npm run test:pre-release`.
 
 ```bash
-pip install scitt-cose==0.5.0
+pip install "git+https://github.com/action-state-group/scitt-cose@233ad45c60032f0a9aa3735b466e7aa9c1bcdc45"
 python -m scitt_cose.vectors interop/scitt
 ```
+
+The 0.5.0 release does not accept alg -19, and every vector fails under it.
 
 The Python runner reads `manifest.json` and each `expected.json`. It
 checks the payload digest, that `leaf_entry` is SHA-256 of
@@ -144,9 +152,3 @@ checks the payload digest, that `leaf_entry` is SHA-256 of
 fields it knows, the receipt verdict, and, when the receipt is valid,
 the root, `tree_size`, and `leaf_index`. It does not check
 `cedulon_inner_checkpoint`.
-
-Tag `v0.5.0` of scitt-cose (commit `a5baf5ec89c2bc7cbc74ec281378120493ed89bd`)
-verifies alg `-8` as Ed25519 and rejects code point `-19`. These vectors
-use `-19`. The runner command above passes on a build that verifies
-`-19` the same way it verifies `-8`, and reports that algorithm as
-`Ed25519`.

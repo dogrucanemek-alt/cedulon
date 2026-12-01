@@ -165,7 +165,7 @@ function flipFirstAuditByte(receipt: Uint8Array): Uint8Array {
   const opened = openTaggedSign1(receipt);
   if (!opened.ok) throw new Error(opened.code);
   const vdp = mapGet(opened.message.unprotected, 396);
-  if (!isCborMap(vdp)) throw new Error("vdp");
+  if (vdp === undefined || !isCborMap(vdp)) throw new Error("vdp");
   const proofs = mapGet(vdp, -1);
   if (!Array.isArray(proofs) || !(proofs[0] instanceof Uint8Array)) throw new Error("proofs");
   const proof = asArray(decodeCbor(proofs[0]));
@@ -196,7 +196,7 @@ function committedPath(receipt: Uint8Array): string[] {
   const opened = openTaggedSign1(receipt);
   if (!opened.ok) throw new Error(opened.code);
   const vdp = mapGet(opened.message.unprotected, 396);
-  if (!isCborMap(vdp)) throw new Error("vdp");
+  if (vdp === undefined || !isCborMap(vdp)) throw new Error("vdp");
   const proofs = mapGet(vdp, -1);
   if (!Array.isArray(proofs) || !(proofs[0] instanceof Uint8Array)) throw new Error("proofs");
   const proof = asArray(decodeCbor(proofs[0]));
