@@ -355,6 +355,9 @@ describe("the published-package sentence follows the workspace", () => {
       publishedPackagesFailures(core, packages, readFileSync(join(root, "docs", "STATUS.md"), "utf8")),
       [],
     );
+    // The prepared sentence stands under STATUS as it read before the publish and as it reads after.
+    assert.deepEqual(publishedPackagesFailures(core, packages, preReleaseStatus), []);
+    assert.deepEqual(publishedPackagesFailures(core, packages, postReleaseStatus), []);
   });
 
   it("RED: published at the workspace version is refused while this revision is in no published version yet", () => {
@@ -417,29 +420,21 @@ describe("the published-package sentence follows the workspace", () => {
       failures.some((f) => /npm serves 0\.17\.0/.test(f) && /published on npm at 0\.18\.0/.test(f)),
       failures.join(" | "),
     );
-  });
 
-  it("the prepared sentence stands before the publish and after it, under STATUS as it reads at each", () => {
-    assert.deepEqual(publishedPackagesFailures(core, packages, preReleaseStatus), []);
-    assert.deepEqual(publishedPackagesFailures(core, packages, postReleaseStatus), []);
-  });
-
-  it("RED: after the publish, the version the draft says npm serves must be the one STATUS says answered until then", () => {
-    const drifted = swap(core, "npm serves those nine at 0.18.0.", "npm serves those nine at 0.17.0.");
-    const failures = publishedPackagesFailures(drifted, packages, postReleaseStatus);
+    // After the publish, STATUS names the prepared version, and the version the
+    // draft says npm serves has to be the one a STATUS paragraph says an
+    // installed package answered until then.
+    const afterDrift = publishedPackagesFailures(drifted, packages, postReleaseStatus);
     assert.ok(
-      failures.some((f) => /npm serves 0\.17\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
-      failures.join(" | "),
+      afterDrift.some((f) => /npm serves 0\.17\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
+      afterDrift.join(" | "),
     );
-  });
-
-  it("RED: after the publish, STATUS has to say an installed package answered until the prepared version", () => {
-    const other = postReleaseStatus.replace("answered until 0.19.0.", "answered until 0.18.1.");
-    assert.notEqual(other, postReleaseStatus);
-    const failures = publishedPackagesFailures(core, packages, other);
+    const otherSuccessor = postReleaseStatus.replace("answered until 0.19.0.", "answered until 0.18.1.");
+    assert.notEqual(otherSuccessor, postReleaseStatus);
+    const otherFailures = publishedPackagesFailures(core, packages, otherSuccessor);
     assert.ok(
-      failures.some((f) => /npm serves 0\.18\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
-      failures.join(" | "),
+      otherFailures.some((f) => /npm serves 0\.18\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
+      otherFailures.join(" | "),
     );
     const longer = postReleaseStatus.replace("answered until 0.19.0.", "answered until 0.19.01.");
     assert.notEqual(longer, postReleaseStatus);
@@ -447,19 +442,16 @@ describe("the published-package sentence follows the workspace", () => {
       publishedPackagesFailures(core, packages, longer).some((f) => /answered until 0\.19\.0/.test(f)),
       "a longer version that starts with the prepared one was taken for it",
     );
-  });
-
-  it("RED: after the publish, the served version and its successor have to be named in one STATUS paragraph", () => {
     const split = postReleaseStatus.replace(
       "installed package answered until 0.19.0. It comes out of a line-by-line review.",
       "installed package answered.\n\nIt was what an installed package answered until 0.19.0.",
     );
     assert.notEqual(split, postReleaseStatus);
     assert.match(split, /answered until 0\.19\.0/);
-    const failures = publishedPackagesFailures(core, packages, split);
+    const splitFailures = publishedPackagesFailures(core, packages, split);
     assert.ok(
-      failures.some((f) => /npm serves 0\.18\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
-      failures.join(" | "),
+      splitFailures.some((f) => /npm serves 0\.18\.0/.test(f) && /answered until 0\.19\.0/.test(f)),
+      splitFailures.join(" | "),
     );
   });
 
