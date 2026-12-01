@@ -456,8 +456,9 @@ describe("UPGRADING 0.19.0 names the counter and verdict changes the code makes"
     assert.doesNotMatch(md, /^## 0\.19\.0 \(prepared, not published\)/m);
     assert.deepEqual(upgrading019Failures(section019(md)), []);
     const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
-    const status019 = /`0\.19\.0` is prepared in this tree[\s\S]*?(?=\n\n`0\.18\.0` is published)/.exec(status);
-    assert.ok(status019, "docs/STATUS.md has no 0.19.0 prepared paragraph");
+    // Prepared before the tag, published after it; the same changes are listed either way.
+    const status019 = /`0\.19\.0` is (?:prepared in this tree|published on npm)[\s\S]*?(?=\n\n`0\.18\.0` is published)/.exec(status);
+    assert.ok(status019, "docs/STATUS.md has no 0.19.0 paragraph");
     const statusProse = status019[0].replace(/\s+/g, " ");
     for (const phrase of [
       "outside an accepted extract's window",
