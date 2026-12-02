@@ -279,10 +279,15 @@ describe("duplicate-nonce across a run of windows", () => {
   const S1 = S0 + H;
   const S2 = S1 + H;
 
-  function runOf(split: "across" | "inside", pin: boolean) {
+  function runOf(split: "across" | "inside" | "same-ref", pin: boolean) {
     const issuer = generateReceiptKeys();
     const rail = generateExtractKeys();
-    const shared = nonce(split === "across" ? (pin ? "cross" : "open") : "inside");
+    const shared = nonce(
+      split === "across" ? (pin ? "cross" : "open") : split === "same-ref" ? (pin ? "sameref" : "openref") : "inside",
+    );
+    const refA = split === "same-ref" ? "ref-same" : "ref-a";
+    const refB = split === "same-ref" ? "ref-same" : "ref-b";
+    const across = split !== "inside";
     const sign = (ref: string, at: number, prev: SignedReceipt | null): SignedReceipt =>
       signReceipt(
         {
@@ -302,12 +307,12 @@ describe("duplicate-nonce across a run of windows", () => {
         issuer.privateKeyPem,
         issuer.publicKeyPem,
       );
-    const firstAt = split === "across" ? S0 + 600_000 : S0 + 100_000;
-    const secondAt = split === "across" ? S1 + 600_000 : S0 + 200_000;
-    const first = sign("ref-a", firstAt, null);
+    const firstAt = across ? S0 + 600_000 : S0 + 100_000;
+    const secondAt = across ? S1 + 600_000 : S0 + 200_000;
+    const first = sign(refA, firstAt, null);
     // Without a usable pin, window 1 is not anchored, so a prev hash would be
     // receipt-chain-break and the warning would not be the run's only fault.
-    const second = sign("ref-b", secondAt, pin ? first : null);
+    const second = sign(refB, secondAt, pin ? first : null);
     const checkpoint = (
       epoch: number,
       receipts: SignedReceipt[],
@@ -337,27 +342,24 @@ describe("duplicate-nonce across a run of windows", () => {
         rail.privateKeyPem,
         rail.publicKeyPem,
       );
-    const c0 =
-      split === "across"
-        ? checkpoint(1, [first], S0, S1, null)
-        : checkpoint(1, [first, second], S0, S1, null);
+    const c0 = across
+      ? checkpoint(1, [first], S0, S1, null)
+      : checkpoint(1, [first, second], S0, S1, null);
     // Same pinless walk for the checkpoint: window 1 is handed c0 and it does
     // not bind, so the chain is genesis. A prev of c0 is broken-link at 0.
     // The pinned run keeps c0 -> c1.
-    const c1 =
-      split === "across"
-        ? checkpoint(2, [second], S1, S2, pin ? c0 : null)
-        : checkpoint(2, [], S1, S2, c0);
-    const windows =
-      split === "across"
-        ? [
-            { receipts: [first], checkpoints: [c0], extract: extract(S0, S1, [first]) },
-            { receipts: [second], checkpoints: [c1], extract: extract(S1, S2, [second]) },
-          ]
-        : [
-            { receipts: [first, second], checkpoints: [c0], extract: extract(S0, S1, [first, second]) },
-            { receipts: [], checkpoints: [c1], extract: extract(S1, S2, []) },
-          ];
+    const c1 = across
+      ? checkpoint(2, [second], S1, S2, pin ? c0 : null)
+      : checkpoint(2, [], S1, S2, c0);
+    const windows = across
+      ? [
+          { receipts: [first], checkpoints: [c0], extract: extract(S0, S1, [first]) },
+          { receipts: [second], checkpoints: [c1], extract: extract(S1, S2, [second]) },
+        ]
+      : [
+          { receipts: [first, second], checkpoints: [c0], extract: extract(S0, S1, [first, second]) },
+          { receipts: [], checkpoints: [c1], extract: extract(S1, S2, []) },
+        ];
     const report = auditWindows({
       trust: {
         publicKeyPem: rail.publicKeyPem,
@@ -420,5 +422,35 @@ describe("duplicate-nonce across a run of windows", () => {
       hits.runFindings.length + hits.runWarnings.length + hits.windowFindings.length + hits.windowWarnings.length,
       1,
     );
+  });
+
+  it("two windows, one settled receipt each, same nonce and same ref, fail the run under a usable issuer pin", () => {
+    const { report } = runOf("same-ref", true);
+    const hits = nonceHits(report, "duplicate-ref");
+    assert.equal(report.ok, false, JSON.stringify(report.findings));
+    assert.equal(hits.runFindings.length, 1, JSON.stringify(report.findings));
+    assert.equal(hits.runFindings[0]?.id, "ref-same");
+    assert.match(hits.runFindings[0]?.detail ?? "", /receipt ref ref-same appears 2 times/);
+    assert.equal(hits.runWarnings.length, 0);
+    assert.equal(hits.windowFindings.length, 0, JSON.stringify(hits.windowFindings));
+    assert.equal(hits.windowWarnings.length, 0);
+    assert.equal(nonceHits(report).runFindings.length, 0);
+    assert.equal(nonceHits(report).windowFindings.length, 0);
+  });
+
+  it("the same two windows without an issuer pin report duplicate-ref as a warning", () => {
+    const { report } = runOf("same-ref", false);
+    const hits = nonceHits(report, "duplicate-ref");
+    assert.equal(hits.runFindings.length, 0, JSON.stringify(report.findings));
+    assert.equal(hits.windowFindings.length, 0, JSON.stringify(hits.windowFindings));
+    assert.equal(hits.windowWarnings.length, 0, JSON.stringify(hits.windowWarnings));
+    assert.equal(hits.runWarnings.length, 1, JSON.stringify(report.warnings));
+    assert.equal(hits.runWarnings[0]?.severity, "warn");
+    assert.equal(hits.runWarnings[0]?.id, "ref-same");
+    assert.match(hits.runWarnings[0]?.detail ?? "", /receipt ref ref-same appears 2 times/);
+    assert.equal(report.ok, true, JSON.stringify(report.windows.map((window) => window.findings)));
+    assert.equal(report.guarantee, "conditional");
+    assert.equal(nonceHits(report).runWarnings.length, 0);
+    assert.equal(nonceHits(report).windowWarnings.length, 0);
   });
 });

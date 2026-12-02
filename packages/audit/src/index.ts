@@ -4007,6 +4007,7 @@ export function auditWindows(input: WindowsInput): WindowsReport {
         summary: reportSummary,
         defaultProfile: SPEND_PROFILE,
         nonceClashes: findReceiptNonceClashes,
+        refClashes: findReceiptRefClashes,
         issuerPinUsable: (issuerTrust) =>
           issuerTrust !== undefined && pinnedKeys(issuerTrust.publicKeyPem).usable.length > 0,
       });

@@ -54,6 +54,56 @@ function openIndeterminate(t: TestContext, n: string, amount = "1") {
   return { session, path, keys: first.keys, policy };
 }
 
+/** A refused reservation, then the same nonce reserved again and left indeterminate. */
+function reservedAgainIndeterminate(t: TestContext, n: string, firstAt: number, againAt: number): CedulonSession {
+  const path = statePath(t);
+  const policy = {
+    ...new CedulonSession({ statePath: null }).engine.policy,
+    maxAmount: 10n,
+    maxCumulative: 10n,
+    maxPayments: 5,
+  };
+  const first = new CedulonSession({ statePath: path, policy });
+  const refused = first.submitExternal(spendArgs(n), new MockExternalRail("failed"), firstAt);
+  assert.equal(refused.ok, false);
+  assert.equal(!refused.ok && refused.reason, "rail-failed");
+  assert.throws(
+    () => first.submitExternal(spendArgs(n), new MockExternalRail("crash"), againAt),
+    /cedulon-rail-crash/,
+  );
+  const session = new CedulonSession({ statePath: path, keys: first.keys, policy });
+  assert.equal(foldedPhase(session, n), "indeterminate");
+  return session;
+}
+
+function probeExtract(
+  n: string,
+  windowStartMs: number,
+  windowEndMs: number,
+  timestamps: number[],
+): { extract: SignedRailExtract; railKeyPem: string } {
+  const rail = generateExtractKeys();
+  return {
+    extract: signRailExtract(
+      {
+        accountId: "probe-account",
+        railId: "probe-rail",
+        windowStartMs,
+        windowEndMs,
+        settlements: timestamps.map((timestampMs) => ({
+          ref: `x402-${n}`,
+          amount: "1",
+          currency: "USD",
+          timestampMs,
+        })),
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    ),
+    railKeyPem: rail.publicKeyPem,
+  };
+}
+
 describe("MUST-T12-4 re-submission does not return spending authority", () => {
   it("a failed re-submission stays indeterminate and returns rail-failed-unverified", (t) => {
     const n = nonce("failed");
@@ -125,6 +175,18 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     assert.equal(second.ok, false);
     if (second.ok) return;
     assert.equal(second.reason, "limit-cumulative");
+    // That spend still fails when the count was returned and the sum was not.
+    // A count limit of the one reserved payment refuses an amount that fits
+    // beside the reserved 6 only while that payment is still counted.
+    const counted = new CedulonSession({
+      statePath: path,
+      keys,
+      policy: { ...policy, maxPayments: 1 },
+    });
+    const third = counted.spend(spendArgs(nonce("disk-count"), "1"), NOW + 4);
+    assert.equal(third.ok, false, JSON.stringify(third));
+    if (third.ok) return;
+    assert.equal(third.reason, "velocity");
   });
 
   it("a verified extract with no row for the payment still releases it", (t) => {
@@ -178,6 +240,7 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     );
     const out = session.resolveIndeterminate(n, { extract, railKeyPem: rail.publicKeyPem }, t2 + 1);
     assert.equal(out.ok, true, JSON.stringify(out));
+    assert.equal("receipt" in out, true, JSON.stringify(out));
     if (!out.ok || !("receipt" in out)) return;
     assert.equal(out.receipt.claims.nonce, n);
     assert.equal(out.receipt.claims.x402PaymentRef, `x402-${n}`);
@@ -222,5 +285,44 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     assert.equal(second.ok, false);
     if (second.ok) return;
     assert.equal(second.reason, "limit-cumulative");
+  });
+
+  it("a row timestamped before a later reservation of the same nonce does not settle it", (t) => {
+    const n = nonce("oldrow");
+    const firstAt = NOW;
+    const againAt = NOW + 1_000;
+    const session = reservedAgainIndeterminate(t, n, firstAt, againAt);
+    const { extract, railKeyPem } = probeExtract(n, againAt, againAt + 50, [againAt - 1]);
+    const journalBefore = session.journal.length;
+    const out = session.resolveIndeterminate(n, { extract, railKeyPem }, againAt + 1);
+    assert.equal(out.ok, false, JSON.stringify(out));
+    if (out.ok) return;
+    assert.equal(out.reason, "evidence-mismatch");
+    assert.equal("receipt" in out, false, JSON.stringify(out));
+    assert.equal(session.journal.length, journalBefore);
+    assert.equal(foldedPhase(session, n), "indeterminate");
+    assert.equal(session.receipts.length, 0);
+    assert.equal(session.engine.store.usedNonces.has(n), true);
+    // 1 is still reserved against a cumulative limit of 10, so 10 fits only if that reserve had been returned.
+    const second = session.spend(spendArgs(nonce("oldrow-next"), "10"), againAt + 2);
+    assert.equal(second.ok, false);
+    if (second.ok) return;
+    assert.equal(second.reason, "limit-cumulative");
+  });
+
+  it("among rows named for the nonce, one timestamped at the new reserve settles it", (t) => {
+    const n = nonce("pickrow");
+    const firstAt = NOW;
+    const againAt = NOW + 1_000;
+    const session = reservedAgainIndeterminate(t, n, firstAt, againAt);
+    const { extract, railKeyPem } = probeExtract(n, againAt, againAt + 50, [firstAt, againAt]);
+    const out = session.resolveIndeterminate(n, { extract, railKeyPem }, againAt + 1);
+    assert.equal(out.ok && "receipt" in out, true, JSON.stringify(out));
+    if (!out.ok || !("receipt" in out)) return;
+    assert.equal(out.receipt.claims.timestampMs, againAt);
+    assert.equal(out.receipt.claims.nonce, n);
+    assert.equal(out.receipt.claims.outcome, "settled");
+    assert.equal(foldedPhase(session, n), "settled");
+    assert.equal(session.engine.store.usedNonces.has(n), true);
   });
 });

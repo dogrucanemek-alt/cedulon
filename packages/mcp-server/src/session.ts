@@ -444,8 +444,12 @@ export class CedulonSession {
 
   /**
    * Leave `indeterminate` only with authenticated extract evidence.
-   * A named row settles when the extract window covers at least one
-   * submission since the reserve. Absence returns the reserve only when
+   * A named row settles the current reservation when its timestamp is not
+   * before that reserve and the extract window covers at least one
+   * submission since the reserve. Amount and currency still have to match.
+   * A named row that is before that reserve is not absence: the call
+   * returns evidence-mismatch, with no receipt, no release and no journal
+   * row. Absence returns the reserve only when no row carries the name and
    * that window covers every such submission. A reversing-entry object
    * does not exist on the wire, so that branch is not implemented here.
    */
@@ -1122,7 +1126,11 @@ export class CedulonSession {
     const { windowStartMs, windowEndMs, settlements } = evidence.extract.body;
     const covered = (atMs: number) => atMs >= windowStartMs && atMs < windowEndMs;
     const ref = `x402-${nonce}`;
-    const hit = settlements.find((row) => row.ref === ref);
+    const reservedAt = this.reservedAtMs(nonce);
+    // Not before this reservation. Strict: the session and its policy have
+    // no clock-skew allowance for a rail timestamp against the issuer's
+    // reserve time, and the extract's clockSkewMs is not applied here.
+    const hit = settlements.find((row) => row.ref === ref && row.timestampMs >= reservedAt);
     if (hit) {
       // A named row is the rail's record of an attempt this window covers.
       // A later failed retry in another window does not hide that row.
@@ -1143,6 +1151,13 @@ export class CedulonSession {
         hit.timestampMs,
       );
       return receipt;
+    }
+    // A named row that is before this reserve does not qualify, and it is
+    // not proof the rail left this reservation unsettled. Amount and currency
+    // stay the check on a row that does qualify. Absence runs only when no
+    // row carries the name.
+    if (settlements.some((row) => row.ref === ref)) {
+      return { ok: false, reason: "evidence-mismatch" };
     }
     // Every attempt since the reserve may be the one the rail took; absence
     // is evidence only over a window that covers all of them.

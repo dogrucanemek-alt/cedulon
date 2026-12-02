@@ -3148,7 +3148,8 @@ the remaining case, a duplicate receipt for an edge settlement, is
 visible only to an audit that holds both bags. The nonce check of
 step 7 runs across the windows of that run, and a nonce whose settled
 receipts sit in more than one window is reported for the run on the
-same terms, including the shared-ref exception.
+same terms, including the shared-ref exception. The receipt ref check
+of step 7 runs across those windows too.
 
 | ID | Requirement |
 |---|---|
@@ -3654,7 +3655,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1312 cases, 4 skipped with a stated reason rather than passing
+  1316 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to

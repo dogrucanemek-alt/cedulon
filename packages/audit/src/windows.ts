@@ -43,6 +43,8 @@ export type WindowsDeps = {
   defaultProfile: { words: ProfileWords; codes: { rowWithoutRecord: string } };
   /** Same grouping as one window's audit, including the shared-ref skip. */
   nonceClashes: (receipts: SignedReceipt[]) => Finding[];
+  /** Receipt-level duplicate-ref, the same helper one window uses. */
+  refClashes: (receipts: SignedReceipt[]) => Finding[];
   /**
    * True when the issuer root holds a key the verifier can decode.
    * Same test the window walk uses.
@@ -149,6 +151,33 @@ function crossWindowNonceClashes(
   });
 }
 
+/**
+ * A receipt-level ref clash the per-window audits cannot see: the same
+ * grouping as `refClashes`, kept only when the settled receipts sit in more
+ * than one window. A group inside one window is that window's finding.
+ * One receipt object presented twice is two occurrences, the same rule the
+ * window walk uses: this list is not folded by object identity.
+ */
+function crossWindowRefClashes(
+  details: WindowDetail[],
+  refClashes: (receipts: SignedReceipt[]) => Finding[],
+): Finding[] {
+  const settled: Array<{ receipt: SignedReceipt; window: number }> = [];
+  details.forEach((detail, window) => {
+    for (const receipt of detail.clashReceipts) {
+      if (receipt.claims.outcome === "settled") settled.push({ receipt, window });
+    }
+  });
+  return refClashes(settled.map((item) => item.receipt)).filter((finding) => {
+    const windows = new Set<number>();
+    for (const item of settled) {
+      const ref = item.receipt.claims.x402PaymentRef;
+      if (ref !== null && ref === finding.id) windows.add(item.window);
+    }
+    return windows.size > 1;
+  });
+}
+
 export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsReport {
   const { auditDetailed } = deps;
   const findings: Array<Finding & { window?: number }> = [];
@@ -216,7 +245,15 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
 
   const runWarnings: Finding[] = [];
   const crossNonce = crossWindowNonceClashes(details, deps.nonceClashes);
-  if (crossNonce.length > 0) {
+  // The settlement-row check above already reports a ref counted for two
+  // receipts across an edge. Do not report that ref a second time.
+  const reportedRef = new Set(
+    findings.filter((finding) => finding.code === "duplicate-ref").map((finding) => finding.id),
+  );
+  const crossRef = crossWindowRefClashes(details, deps.refClashes).filter(
+    (finding) => !reportedRef.has(finding.id),
+  );
+  if (crossNonce.length > 0 || crossRef.length > 0) {
     let pinUsable = false;
     try {
       pinUsable = deps.issuerPinUsable(input.issuerTrust);
@@ -225,10 +262,11 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
       // replace the run with the safety net.
       pinUsable = false;
     }
+    const cross = [...crossNonce, ...crossRef];
     if (pinUsable) {
-      findings.push(...crossNonce);
+      findings.push(...cross);
     } else {
-      for (const clash of crossNonce) runWarnings.push({ ...clash, severity: "warn" });
+      for (const clash of cross) runWarnings.push({ ...clash, severity: "warn" });
     }
   }
 
