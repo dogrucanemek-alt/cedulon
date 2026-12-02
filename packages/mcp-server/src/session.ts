@@ -444,14 +444,18 @@ export class CedulonSession {
 
   /**
    * Leave `indeterminate` only with authenticated extract evidence.
-   * A named row settles the current reservation when its timestamp is not
-   * before that reserve and the extract window covers at least one
-   * submission since the reserve. Amount and currency still have to match.
-   * A named row that is before that reserve is not absence: the call
-   * returns evidence-mismatch, with no receipt, no release and no journal
-   * row. Absence returns the reserve only when no row carries the name and
-   * that window covers every such submission. A reversing-entry object
-   * does not exist on the wire, so that branch is not implemented here.
+   * A named row settles the current reservation when the extract window
+   * covers at least one submission since the reserve. Amount and currency
+   * still have to match. The timestamp is compared with the reserve only
+   * when this nonce has an earlier reservation (more than one `prepared`
+   * row). Then a named row settles only when its timestamp is not before
+   * that reserve, and a named row that is before it is not absence: the
+   * call returns evidence-mismatch, with no receipt, no release and no
+   * journal row. With no earlier reservation, any row named `x402-<nonce>`
+   * qualifies. Absence returns the reserve only when no row carries the
+   * name and that window covers every such submission. A reversing-entry
+   * object does not exist on the wire, so that branch is not implemented
+   * here.
    */
   resolveIndeterminate(
     nonce: string,
@@ -1127,10 +1131,15 @@ export class CedulonSession {
     const covered = (atMs: number) => atMs >= windowStartMs && atMs < windowEndMs;
     const ref = `x402-${nonce}`;
     const reservedAt = this.reservedAtMs(nonce);
-    // Not before this reservation. Strict: the session and its policy have
-    // no clock-skew allowance for a rail timestamp against the issuer's
-    // reserve time, and the extract's clockSkewMs is not applied here.
-    const hit = settlements.find((row) => row.ref === ref && row.timestampMs >= reservedAt);
+    // Before this reserve only when the nonce was reserved earlier. A first
+    // use has no prior attempt under this name, and a rail clock behind the
+    // issuer still names this reservation. When the rule applies it is
+    // strict: no clock-skew allowance, and the extract's clockSkewMs is not
+    // applied here.
+    const earlier = this.hasEarlierReservation(nonce);
+    const hit = settlements.find(
+      (row) => row.ref === ref && (!earlier || row.timestampMs >= reservedAt),
+    );
     if (hit) {
       // A named row is the rail's record of an attempt this window covers.
       // A later failed retry in another window does not hide that row.
@@ -1152,11 +1161,11 @@ export class CedulonSession {
       );
       return receipt;
     }
-    // A named row that is before this reserve does not qualify, and it is
-    // not proof the rail left this reservation unsettled. Amount and currency
-    // stay the check on a row that does qualify. Absence runs only when no
-    // row carries the name.
-    if (settlements.some((row) => row.ref === ref)) {
+    // With an earlier reservation, a named row before this reserve does not
+    // qualify, and it is not proof the rail left this reservation unsettled.
+    // Amount and currency stay the check on a row that does qualify. Absence
+    // runs only when no row carries the name.
+    if (earlier && settlements.some((row) => row.ref === ref)) {
       return { ok: false, reason: "evidence-mismatch" };
     }
     // Every attempt since the reserve may be the one the rail took; absence
@@ -1222,6 +1231,20 @@ export class CedulonSession {
 
   private foldedIntent(nonce: string): FoldedIntent | undefined {
     return foldJournal(this.journal).find((row) => row.nonce === nonce);
+  }
+
+  private hasEarlierReservation(nonce: string): boolean {
+    // More than one prepared row: this nonce was reserved, then reserved again.
+    let prepared = 0;
+    for (const entry of this.journal) {
+      if (entry.nonce === nonce && entry.phase === "prepared") {
+        prepared += 1;
+        if (prepared > 1) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private reservedAtMs(nonce: string): number {

@@ -310,6 +310,19 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     assert.equal(second.reason, "limit-cumulative");
   });
 
+  it("a first-use nonce settles on a named row one millisecond before the reserve", (t) => {
+    const n = nonce("firstms");
+    const { session } = openIndeterminate(t, n);
+    const { extract, railKeyPem } = probeExtract(n, NOW, NOW + 50, [NOW - 1]);
+    const out = session.resolveIndeterminate(n, { extract, railKeyPem }, NOW + 1);
+    assert.equal(out.ok && "receipt" in out, true, JSON.stringify(out));
+    if (!out.ok || !("receipt" in out)) return;
+    assert.equal(out.receipt.claims.timestampMs, NOW - 1);
+    assert.equal(out.receipt.claims.nonce, n);
+    assert.equal(out.receipt.claims.outcome, "settled");
+    assert.equal(foldedPhase(session, n), "settled");
+  });
+
   it("among rows named for the nonce, one timestamped at the new reserve settles it", (t) => {
     const n = nonce("pickrow");
     const firstAt = NOW;
