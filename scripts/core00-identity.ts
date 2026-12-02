@@ -19,6 +19,7 @@ export const MUST_ID = /MUST-T\d+-[\da-z]+/g;
 export const CORE_TABLE_T11 = ["MUST-T11-1", "MUST-T11-12"] as const;
 export const NEW_IN_CORE_00 = ["MUST-T6-7"] as const;
 export const NEW_IN_CHECKPOINT_01 = ["MUST-T11-20"] as const;
+export const NEW_IN_CORE_07 = ["MUST-T10-21"] as const;
 export const EXPECTED_MUST_COUNT = 92;
 
 export function tableDefinedIds(text: string): string[] {
@@ -63,9 +64,10 @@ function companionRevision(name: string): number {
 }
 
 function namedNewFor(names: FamilyDocs): readonly string[] {
-  return companionRevision(names.checkpoint) >= 1
-    ? [...NEW_IN_CORE_00, ...NEW_IN_CHECKPOINT_01]
-    : [...NEW_IN_CORE_00];
+  const ids: string[] = [...NEW_IN_CORE_00];
+  if (companionRevision(names.checkpoint) >= 1) ids.push(...NEW_IN_CHECKPOINT_01);
+  if (companionRevision(names.core) >= 7) ids.push(...NEW_IN_CORE_07);
+  return ids;
 }
 
 function reportFamilyIdentitiesNamed(
@@ -185,6 +187,13 @@ export function livingFamilyFailures(
       ids: NEW_IN_CHECKPOINT_01,
       document: names.checkpoint,
       list: "NEW_IN_CHECKPOINT_01",
+    });
+  }
+  if (companionRevision(names.core) >= 7) {
+    promised.push({
+      ids: NEW_IN_CORE_07,
+      document: names.core,
+      list: "NEW_IN_CORE_07",
     });
   }
   return collectIdentityFailures(report, names, new Set(), promised, undefined);

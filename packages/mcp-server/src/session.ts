@@ -1010,6 +1010,8 @@ export class CedulonSession {
         return { ok: false, reason: "state-io" };
       }
       if (result === "failed") {
+        // MUST-T12-2: the rail answered before the record was lost, so the
+        // payment never became indeterminate and the reserve is returned.
         this.engine.release(args.nonce, BigInt(args.amount), this.reservedAtMs(args.nonce));
         this.appendJournal({ ...row, phase: "failed", atMs: nowMs });
         this.save();
@@ -1091,10 +1093,11 @@ export class CedulonSession {
       return { ok: false, reason: "state-io" };
     }
     if (result === "failed") {
-      this.engine.release(folded.nonce, BigInt(folded.amount), this.reservedAtMs(folded.nonce));
-      this.appendJournal({ ...row, phase: "failed", atMs: nowMs });
-      this.save();
-      return { ok: false, reason: "rail-failed" };
+      // MUST-T12-4: a plain "failed" from a rail the issuer does not control
+      // is not authenticated evidence. The payment stays indeterminate and
+      // the authority to spend is not returned.
+      this.markIndeterminate(row, nowMs);
+      return { ok: false, reason: "rail-failed-unverified" };
     }
     return this.recordExternalSettled(row, nowMs, nowMs);
   }

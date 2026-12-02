@@ -110,6 +110,7 @@
             "checkpoint-total-mismatch",
             "checkpoint-head-mismatch",
             "duplicate-ref",
+            "duplicate-nonce",
             "settlement-mismatch",
             "equivocation",
             "window-coverage",
