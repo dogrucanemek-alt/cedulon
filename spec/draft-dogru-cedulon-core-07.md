@@ -2178,7 +2178,7 @@ algorithm's):
 | yes | yes | attested; a carried key other than the verifying one is `carried-key-mismatch`, a warning, and does not move the receipt |
 | yes | no | excluded from the attested set; still walked and named in step 6 (`receipt-chain-break`, signature-failed detail); its settlement stays uncovered in step 8. This includes an object whose `kid` names one pinned key and whose signature verifies only under another: the other key is not tried. A checkpoint has no chain walk to be named in, so it is reported as `issuer-key-mismatch` on this row as well as the next, and the window it would have covered is reported uncovered |
 | no | no, or not asked: a `kid` that names no pinned key routes to none, so a pinned key its signature would verify under is not tried | `issuer-key-mismatch`; excluded; its settlement stays uncovered in step 8 (`MUST-T4-9`, `MUST-T4-10`) |
-| no pin held | no pin to verify under | no comparison against a key the verifier holds happens, and the keys the objects carry are not a fallback for one (`MUST-T4-11`); each signature is still checked against the key its own object carries ({{presentation}}), which establishes that the object is internally consistent and nothing about who signed it, so a broken signature is still named (`receipt-chain-break`, `checkpoint-total-mismatch`) while two different issuers cannot be told apart; receipts are presented-unattested, the verifier reports `unauthenticated-issuer`, and the two findings that charge a party rather than describe the submission - `duplicate-ref` (step 7) and `manifest-terms-mismatch` (step 4) - take the two-branch severity of `MUST-T8-9`: they are reported as warnings and do not by themselves fail the audit. Every other finding keeps its severity, so a finding the extract founds, such as `settlement-mismatch` in step 9, still fails it |
+| no pin held | no pin to verify under | no comparison against a key the verifier holds happens, and the keys the objects carry are not a fallback for one (`MUST-T4-11`); each signature is still checked against the key its own object carries ({{presentation}}), which establishes that the object is internally consistent and nothing about who signed it, so a broken signature is still named (`receipt-chain-break`, `checkpoint-total-mismatch`) while two different issuers cannot be told apart; receipts are presented-unattested, the verifier reports `unauthenticated-issuer`, and the three findings that charge a party rather than describe the submission - `duplicate-ref` (step 7), `duplicate-nonce` (step 7), and `manifest-terms-mismatch` (step 4) - take the two-branch severity of `MUST-T8-9`: they are reported as warnings and do not by themselves fail the audit. Every other finding keeps its severity, so a finding the extract founds, such as `settlement-mismatch` in step 9, still fails it |
 
 A verifier MUST accept an issuer root that is a set of keys rather
 than a single key (`MUST-T4-12`), so that a key rotation mid-window
@@ -2325,12 +2325,13 @@ conditions computed across the submitted set - two receipts claiming
 one settlement reference, for instance - cannot be attributed to
 anyone and are reported as conditions of the submission rather than
 as failures of a party; the finding stands, only its attribution
-changes. Two findings change severity with it, `duplicate-ref` and
-`manifest-terms-mismatch`: without a usable issuer key they are
-warnings and do not by themselves fail the audit (the last row of the
-table in {{issuer-root}}). A finding the extract founds keeps its
-severity: two receipts claiming one reference still fail the audit
-in step 9 when the receipted total differs from the settled total.
+changes. Three findings change severity with it, `duplicate-ref`,
+`duplicate-nonce`, and `manifest-terms-mismatch`: without a usable
+issuer key they are warnings and do not by themselves fail the audit
+(the last row of the table in {{issuer-root}}). A finding the extract
+founds keeps its severity: two receipts claiming one reference still
+fail the audit in step 9 when the receipted total differs from the
+settled total.
 
 # Reconciliation {#reconciliation}
 
@@ -3144,7 +3145,10 @@ a `ref` that a receipt in the adjacent window's bag already used; the
 facing-band rule of step 5 keeps an adjacent extract from carrying a
 receipt through a settlement that window reconciles for itself, and
 the remaining case, a duplicate receipt for an edge settlement, is
-visible only to an audit that holds both bags.
+visible only to an audit that holds both bags. The nonce check of
+step 7 runs across the windows of that run, and a nonce whose settled
+receipts sit in more than one window is reported for the run on the
+same terms, including the shared-ref exception.
 
 | ID | Requirement |
 |---|---|
@@ -3168,7 +3172,7 @@ visible only to an audit that holds both bags.
 | MUST-T10-18 | A verifier that supplies a rail pin but has not stated the account or the rail under audit MUST emit `unstated-audit-scope` and MUST treat the guarantee as conditional; with no rail pin at all the condition reported is `unauthenticated-extract`. |
 | MUST-T10-19 | A report MUST name the account, rail and window the extract declared, in the printed report, in the finding object it returns, and in every other structure the implementation returns for that audit, a tool result or an export included. Where no extract was presented there is no declared population, and the structure names none. This requirement governs what the report names; it does not suspend step 8, which still reports every settled receipt that has no extract row. |
 | MUST-T10-20 | Where a stated rail pin refuses the presented extract and the verifier reports `extract-key-mismatch`, the verifier MUST NOT read a settlement finding out of that document's body: not a mismatch against a receipt, not money reported as unaccounted for, and not a receipt left unmatched by rows the refused document omits. The verifier MUST report `settlement-comparison-skipped` in the same result. A pinned key the verifier cannot decode is `trust-key-unreadable` and is not a refusal of the document, so it does not reach this requirement. |
-| MUST-T10-21 | A nonce that appears on more than one settled receipt of the issuer MUST be reported as `duplicate-nonce`. |
+| MUST-T10-21 | A nonce that appears on more than one settled receipt of the issuer MUST be reported as `duplicate-nonce`, except where those receipts also share one ref and `duplicate-ref` already reports them. |
 
 In MUST-T10-4, a completeness finding that makes the audit fail is
 distinct from a warning that only makes the guarantee conditional.
@@ -3512,7 +3516,7 @@ The codes of Appendix B are the core algorithm's.
 
 # Changes since -06 {#changes-06}
 
-- The re-submission of an indeterminate payment no longer releases the nonce or the allowance when the rail answers "failed". The payment stays indeterminate until a verified rail extract resolves it (`MUST-T12-4`).
+- The re-submission of an indeterminate payment no longer releases the nonce or the allowance when the rail answers "failed". The payment stays indeterminate until a verified rail extract resolves it, or a later idempotent retry answers "settled" and the receipt is recorded (`MUST-T12-4`).
 - A nonce that appears on more than one settled receipt of the issuer is reported as `duplicate-nonce` (`MUST-T10-21`). The check runs with the repeated-ref check, before the time sieve. Receipts that also share one ref are reported only as `duplicate-ref`.
 - The coverage statement in -06 said every requirement added in the posted series was covered red-then-green, with the reversal branch of `MUST-T12-4` as the one exception. That sentence was wrong: the -06 tree's re-submission path released a payment in doubt when the rail answered "failed".
 
@@ -3609,7 +3613,8 @@ Coverage:
   red-then-green case written before the text. The -06 tree's
   re-submission path released a payment in doubt when the rail answered
   "failed", contrary to `MUST-T12-4`. This revision's tree keeps that
-  payment indeterminate until verified extract evidence resolves it. The
+  payment indeterminate until verified extract evidence resolves it, or a
+  later idempotent retry answers "settled" and records the receipt. The
   reversal branch is still specified and not executed.
   `MUST-T6-7` and `MUST-T10-21` are the requirements this document
   adds beyond that series. `MUST-T6-7` is covered on the x402 adapter
@@ -3649,7 +3654,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1304 cases, 4 skipped with a stated reason rather than passing
+  1312 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to

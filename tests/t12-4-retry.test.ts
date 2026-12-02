@@ -106,7 +106,7 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
 
   it("a second session on the same state file still sees the payment indeterminate", (t) => {
     const n = nonce("disk");
-    const { session, path, keys, policy } = openIndeterminate(t, n);
+    const { session, path, keys, policy } = openIndeterminate(t, n, "6");
     const out = session.retryIndeterminate(
       n,
       new MockExternalRail("failed", { idempotentSubmit: true }),
@@ -120,6 +120,11 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     assert.equal(again.ok, false);
     if (again.ok) return;
     assert.equal(again.reason, "replay-nonce");
+    // 6 is still reserved after the reopen, so 5 fits only if that reserve had been returned.
+    const second = restarted.spend(spendArgs(nonce("disk-next"), "5"), NOW + 3);
+    assert.equal(second.ok, false);
+    if (second.ok) return;
+    assert.equal(second.reason, "limit-cumulative");
   });
 
   it("a verified extract with no row for the payment still releases it", (t) => {
@@ -146,5 +151,76 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     assert.equal(foldedPhase(session, n), "failed");
     assert.equal(session.engine.store.usedNonces.has(n), false);
     assert.equal(session.spend(spendArgs(n), NOW + 2).ok, true);
+  });
+
+  it("an extract covering the first submission settles after a failed retry in a later window", (t) => {
+    const n = nonce("earlier");
+    const t1 = NOW;
+    const t2 = NOW + 100;
+    const { session } = openIndeterminate(t, n);
+    const failed = session.retryIndeterminate(
+      n,
+      new MockExternalRail("failed", { idempotentSubmit: true }),
+      t2,
+    );
+    assert.equal(failed.ok, false);
+    const rail = generateExtractKeys();
+    const extract: SignedRailExtract = signRailExtract(
+      {
+        accountId: "probe-account",
+        railId: "probe-rail",
+        windowStartMs: t1,
+        windowEndMs: t1 + 50,
+        settlements: [{ ref: `x402-${n}`, amount: "1", currency: "USD", timestampMs: t1 + 1 }],
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+    const out = session.resolveIndeterminate(n, { extract, railKeyPem: rail.publicKeyPem }, t2 + 1);
+    assert.equal(out.ok, true, JSON.stringify(out));
+    if (!out.ok || !("receipt" in out)) return;
+    assert.equal(out.receipt.claims.nonce, n);
+    assert.equal(out.receipt.claims.x402PaymentRef, `x402-${n}`);
+    assert.equal(out.receipt.claims.outcome, "settled");
+    assert.equal(out.receipt.claims.amount, "1");
+    assert.equal(foldedPhase(session, n), "settled");
+    assert.equal(session.receipts.length, 1);
+    assert.equal(session.engine.store.usedNonces.has(n), true);
+  });
+
+  it("an extract covering only the failed retry, with no row, leaves the payment indeterminate", (t) => {
+    const n = nonce("later");
+    const t2 = NOW + 100;
+    const { session } = openIndeterminate(t, n, "6");
+    const failed = session.retryIndeterminate(
+      n,
+      new MockExternalRail("failed", { idempotentSubmit: true }),
+      t2,
+    );
+    assert.equal(failed.ok, false);
+    const rail = generateExtractKeys();
+    const extract: SignedRailExtract = signRailExtract(
+      {
+        accountId: "probe-account",
+        railId: "probe-rail",
+        windowStartMs: t2,
+        windowEndMs: t2 + 50,
+        settlements: [],
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+    const out = session.resolveIndeterminate(n, { extract, railKeyPem: rail.publicKeyPem }, t2 + 1);
+    assert.equal(out.ok, false, JSON.stringify(out));
+    if (out.ok) return;
+    assert.equal(out.reason, "window-not-covering");
+    assert.equal(foldedPhase(session, n), "indeterminate");
+    assert.equal(session.journal.some((entry) => entry.nonce === n && entry.phase === "failed"), false);
+    assert.equal(session.receipts.length, 0);
+    assert.equal(session.engine.store.usedNonces.has(n), true);
+    const second = session.spend(spendArgs(nonce("later-next"), "5"), t2 + 2);
+    assert.equal(second.ok, false);
+    if (second.ok) return;
+    assert.equal(second.reason, "limit-cumulative");
   });
 });

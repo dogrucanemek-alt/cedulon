@@ -444,9 +444,10 @@ export class CedulonSession {
 
   /**
    * Leave `indeterminate` only with authenticated extract evidence.
-   * Presence of a matching row settles late; authenticated full-window
-   * absence returns the reserve. A reversing-entry object does not exist
-   * on the wire, so that branch is not implemented here.
+   * A named row settles when the extract window covers at least one
+   * submission since the reserve. Absence returns the reserve only when
+   * that window covers every such submission. A reversing-entry object
+   * does not exist on the wire, so that branch is not implemented here.
    */
   resolveIndeterminate(
     nonce: string,
@@ -1114,17 +1115,20 @@ export class CedulonSession {
     if (!verifyRailExtract(evidence.extract, evidence.railKeyPem)) {
       return { ok: false, reason: "evidence-unverified" };
     }
-    const submittedAt = this.lastSubmittedAtMs(nonce);
-    if (submittedAt === null) {
+    const times = this.submittedTimesSinceReserve(nonce);
+    if (times.length === 0) {
       return { ok: false, reason: "not-indeterminate" };
     }
     const { windowStartMs, windowEndMs, settlements } = evidence.extract.body;
-    if (submittedAt < windowStartMs || submittedAt >= windowEndMs) {
-      return { ok: false, reason: "window-not-covering" };
-    }
+    const covered = (atMs: number) => atMs >= windowStartMs && atMs < windowEndMs;
     const ref = `x402-${nonce}`;
     const hit = settlements.find((row) => row.ref === ref);
     if (hit) {
+      // A named row is the rail's record of an attempt this window covers.
+      // A later failed retry in another window does not hide that row.
+      if (!times.some(covered)) {
+        return { ok: false, reason: "window-not-covering" };
+      }
       if (hit.amount !== folded.amount || hit.currency !== folded.currency) {
         return { ok: false, reason: "evidence-mismatch" };
       }
@@ -1142,8 +1146,8 @@ export class CedulonSession {
     }
     // Every attempt since the reserve may be the one the rail took; absence
     // is evidence only over a window that covers all of them.
-    for (const t of this.submittedTimesSinceReserve(nonce)) {
-      if (t < windowStartMs || t >= windowEndMs) {
+    for (const t of times) {
+      if (!covered(t)) {
         return { ok: false, reason: "window-not-covering" };
       }
     }
@@ -1216,16 +1220,6 @@ export class CedulonSession {
       }
     }
     return Number.NEGATIVE_INFINITY;
-  }
-
-  private lastSubmittedAtMs(nonce: string): number | null {
-    let at: number | null = null;
-    for (const entry of this.journal) {
-      if (entry.nonce === nonce && entry.phase === "submitted") {
-        at = entry.atMs;
-      }
-    }
-    return at;
   }
 
   private submittedTimesSinceReserve(nonce: string): number[] {

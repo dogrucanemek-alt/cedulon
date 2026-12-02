@@ -418,6 +418,11 @@ type AuditDetailed = {
   /** Refs of rows this window paired by name with one of its own receipts. */
   matched: string[];
   /**
+   * The receipts the nonce and ref clash walked. A run of windows groups
+   * these to see a nonce that no single window holds twice.
+   */
+  clashReceipts: SignedReceipt[];
+  /**
    * The highest-epoch checkpoint in the coverage set (issuer-root attested, or
    * the pinless working set when no issuer key was stated). What the next
    * window anchors on; undefined when a stated pin attested nothing.
@@ -1911,6 +1916,7 @@ function safetyNetDetailed(): AuditDetailed {
     carried: [],
     deferredRows: [],
     matched: [],
+    clashReceipts: [],
   };
 }
 
@@ -1924,6 +1930,7 @@ function safetyNetWindowsReport(): WindowsReport {
     summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
     windows: [],
     findings,
+    warnings: [],
     resolved: 0,
   };
 }
@@ -3220,6 +3227,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     carried,
     deferredRows,
     matched,
+    clashReceipts: clashSet,
     lastAttestedCheckpoint: coverageCheckpoints.reduce<SignedCheckpoint | undefined>(
       (last, cp) => (last === undefined || cp.claims.epoch > last.claims.epoch ? cp : last),
       undefined,
@@ -3998,6 +4006,9 @@ export function auditWindows(input: WindowsInput): WindowsReport {
         guarantee: reportGuarantee,
         summary: reportSummary,
         defaultProfile: SPEND_PROFILE,
+        nonceClashes: findReceiptNonceClashes,
+        issuerPinUsable: (issuerTrust) =>
+          issuerTrust !== undefined && pinnedKeys(issuerTrust.publicKeyPem).usable.length > 0,
       });
       // Each window walk checks the run-level collection it is handed; a run
       // with no window never reaches a walk, so the run checks it as well.
