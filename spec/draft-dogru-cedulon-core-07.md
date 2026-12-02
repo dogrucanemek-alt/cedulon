@@ -3611,11 +3611,14 @@ Coverage:
   "failed", contrary to `MUST-T12-4`. This revision's tree keeps that
   payment indeterminate until verified extract evidence resolves it. The
   reversal branch is still specified and not executed.
-  `MUST-T6-7`, the one requirement this document adds beyond that
-  series, is covered on the x402 adapter settle path: consumption and
-  the receipt stamp use the same clock value; the suite asserts the
-  boundary and one millisecond past it, and the refusal name is
-  `decision-expired`. The escrow role, reversal, refund and partial settlement
+  `MUST-T6-7` and `MUST-T10-21` are the requirements this document
+  adds beyond that series. `MUST-T6-7` is covered on the x402 adapter
+  settle path: consumption and the receipt stamp use the same clock
+  value; the suite asserts the boundary and one millisecond past it,
+  and the refusal name is `decision-expired`. `MUST-T10-21` is covered
+  by `tests/audit-duplicate-nonce.test.ts`, red on the -06 tree and
+  green on this one.
+  The escrow role, reversal, refund and partial settlement
   are not implemented. The witness used in the suite is the in-process log
   that `MAY-T11-6` permits, a Merkle tree that issues inclusion
   proofs; tier 2 of {{CEDULON-CHECKPOINT}} (The transparency witness) is exercised against it red-then-green,
