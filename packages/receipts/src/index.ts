@@ -300,6 +300,9 @@ export function signReceiptCose(
   publicKeyPem?: string,
 ): SignedReceipt {
   const signer = asSigner(key, publicKeyPem);
+  if (!isUintClaim(claims.timestampMs)) {
+    throw new Error("malformed-timestampMs");
+  }
   return prepareReceipt(claims, claimsToCbor(claims), signer);
 }
 

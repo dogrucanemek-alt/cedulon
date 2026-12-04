@@ -3,11 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"regexp"
-	"sort"
-	"strings"
 )
 
 // Presented-claim checks follow packages/receipts and packages/checkpoint.
@@ -18,22 +15,23 @@ const nonceMinBytes = 16
 
 var hashText = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func checkPresented(role string, nested nestedJSON, payload []byte) error {
-	if nested.Encoding != "cose" {
+func checkPresented(role string, nested *jsonObject, payload []byte) error {
+	enc, ok := nested.get("encoding")
+	if !ok || enc.kind != jsStr || enc.s != "cose" {
 		if role == "checkpoint" {
 			return errors.New("checkpoint-encoding")
 		}
 		return errors.New("receipt-encoding")
 	}
-	presented, err := claimsObject(nested.Claims)
-	if err != nil {
-		return err
+	presented, ok := nested.get("claims")
+	if !ok || presented.kind != jsObj {
+		return errors.New("claims")
 	}
 	if role == "checkpoint" {
-		if err := hashOK(presented, "chainHeadHash", true); err != nil {
+		if err := hashOK(presented.obj, "chainHeadHash", true); err != nil {
 			return err
 		}
-		if err := hashOK(presented, "prevCheckpointHash", true); err != nil {
+		if err := hashOK(presented.obj, "prevCheckpointHash", true); err != nil {
 			return err
 		}
 		decoded, err := checkpointObject(payload)
@@ -45,16 +43,16 @@ func checkPresented(role string, nested nestedJSON, payload []byte) error {
 	if role != "receipt" {
 		return errors.New("role")
 	}
-	if err := noManifestOK(presented); err != nil {
+	if err := noManifestOK(presented.obj); err != nil {
 		return err
 	}
-	if err := hashOK(presented, "policyHash", false); err != nil {
+	if err := hashOK(presented.obj, "policyHash", false); err != nil {
 		return err
 	}
-	if err := hashOK(presented, "manifestHash", true); err != nil {
+	if err := hashOK(presented.obj, "manifestHash", true); err != nil {
 		return err
 	}
-	if err := hashOK(presented, "prevReceiptHash", true); err != nil {
+	if err := hashOK(presented.obj, "prevReceiptHash", true); err != nil {
 		return err
 	}
 	decoded, err := receiptObject(payload)
@@ -82,41 +80,24 @@ func signatureCopy(presented string, sig []byte) error {
 	return nil
 }
 
-func claimsObject(raw json.RawMessage) (map[string]any, error) {
-	if len(raw) == 0 {
-		return nil, errors.New("claims")
-	}
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, errors.New("claims")
-	}
-	object, ok := value.(map[string]any)
-	if !ok {
-		return nil, errors.New("claims")
-	}
-	return object, nil
-}
-
-func noManifestOK(m map[string]any) error {
-	flag, has := m["noManifest"]
-	boolean, ok := flag.(bool)
-	if !has || !ok {
+func noManifestOK(m *jsonObject) error {
+	flag, has := m.get("noManifest")
+	if !has || flag.kind != jsBool {
 		return errors.New("no-manifest")
 	}
-	manifest, hasManifest := m["manifestHash"]
-	if boolean != (hasManifest && manifest == nil) {
+	manifest, hasManifest := m.get("manifestHash")
+	if flag.b != (hasManifest && manifest.kind == jsNull) {
 		return errors.New("no-manifest")
 	}
 	return nil
 }
 
-func hashOK(m map[string]any, field string, nullable bool) error {
-	value, has := m[field]
-	if has && value == nil && nullable {
+func hashOK(m *jsonObject, field string, nullable bool) error {
+	value, has := m.get(field)
+	if has && value.kind == jsNull && nullable {
 		return nil
 	}
-	text, isText := value.(string)
-	if has && isText && hashText.MatchString(text) {
+	if has && value.kind == jsStr && hashText.MatchString(value.s) {
 		return nil
 	}
 	return errors.New(malformedHash(field))
@@ -311,75 +292,14 @@ func needTotals(m cborVal, key int64) (any, error) {
 	return out, nil
 }
 
-func sameJCS(decoded map[string]any, presented map[string]any) bool {
-	left, err := jcs(decoded)
+func sameJCS(decoded map[string]any, presented jsVal) bool {
+	left, err := canon(anyToJS(decoded))
 	if err != nil {
 		return false
 	}
-	right, err := jcs(presented)
+	right, err := canon(presented)
 	if err != nil {
 		return false
 	}
 	return left == right
-}
-
-func jcs(v any) (string, error) {
-	var b strings.Builder
-	if err := writeJCS(&b, v); err != nil {
-		return "", err
-	}
-	return b.String(), nil
-}
-
-func writeJCS(b *strings.Builder, v any) error {
-	if v == nil {
-		b.WriteString("null")
-		return nil
-	}
-	switch t := v.(type) {
-	case bool, string, float64:
-		raw, err := json.Marshal(t)
-		if err != nil {
-			return err
-		}
-		b.Write(raw)
-		return nil
-	case map[string]any:
-		keys := make([]string, 0, len(t))
-		for key := range t {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		b.WriteByte('{')
-		for i, key := range keys {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			raw, err := json.Marshal(key)
-			if err != nil {
-				return err
-			}
-			b.Write(raw)
-			b.WriteByte(':')
-			if err := writeJCS(b, t[key]); err != nil {
-				return err
-			}
-		}
-		b.WriteByte('}')
-		return nil
-	case []any:
-		b.WriteByte('[')
-		for i, item := range t {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			if err := writeJCS(b, item); err != nil {
-				return err
-			}
-		}
-		b.WriteByte(']')
-		return nil
-	default:
-		return errors.New("claims")
-	}
 }

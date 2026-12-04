@@ -56,13 +56,6 @@ type receiptJSON struct {
 	CoseHex      string        `json:"coseHex"`
 }
 
-type nestedJSON struct {
-	Claims    json.RawMessage `json:"claims"`
-	Signature string          `json:"signature"`
-	Encoding  string          `json:"encoding"`
-	CoseHex   string          `json:"coseHex"`
-}
-
 // hybridVersion accepts the JSON number 1 and 1.0. Node parses both as 1.
 type hybridVersion int
 
@@ -457,12 +450,13 @@ func provenance(edSPKI, pqSPKI []byte) string {
 		"`hybrid` or add a member. `neg-crit-unknown.json` is a valid",
 		"signature whose crit names label 99. `crit-content-type.json` is a",
 		"positive receipt: both protected headers carry crit [3], which Node",
-		"accepts. `hybrid-one-point-zero.json` is that positive receipt with",
-		"the JSON number 1.0. `neg-claims-amount.json` changes the presented",
+		"accepts. `hybrid-one-point-zero.json` is `go-hybrid-receipt.json`",
+		"with the JSON number 1.0. `neg-claims-amount.json` changes the presented",
 		"amount. `neg-receipt-encoding.json` sets encoding to json.",
 		"`neg-signature-copy.json` changes the base64 signature copy.",
 		"`neg-checkpoint-claims.json` changes the presented receiptCount.",
-		"`neg-pq-hex-too-long.json` carries 131074 hex characters.",
+		"`neg-pq-hex-too-long.json` carries 131074 characters that are not hex,",
+		"so the character cap refuses it before a CBOR size check.",
 		"`neg-outer-evidence.json` adds a valid evidence member to the wrapper.",
 		"`neg-spki-bound-pins.json` prefixes the Ed25519 PEM with 4096 `#`",
 		"characters. Expected Node refusals are the `expected` member when",
@@ -561,23 +555,27 @@ func verifyFiles(receiptPath, pinsPath, role string) error {
 }
 
 func verifyRaw(receiptRaw []byte, pins pinsJSON, role string) error {
-	body, nested, err := loadHybrid(receiptRaw, role)
+	pqText, nested, err := loadHybrid(receiptRaw, role)
 	if err != nil {
 		return err
 	}
-	classic, err := decodeHexField(nested.CoseHex, "classic-hex-too-long")
+	coseText, ok := nested.get("coseHex")
+	if !ok || coseText.kind != jsStr || coseText.s == "" {
+		return errors.New("classic-hex-absent")
+	}
+	classic, err := decodeHexField(coseText.s, "classic-hex-too-long")
 	if err != nil {
 		return err
 	}
-	pq, err := decodeHexField(body.PqCoseHex, "pq-hex-too-long")
+	pq, err := decodeHexField(pqText, "pq-hex-too-long")
 	if err != nil {
 		return err
 	}
-	edDER, err := spkiFromPEM(pins.Ed25519SpkiPem)
+	edDER, err := spkiFromPEM(pins.Ed25519SpkiPem, "ed25519")
 	if err != nil {
 		return err
 	}
-	pqDER, err := spkiFromPEM(pins.MlDsa87SpkiPem)
+	pqDER, err := spkiFromPEM(pins.MlDsa87SpkiPem, "ml-dsa-87")
 	if err != nil {
 		return err
 	}
@@ -608,84 +606,40 @@ func verifyRaw(receiptRaw []byte, pins pinsJSON, role string) error {
 		return err
 	}
 	if role == "receipt" {
-		return signatureCopy(nested.Signature, opened.signature)
+		sig, ok := nested.get("signature")
+		if !ok || sig.kind != jsStr {
+			return errors.New("signature-copy")
+		}
+		return signatureCopy(sig.s, opened.signature)
 	}
 	return nil
 }
 
-func loadHybrid(raw []byte, role string) (hybridJSON, nestedJSON, error) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
-		return hybridJSON{}, nestedJSON{}, err
+func loadHybrid(raw []byte, role string) (string, *jsonObject, error) {
+	root, err := parseJSON(raw)
+	if err != nil || root.kind != jsObj {
+		return "", nil, errors.New("presented")
 	}
-	bodyRaw := json.RawMessage(raw)
-	// A vector file has evidence and no hybrid member. A hybrid wrapper that
-	// also carries evidence is checked as itself; the inner object is not a bypass.
-	if _, hasHybrid := top["hybrid"]; !hasHybrid {
-		if ev, ok := top["evidence"]; ok {
-			bodyRaw = ev
-		}
+	doc := presentedValue(root)
+	if doc.kind != jsObj {
+		return "", nil, errors.New("presented")
 	}
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(bodyRaw, &obj); err != nil {
-		return hybridJSON{}, nestedJSON{}, err
+	if err := checkWrapper(doc.obj, role); err != nil {
+		return "", nil, err
 	}
-	if err := checkWrapper(obj, role); err != nil {
-		return hybridJSON{}, nestedJSON{}, err
+	roleKey, _, err := roleNames(role)
+	if err != nil {
+		return "", nil, err
 	}
-	var body hybridJSON
-	if err := json.Unmarshal(bodyRaw, &body); err != nil {
-		return hybridJSON{}, nestedJSON{}, err
+	pq, ok := doc.obj.get("pqCoseHex")
+	if !ok || pq.kind != jsStr {
+		return "", nil, errors.New("pq-hex-type")
 	}
-	roleKey := "receipt"
-	if role == "checkpoint" {
-		roleKey = "checkpoint"
-	} else if role != "receipt" {
-		return hybridJSON{}, nestedJSON{}, errors.New("role")
+	nested, ok := doc.obj.get(roleKey)
+	if !ok || nested.kind != jsObj {
+		return "", nil, errors.New("wrapper-role")
 	}
-	var nested nestedJSON
-	if err := json.Unmarshal(obj[roleKey], &nested); err != nil {
-		return hybridJSON{}, nestedJSON{}, err
-	}
-	return body, nested, nil
-}
-
-func checkWrapper(obj map[string]json.RawMessage, role string) error {
-	roleKey := "receipt"
-	if role == "checkpoint" {
-		roleKey = "checkpoint"
-	} else if role != "receipt" {
-		return errors.New("role")
-	}
-	rawHybrid, ok := obj["hybrid"]
-	if !ok {
-		return errors.New("wrapper-members")
-	}
-	var hybrid any
-	if err := json.Unmarshal(rawHybrid, &hybrid); err != nil {
-		return errors.New("wrapper-version")
-	}
-	num, ok := hybrid.(float64)
-	if !ok || num != 1 {
-		return errors.New("wrapper-version")
-	}
-	allowed := map[string]struct{}{
-		"hybrid":    {},
-		roleKey:     {},
-		"pqCoseHex": {},
-	}
-	for key := range obj {
-		if _, ok := allowed[key]; !ok {
-			return errors.New("wrapper-members")
-		}
-	}
-	if _, ok := obj[roleKey]; !ok {
-		return errors.New("wrapper-members")
-	}
-	if _, ok := obj["pqCoseHex"]; !ok {
-		return errors.New("wrapper-members")
-	}
-	return nil
+	return pq.s, nested.obj, nil
 }
 
 func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.PrivateKey, edRaw ed25519.PublicKey, edSPKI, spki87, payload []byte, claims receiptClaims, pins pinsJSON, classic, pq []byte, hybrid hybridJSON, receipt receiptJSON) error {
@@ -881,7 +835,7 @@ func writePresentedVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Priv
 		return err
 	}
 	long := hybrid
-	long.PqCoseHex = strings.Repeat("a", hybridHexMax+2)
+	long.PqCoseHex = strings.Repeat("g", hybridHexMax+2)
 	if len(long.PqCoseHex) != 131074 {
 		return fmt.Errorf("hex length %d", len(long.PqCoseHex))
 	}

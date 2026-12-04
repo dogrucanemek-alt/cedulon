@@ -41,6 +41,7 @@ import {
   receiptHash,
   scittAnchorStub,
   signHybridReceipt,
+  signReceiptCose,
   signReceiptUnchecked,
   verifyCounterSignature,
   verifyHybridReceipt,
@@ -179,7 +180,11 @@ describe("Go hybrid vector", () => {
     for (const name of names) {
       const file = readJson(`${name}.json`) as { expected: { code: string; detail: string }; evidence: unknown };
       if (name === "neg-pq-hex-too-long") {
-        assert.equal((file.evidence as { pqCoseHex: string }).pqCoseHex.length, 131_074);
+        const hex = (file.evidence as { pqCoseHex: string }).pqCoseHex;
+        assert.equal(hex.length, 131_074);
+        // A string of `a` is also past the CBOR byte cap. A non-hex string of
+        // this length can only be refused by the character cap.
+        assert.equal(/^[0-9a-f]+$/.test(hex), false);
       }
       const result: HybridVerifyResult =
         name === "neg-checkpoint-claims"
@@ -219,6 +224,22 @@ describe("Go hybrid vector", () => {
     const raw = readFileSync(join(PQ_V1, "hybrid-one-point-zero.json"), "utf8");
     assert.match(raw, /^\{\n  "hybrid": 1\.0,/);
     assert.deepEqual(verifyHybridReceipt(JSON.parse(raw), created.policy), { ok: true });
+    const provenance = readFileSync(join(PQ_V1, "PROVENANCE.md"), "utf8");
+    assert.match(provenance, /`hybrid-one-point-zero\.json` is `go-hybrid-receipt\.json`/);
+    const one = JSON.parse(raw) as { pqCoseHex: string; receipt: { coseHex: string } };
+    const goFile = readJson("go-hybrid-receipt.json") as { pqCoseHex: string; receipt: { coseHex: string } };
+    const crit = readJson("crit-content-type.json") as { pqCoseHex: string; receipt: { coseHex: string } };
+    assert.equal(one.receipt.coseHex, goFile.receipt.coseHex);
+    assert.equal(one.pqCoseHex, goFile.pqCoseHex);
+    assert.notEqual(one.pqCoseHex, crit.pqCoseHex);
+  });
+
+  it("names a fractional timestamp before CBOR encoding", () => {
+    const keys = ed25519Pair();
+    assert.throws(
+      () => signReceiptCose({ ...receiptClaims(), timestampMs: 1.5 }, keys.privateKeyPem, keys.publicKeyPem),
+      /malformed-timestampMs/,
+    );
   });
 
   it("refuses the outer wrapper when a nested evidence member is present", () => {
@@ -493,8 +514,9 @@ describe("hybrid refusal precedence", () => {
     const policy = runtimePolicy();
     if (policy === null) return;
     const hybrid = sample(policy);
-    const over = "aa".repeat(65537);
+    const over = "g".repeat(131074);
     assert.equal(over.length, 131074);
+    assert.equal(/^[0-9a-f]+$/.test(over), false);
     refused(verifyHybridReceipt({ ...hybrid, pqCoseHex: over }, policy), "pq-signature-bad", "pq-hex-too-long");
     refused(
       verifyHybridReceipt({ ...hybrid, receipt: { ...hybrid.receipt, coseHex: over } }, policy),

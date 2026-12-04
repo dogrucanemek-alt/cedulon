@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strings"
 
 	"crypto/mldsa"
 )
@@ -34,6 +37,7 @@ const (
 )
 
 var edSPKIPrefix = mustHex("302a300506032b6570032100")
+var mlDsa87SpkiPrefix = mustHex("30820a32300b060960864801650304031303820a2100")
 
 func mustHex(s string) []byte {
 	b, err := hex.DecodeString(s)
@@ -478,15 +482,92 @@ func pemPublic(der []byte) string {
 // spkiTextMax matches Node SPKI_TEXT_MAX. Length is refused before PEM decode.
 const spkiTextMax = 4096
 
-func spkiFromPEM(text string) ([]byte, error) {
+func spkiFromPEM(text, kind string) ([]byte, error) {
+	if text == "" {
+		return nil, errors.New("spki-encoding")
+	}
 	if len(text) > spkiTextMax {
 		return nil, errors.New("spki-bound")
 	}
-	block, rest := pem.Decode([]byte(text))
-	if block == nil || len(rest) != 0 || block.Type != "PUBLIC KEY" {
-		return nil, errors.New("pem")
+	var der []byte
+	var err error
+	if strings.HasPrefix(text, "-----BEGIN ") {
+		der, err = pemDerStrict(text, "PUBLIC KEY")
+	} else {
+		der, err = canonicalBase64(text)
 	}
-	return block.Bytes, nil
+	if err != nil {
+		return nil, errors.New("spki-encoding")
+	}
+	if !canonicalSpki(der, kind) {
+		return nil, errors.New("spki-der")
+	}
+	return der, nil
+}
+
+func canonicalSpki(der []byte, kind string) bool {
+	switch kind {
+	case "ed25519":
+		return len(der) == edSPKILen && bytes.HasPrefix(der, edSPKIPrefix)
+	case "ml-dsa-87":
+		return len(der) == mlDSA87SPKI && bytes.HasPrefix(der, mlDsa87SpkiPrefix)
+	default:
+		return false
+	}
+}
+
+// pemDerStrict is the TypeScript PEM rule: the first line is the BEGIN line,
+// body lines are canonical base64, and a leading text line is not skipped.
+func pemDerStrict(text, label string) ([]byte, error) {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) < 3 {
+		return nil, errors.New("spki-encoding")
+	}
+	if lines[0] != "-----BEGIN "+label+"-----" || lines[len(lines)-1] != "-----END "+label+"-----" {
+		return nil, errors.New("spki-encoding")
+	}
+	body := lines[1 : len(lines)-1]
+	if len(body) == 0 {
+		return nil, errors.New("spki-encoding")
+	}
+	for _, line := range body {
+		if line == "" {
+			return nil, errors.New("spki-encoding")
+		}
+	}
+	if len(body) > 1 {
+		for i := 0; i < len(body)-1; i++ {
+			if len(body[i]) != 64 {
+				return nil, errors.New("spki-encoding")
+			}
+		}
+		if len(body[len(body)-1]) > 64 {
+			return nil, errors.New("spki-encoding")
+		}
+	}
+	return canonicalBase64(strings.Join(body, ""))
+}
+
+func canonicalBase64(text string) ([]byte, error) {
+	if text == "" {
+		return nil, errors.New("spki-encoding")
+	}
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' {
+			continue
+		}
+		return nil, errors.New("spki-encoding")
+	}
+	der, err := base64.StdEncoding.DecodeString(text)
+	if err != nil || base64.StdEncoding.EncodeToString(der) != text {
+		return nil, errors.New("spki-encoding")
+	}
+	return der, nil
 }
 
 func bytesEqual(a, b []byte) bool {
