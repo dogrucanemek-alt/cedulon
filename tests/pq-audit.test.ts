@@ -2138,6 +2138,32 @@ describe("hybrid audit corrections", () => {
     }
     assert.equal(reads, 0);
   });
+  it("refuses an array that carries named members, wherever it sits", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const witness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const anchored = anchorCheckpoint(log, opened.checkpoint.checkpoint);
+    const recordOnly: Record<string, unknown> = { ...anchored };
+    delete recordOnly.checkpoint;
+    // JSON arrays have no named members. An array record or body with them
+    // could be read by name later without its PQ half being judged.
+    const arrayRecord = Object.assign([], recordOnly, { checkpoint: opened.checkpoint.checkpoint });
+    const arrayBody = Object.assign([], opened.checkpoint.checkpoint);
+    for (const inclusionReceipts of [[arrayRecord], [{ ...recordOnly, checkpoint: arrayBody }]]) {
+      assertNotData(
+        auditClosed(
+          {
+            receipts: [opened.receipt],
+            checkpoints: [],
+            inclusionReceipts,
+            witnessTrust: { publicKeyPem: witness.publicKeyPem },
+          },
+          opened.keys.policy,
+        ),
+      );
+    }
+  });
 });
 
 describe("finding object version 1", () => {

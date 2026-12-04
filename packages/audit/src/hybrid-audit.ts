@@ -127,13 +127,22 @@ function isPlainData(root: unknown): boolean {
     } else if (proto !== Object.prototype && proto !== null) {
       return false;
     }
+    const array = Array.isArray(value);
     for (const key of Reflect.ownKeys(value)) {
       const desc = Object.getOwnPropertyDescriptor(value, key)!;
       if (!("value" in desc)) return false;
-      if (typeof key === "string") stack.push({ value: desc.value, depth: depth + 1 });
+      if (typeof key !== "string") continue;
+      // A JSON array has indices and `length`, nothing named: a named member
+      // could later be read by name without its PQ half being judged.
+      if (array && key !== "length" && !isArrayIndex(key)) return false;
+      stack.push({ value: desc.value, depth: depth + 1 });
     }
   }
   return true;
+}
+
+function isArrayIndex(key: string): boolean {
+  return /^(?:0|[1-9][0-9]*)$/.test(key) && Number(key) < 4294967295;
 }
 
 function throwHybridTooLarge(count: number): never {
