@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   CBOR_MAX_STRING,
@@ -21,6 +23,7 @@ import {
   pqRuntimeAccounting,
   sigStructure,
   type HybridPolicy,
+  type HybridVerifyResult,
   type PqSigner,
 } from "@cedulon/cose";
 import {
@@ -47,11 +50,13 @@ import {
 } from "@cedulon/receipts";
 import {
   PQ_RUNTIME,
+  PQ_V1,
   ed25519Pair,
   goPins,
   mlDsa87Pair,
   readJson,
   receiptClaims,
+  type PinFile,
   replaceSignature,
   requirePositiveRuntime,
   sha384,
@@ -158,6 +163,11 @@ describe("Go hybrid vector", () => {
       "neg-crit-unknown",
       "neg-wrapper-version",
       "neg-wrapper-members",
+      "neg-claims-amount",
+      "neg-receipt-encoding",
+      "neg-signature-copy",
+      "neg-checkpoint-claims",
+      "neg-pq-hex-too-long",
     ];
     if (!created.ok) {
       if (requirePositiveRuntime()) {
@@ -168,7 +178,13 @@ describe("Go hybrid vector", () => {
     }
     for (const name of names) {
       const file = readJson(`${name}.json`) as { expected: { code: string; detail: string }; evidence: unknown };
-      const result = verifyHybridReceipt(file.evidence, created.policy);
+      if (name === "neg-pq-hex-too-long") {
+        assert.equal((file.evidence as { pqCoseHex: string }).pqCoseHex.length, 131_074);
+      }
+      const result: HybridVerifyResult =
+        name === "neg-checkpoint-claims"
+          ? verifyHybridCheckpoint(file.evidence, created.policy)
+          : verifyHybridReceipt(file.evidence, created.policy);
       assert.deepEqual(result, { ok: false, code: file.expected.code, detail: file.expected.detail }, name);
     }
     const crit = readJson("crit-content-type.json") as {
@@ -182,6 +198,66 @@ describe("Go hybrid vector", () => {
       if (isCborMap(header)) {
         assert.deepEqual(mapGet(header, 2), [3]);
       }
+    }
+  });
+
+  it("accepts hybrid version 1.0", () => {
+    const pins = goPins();
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "one-point-zero",
+      receiptPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+      checkpointPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+    });
+    if (!created.ok) {
+      if (requirePositiveRuntime()) {
+        assert.fail(created.code);
+      }
+      assert.equal(created.code, "pq-unsupported-runtime");
+      return;
+    }
+    const raw = readFileSync(join(PQ_V1, "hybrid-one-point-zero.json"), "utf8");
+    assert.match(raw, /^\{\n  "hybrid": 1\.0,/);
+    assert.deepEqual(verifyHybridReceipt(JSON.parse(raw), created.policy), { ok: true });
+  });
+
+  it("refuses the outer wrapper when a nested evidence member is present", () => {
+    const pins = goPins();
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "outer-evidence",
+      receiptPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+      checkpointPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+    });
+    if (!created.ok) {
+      if (requirePositiveRuntime()) {
+        assert.fail(created.code);
+      }
+      assert.equal(created.code, "pq-unsupported-runtime");
+      return;
+    }
+    const outer = readJson("neg-outer-evidence.json") as { evidence: unknown };
+    assert.deepEqual(verifyHybridReceipt(outer, created.policy), {
+      ok: false,
+      code: "pq-suite-mismatch",
+      detail: "wrapper-members",
+    });
+    assert.deepEqual(verifyHybridReceipt(outer.evidence, created.policy), { ok: true });
+  });
+
+  it("refuses a pin PEM past the text bound before parsing", () => {
+    const pins = readJson("neg-spki-bound-pins.json") as PinFile;
+    assert.equal(pins.ed25519SpkiPem.length > 4096, true);
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "spki-bound",
+      receiptPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+      checkpointPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+    });
+    assert.equal(created.ok, false);
+    if (!created.ok) {
+      assert.equal(created.code, "hybrid-pin-invalid");
+      assert.equal(created.detail, "spki-bound");
     }
   });
 });
@@ -328,6 +404,62 @@ describe("hybrid signing bounds", () => {
     assert.equal(messageOf(() => signHybridCheckpoint(checkpoint, classic, pqSigner)), "cbor-too-large");
     assert.equal(classicCalls, 0);
     assert.equal(pqCalls, 0);
+  });
+
+  it("signs the bytes that passed the bound when a later read grows", () => {
+    const ed = ed25519Pair();
+    const realClassic = pemSigner(ed.privateKeyPem, ed.publicKeyPem);
+    let classicCalls = 0;
+    let signedUnchecked = false;
+    const classic = {
+      publicKeyPem: realClassic.publicKeyPem,
+      sign(payload: Uint8Array) {
+        classicCalls += 1;
+        try {
+          decodeCbor(payload);
+        } catch (err) {
+          if (err instanceof Error && err.message === "cbor-too-large") {
+            signedUnchecked = true;
+          }
+        }
+        return realClassic.sign(payload);
+      },
+    };
+    const pqSigner: PqSigner = {
+      alg: -50,
+      publicKeyPem: goPins().mlDsa87SpkiPem,
+      sign() {
+        return new Uint8Array(ML_DSA_LEN);
+      },
+    };
+    const claims = receiptClaims();
+    let reads = 0;
+    const longPayer = "p".repeat(CBOR_MAX_STRING + 1);
+    Object.defineProperty(claims, "payer", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return reads === 1 ? "payer" : longPayer;
+      },
+    });
+    assert.throws(() => signHybridReceipt(claims, classic, pqSigner));
+    assert.equal(reads >= 2, true);
+    assert.equal(classicCalls, 1);
+    assert.equal(signedUnchecked, false);
+    classicCalls = 0;
+    const checkpoint = checkpointClaims();
+    let totalsReads = 0;
+    checkpoint.totals = {
+      get USD() {
+        totalsReads += 1;
+        return totalsReads === 1 ? "1" : "1".repeat(CBOR_MAX_STRING + 1);
+      },
+    };
+    assert.throws(() => signHybridCheckpoint(checkpoint, classic, pqSigner));
+    assert.equal(totalsReads >= 1, true);
+    assert.equal(classicCalls, 1);
+    assert.equal(signedUnchecked, false);
   });
 });
 

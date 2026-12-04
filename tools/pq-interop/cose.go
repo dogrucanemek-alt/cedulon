@@ -442,7 +442,23 @@ func pairMatches(v cborVal, digest []byte) bool {
 	return true
 }
 
+// hybridHexMax matches Node HYBRID_HEX_MAX (2 * CBOR_MAX_BYTES). The cap is
+// applied before any character scan or decode.
+const hybridHexMax = 2 * maxBytes
+
+var errHexTooLong = errors.New("hex-too-long")
+
+func decodeHexField(s, tooLong string) ([]byte, error) {
+	if len(s) > hybridHexMax {
+		return nil, errors.New(tooLong)
+	}
+	return decodeHexStrict(s)
+}
+
 func decodeHexStrict(s string) ([]byte, error) {
+	if len(s) > hybridHexMax {
+		return nil, errHexTooLong
+	}
 	if len(s) == 0 || len(s)%2 != 0 {
 		return nil, errors.New("hex")
 	}
@@ -459,7 +475,13 @@ func pemPublic(der []byte) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
+// spkiTextMax matches Node SPKI_TEXT_MAX. Length is refused before PEM decode.
+const spkiTextMax = 4096
+
 func spkiFromPEM(text string) ([]byte, error) {
+	if len(text) > spkiTextMax {
+		return nil, errors.New("spki-bound")
+	}
 	block, rest := pem.Decode([]byte(text))
 	if block == nil || len(rest) != 0 || block.Type != "PUBLIC KEY" {
 		return nil, errors.New("pem")

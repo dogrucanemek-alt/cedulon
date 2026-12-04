@@ -206,6 +206,24 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
   };
 }
 
+function assertCheckpointHashes(claims: CheckpointClaims): void {
+  const head = hashClaimRefusal("chainHeadHash", claims.chainHeadHash, true);
+  if (head) throw new Error(head);
+  const prev = hashClaimRefusal("prevCheckpointHash", claims.prevCheckpointHash, true);
+  if (prev) throw new Error(prev);
+}
+
+/** Sign `payload`. Callers encode the claims once and pass those bytes. */
+function signedCoseCheckpoint(claims: CheckpointClaims, payload: Uint8Array, signer: Signer): SignedCheckpoint {
+  const cose = signCoseSign1(payload, signer, CTY_CHECKPOINT);
+  return {
+    claims,
+    publicKeyPem: signer.publicKeyPem,
+    encoding: "cose",
+    coseHex: Buffer.from(cose).toString("hex"),
+  };
+}
+
 export function signCheckpoint(
   claims: CheckpointClaims,
   privateKeyPem: string,
@@ -218,17 +236,8 @@ export function signCheckpoint(
   publicKeyPem?: string,
 ): SignedCheckpoint {
   const signer = asSigner(key, publicKeyPem);
-  const head = hashClaimRefusal("chainHeadHash", claims.chainHeadHash, true);
-  if (head) throw new Error(head);
-  const prev = hashClaimRefusal("prevCheckpointHash", claims.prevCheckpointHash, true);
-  if (prev) throw new Error(prev);
-  const cose = signCoseSign1(checkpointToCbor(claims), signer, CTY_CHECKPOINT);
-  return {
-    claims,
-    publicKeyPem: signer.publicKeyPem,
-    encoding: "cose",
-    coseHex: Buffer.from(cose).toString("hex"),
-  };
+  assertCheckpointHashes(claims);
+  return signedCoseCheckpoint(claims, checkpointToCbor(claims), signer);
 }
 
 /**
@@ -383,8 +392,10 @@ export function signHybridCheckpoint(
   classicSigner: Signer,
   pqSigner: PqSigner,
 ): HybridCheckpoint {
-  assertHybridPayloadBound(checkpointToCbor(claims));
-  const checkpoint = signCheckpoint(claims, classicSigner);
+  const payload = checkpointToCbor(claims);
+  assertHybridPayloadBound(payload);
+  assertCheckpointHashes(claims);
+  const checkpoint = signedCoseCheckpoint(claims, payload, classicSigner);
   const pq = signPqCoseSign1(hexToBytes(checkpoint.coseHex), pqSigner, CTY_CHECKPOINT);
   const hybrid: HybridCheckpoint = {
     hybrid: 1,

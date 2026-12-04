@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -55,10 +56,29 @@ type receiptJSON struct {
 	CoseHex      string        `json:"coseHex"`
 }
 
+type nestedJSON struct {
+	Claims    json.RawMessage `json:"claims"`
+	Signature string          `json:"signature"`
+	Encoding  string          `json:"encoding"`
+	CoseHex   string          `json:"coseHex"`
+}
+
+// hybridVersion accepts the JSON number 1 and 1.0. Node parses both as 1.
+type hybridVersion int
+
+func (v *hybridVersion) UnmarshalJSON(raw []byte) error {
+	var n float64
+	if err := json.Unmarshal(raw, &n); err != nil || n != 1 {
+		return errors.New("wrapper-version")
+	}
+	*v = 1
+	return nil
+}
+
 type hybridJSON struct {
-	Hybrid    int         `json:"hybrid"`
-	Receipt   receiptJSON `json:"receipt"`
-	PqCoseHex string      `json:"pqCoseHex"`
+	Hybrid    hybridVersion `json:"hybrid"`
+	Receipt   receiptJSON   `json:"receipt"`
+	PqCoseHex string        `json:"pqCoseHex"`
 }
 
 type pinsJSON struct {
@@ -116,6 +136,18 @@ func receiptPayload(c receiptClaims) []byte {
 		{encodeInt(-70010), encodeText(c.Nonce)},
 		{encodeInt(-70011), encodeNull()},
 		{encodeInt(-70012), encodeText(c.Outcome)},
+	})
+}
+
+func checkpointPayload() []byte {
+	return encodeMap([][2][]byte{
+		{encodeInt(-70101), encodeInt(1)},
+		{encodeInt(-70102), encodeInt(1)},
+		{encodeInt(-70103), encodeInt(2)},
+		{encodeInt(-70104), encodeInt(0)},
+		{encodeInt(-70105), encodeNull()},
+		{encodeInt(-70106), encodeMap(nil)},
+		{encodeInt(-70107), encodeNull()},
 	})
 }
 
@@ -425,7 +457,16 @@ func provenance(edSPKI, pqSPKI []byte) string {
 		"`hybrid` or add a member. `neg-crit-unknown.json` is a valid",
 		"signature whose crit names label 99. `crit-content-type.json` is a",
 		"positive receipt: both protected headers carry crit [3], which Node",
-		"accepts. Expected Node refusals are the `expected` member.",
+		"accepts. `hybrid-one-point-zero.json` is that positive receipt with",
+		"the JSON number 1.0. `neg-claims-amount.json` changes the presented",
+		"amount. `neg-receipt-encoding.json` sets encoding to json.",
+		"`neg-signature-copy.json` changes the base64 signature copy.",
+		"`neg-checkpoint-claims.json` changes the presented receiptCount.",
+		"`neg-pq-hex-too-long.json` carries 131074 hex characters.",
+		"`neg-outer-evidence.json` adds a valid evidence member to the wrapper.",
+		"`neg-spki-bound-pins.json` prefixes the Ed25519 PEM with 4096 `#`",
+		"characters. Expected Node refusals are the `expected` member when",
+		"that member is present.",
 		"",
 		"",
 	}, "\n")
@@ -516,15 +557,19 @@ func verifyFiles(receiptPath, pinsPath, role string) error {
 	if err := json.Unmarshal(pinsRaw, &pins); err != nil {
 		return err
 	}
-	body, classicHex, err := loadHybrid(receiptRaw, role)
+	return verifyRaw(receiptRaw, pins, role)
+}
+
+func verifyRaw(receiptRaw []byte, pins pinsJSON, role string) error {
+	body, nested, err := loadHybrid(receiptRaw, role)
 	if err != nil {
 		return err
 	}
-	classic, err := decodeHexStrict(classicHex)
+	classic, err := decodeHexField(nested.CoseHex, "classic-hex-too-long")
 	if err != nil {
 		return err
 	}
-	pq, err := decodeHexStrict(body.PqCoseHex)
+	pq, err := decodeHexField(body.PqCoseHex, "pq-hex-too-long")
 	if err != nil {
 		return err
 	}
@@ -552,44 +597,57 @@ func verifyFiles(receiptPath, pinsPath, role string) error {
 	if !ok {
 		return fmt.Errorf("ml-dsa pin %T", pqParsed)
 	}
-	return verifyHybrid(classic, pq, edRaw, pqKey, role)
+	opened, err := openSign1(classic)
+	if err != nil {
+		return fmt.Errorf("classic: %w", err)
+	}
+	if err := checkPresented(role, nested, opened.payload); err != nil {
+		return err
+	}
+	if err := verifyHybrid(classic, pq, edRaw, pqKey, role); err != nil {
+		return err
+	}
+	if role == "receipt" {
+		return signatureCopy(nested.Signature, opened.signature)
+	}
+	return nil
 }
 
-func loadHybrid(raw []byte, role string) (hybridJSON, string, error) {
+func loadHybrid(raw []byte, role string) (hybridJSON, nestedJSON, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {
-		return hybridJSON{}, "", err
+		return hybridJSON{}, nestedJSON{}, err
 	}
 	bodyRaw := json.RawMessage(raw)
-	if ev, ok := top["evidence"]; ok {
-		bodyRaw = ev
+	// A vector file has evidence and no hybrid member. A hybrid wrapper that
+	// also carries evidence is checked as itself; the inner object is not a bypass.
+	if _, hasHybrid := top["hybrid"]; !hasHybrid {
+		if ev, ok := top["evidence"]; ok {
+			bodyRaw = ev
+		}
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(bodyRaw, &obj); err != nil {
-		return hybridJSON{}, "", err
+		return hybridJSON{}, nestedJSON{}, err
 	}
 	if err := checkWrapper(obj, role); err != nil {
-		return hybridJSON{}, "", err
+		return hybridJSON{}, nestedJSON{}, err
 	}
 	var body hybridJSON
 	if err := json.Unmarshal(bodyRaw, &body); err != nil {
-		return hybridJSON{}, "", err
+		return hybridJSON{}, nestedJSON{}, err
 	}
+	roleKey := "receipt"
 	if role == "checkpoint" {
-		var withCP struct {
-			Checkpoint struct {
-				CoseHex string `json:"coseHex"`
-			} `json:"checkpoint"`
-		}
-		if err := json.Unmarshal(bodyRaw, &withCP); err != nil {
-			return hybridJSON{}, "", err
-		}
-		return body, withCP.Checkpoint.CoseHex, nil
+		roleKey = "checkpoint"
+	} else if role != "receipt" {
+		return hybridJSON{}, nestedJSON{}, errors.New("role")
 	}
-	if role != "receipt" {
-		return hybridJSON{}, "", errors.New("role")
+	var nested nestedJSON
+	if err := json.Unmarshal(obj[roleKey], &nested); err != nil {
+		return hybridJSON{}, nestedJSON{}, err
 	}
-	return body, body.Receipt.CoseHex, nil
+	return body, nested, nil
 }
 
 func checkWrapper(obj map[string]json.RawMessage, role string) error {
@@ -733,24 +791,38 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 	if err := writeNegativeMap(filepath.Join(out, "neg-wrapper-members.json"), "wrapper-members", "pq-suite-mismatch", "wrapper-members", pins, evidence); err != nil {
 		return err
 	}
+	if err := writePresentedVectors(out, edPriv, sk, edSPKI, spki87, pins, pq, hybrid, receipt); err != nil {
+		return err
+	}
 	pinsPath := filepath.Join(out, "go-pins.json")
+	boundPins := filepath.Join(out, "neg-spki-bound-pins.json")
 	checks := []struct {
 		file   string
+		pins   string
+		role   string
 		detail string
 		ok     bool
 	}{
-		{"crit-content-type.json", "", true},
-		{"neg-noncanonical-head.json", "cbor-non-deterministic", false},
-		{"neg-noncanonical-length.json", "cbor-non-deterministic", false},
-		{"neg-truncated-array.json", "cbor-too-large", false},
-		{"neg-truncated-map.json", "cbor-too-large", false},
-		{"neg-truncated-string.json", "cbor-too-large", false},
-		{"neg-crit-unknown.json", "cose-protected-header", false},
-		{"neg-wrapper-version.json", "wrapper-version", false},
-		{"neg-wrapper-members.json", "wrapper-members", false},
+		{"crit-content-type.json", pinsPath, "receipt", "", true},
+		{"neg-noncanonical-head.json", pinsPath, "receipt", "cbor-non-deterministic", false},
+		{"neg-noncanonical-length.json", pinsPath, "receipt", "cbor-non-deterministic", false},
+		{"neg-truncated-array.json", pinsPath, "receipt", "cbor-too-large", false},
+		{"neg-truncated-map.json", pinsPath, "receipt", "cbor-too-large", false},
+		{"neg-truncated-string.json", pinsPath, "receipt", "cbor-too-large", false},
+		{"neg-crit-unknown.json", pinsPath, "receipt", "cose-protected-header", false},
+		{"neg-wrapper-version.json", pinsPath, "receipt", "wrapper-version", false},
+		{"neg-wrapper-members.json", pinsPath, "receipt", "wrapper-members", false},
+		{"neg-claims-amount.json", pinsPath, "receipt", "claims", false},
+		{"neg-receipt-encoding.json", pinsPath, "receipt", "receipt-encoding", false},
+		{"neg-signature-copy.json", pinsPath, "receipt", "signature-copy", false},
+		{"neg-checkpoint-claims.json", pinsPath, "checkpoint", "claims", false},
+		{"neg-pq-hex-too-long.json", pinsPath, "receipt", "pq-hex-too-long", false},
+		{"neg-outer-evidence.json", pinsPath, "receipt", "wrapper-members", false},
+		{"hybrid-one-point-zero.json", pinsPath, "receipt", "", true},
+		{"go-hybrid-receipt.json", boundPins, "receipt", "spki-bound", false},
 	}
 	for _, c := range checks {
-		err := verifyFiles(filepath.Join(out, c.file), pinsPath, "receipt")
+		err := verifyFiles(filepath.Join(out, c.file), c.pins, c.role)
 		if c.ok {
 			if err != nil {
 				return fmt.Errorf("%s: %w", c.file, err)
@@ -762,6 +834,131 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 		}
 	}
 	return nil
+}
+
+func writePresentedVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.PrivateKey, edSPKI, spki87 []byte, pins pinsJSON, pq []byte, hybrid hybridJSON, receipt receiptJSON) error {
+	changed := receipt
+	changed.Claims.Amount = "3"
+	if err := writeJSON(filepath.Join(out, "neg-claims-amount.json"), negative("claims-amount", "pq-suite-mismatch", "claims", pins, changed, pq)); err != nil {
+		return err
+	}
+	asJSON := receipt
+	asJSON.Encoding = "json"
+	if err := writeJSON(filepath.Join(out, "neg-receipt-encoding.json"), negative("receipt-encoding", "pq-suite-mismatch", "receipt-encoding", pins, asJSON, pq)); err != nil {
+		return err
+	}
+	copied := receipt
+	sig := []byte(copied.Signature)
+	if len(sig) == 0 {
+		return errors.New("signature")
+	}
+	if sig[0] == 'A' {
+		sig[0] = 'B'
+	} else {
+		sig[0] = 'A'
+	}
+	copied.Signature = string(sig)
+	if err := writeJSON(filepath.Join(out, "neg-signature-copy.json"), negative("signature-copy", "classic-signature-bad", "signature-copy", pins, copied, pq)); err != nil {
+		return err
+	}
+	payload := checkpointPayload()
+	classicCP, err := signClassic(edPriv, edSPKI, payload, ctyCheckpoint)
+	if err != nil {
+		return err
+	}
+	pqCP, _, err := signPQ(sk, spki87, payload, classicCP, ctyCheckpoint, algMLDSA87, [2]int64{algEd25519, algMLDSA87}, "")
+	if err != nil {
+		return err
+	}
+	good, err := json.Marshal(checkpointEvidence(classicCP, pqCP, pins, 0))
+	if err != nil {
+		return err
+	}
+	if err := verifyRaw(good, pins, "checkpoint"); err != nil {
+		return fmt.Errorf("checkpoint positive: %w", err)
+	}
+	if err := writeNegativeMap(filepath.Join(out, "neg-checkpoint-claims.json"), "checkpoint-claims", "pq-suite-mismatch", "claims", pins, checkpointEvidence(classicCP, pqCP, pins, 1)); err != nil {
+		return err
+	}
+	long := hybrid
+	long.PqCoseHex = strings.Repeat("a", hybridHexMax+2)
+	if len(long.PqCoseHex) != 131074 {
+		return fmt.Errorf("hex length %d", len(long.PqCoseHex))
+	}
+	if err := writeJSON(filepath.Join(out, "neg-pq-hex-too-long.json"), negativeBody("pq-hex-too-long", "pq-signature-bad", "pq-hex-too-long", pins, long)); err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(hybrid)
+	if err != nil {
+		return err
+	}
+	var inner map[string]any
+	if err := json.Unmarshal(encoded, &inner); err != nil {
+		return err
+	}
+	outer := map[string]any{
+		"hybrid":    inner["hybrid"],
+		"receipt":   inner["receipt"],
+		"pqCoseHex": inner["pqCoseHex"],
+		"evidence":  inner,
+	}
+	if err := writeJSON(filepath.Join(out, "neg-outer-evidence.json"), outer); err != nil {
+		return err
+	}
+	if err := writeHybridOnePointZero(filepath.Join(out, "hybrid-one-point-zero.json"), hybrid); err != nil {
+		return err
+	}
+	one, err := os.ReadFile(filepath.Join(out, "hybrid-one-point-zero.json"))
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(one, []byte(`"hybrid": 1.0`)) {
+		return errors.New("hybrid 1.0 token")
+	}
+	bound := pins
+	bound.Ed25519SpkiPem = strings.Repeat("#", spkiTextMax) + "\n" + pins.Ed25519SpkiPem
+	if len(bound.Ed25519SpkiPem) <= spkiTextMax {
+		return errors.New("spki preamble")
+	}
+	return writeJSON(filepath.Join(out, "neg-spki-bound-pins.json"), bound)
+}
+
+func checkpointEvidence(classic, pq []byte, pins pinsJSON, receiptCount int64) map[string]any {
+	return map[string]any{
+		"hybrid": 1,
+		"checkpoint": map[string]any{
+			"claims": map[string]any{
+				"epoch":              1,
+				"startMs":            1,
+				"endMs":              2,
+				"receiptCount":       receiptCount,
+				"chainHeadHash":      nil,
+				"totals":             map[string]any{},
+				"prevCheckpointHash": nil,
+			},
+			"publicKeyPem": pins.Ed25519SpkiPem,
+			"encoding":     "cose",
+			"coseHex":      hex.EncodeToString(classic),
+		},
+		"pqCoseHex": hex.EncodeToString(pq),
+	}
+}
+
+func writeHybridOnePointZero(path string, hybrid hybridJSON) error {
+	raw, err := json.MarshalIndent(hybrid, "", "  ")
+	if err != nil {
+		return err
+	}
+	old := []byte(`"hybrid": 1,`)
+	if !bytes.Contains(raw, old) {
+		return errors.New("hybrid 1 token")
+	}
+	raw = bytes.Replace(raw, old, []byte(`"hybrid": 1.0,`), 1)
+	if bytes.Contains(raw, old) {
+		return errors.New("hybrid 1 token remained")
+	}
+	raw = append(raw, '\n')
+	return os.WriteFile(path, raw, 0o644)
 }
 
 func signCrit(edPriv ed25519.PrivateKey, sk *mldsa.PrivateKey, edSPKI, spki, payload []byte, crit []int64, include bool, extra [][2][]byte) ([]byte, []byte, error) {

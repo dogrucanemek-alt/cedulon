@@ -48,5 +48,14 @@ string longer than the bytes that follow. Wrapper negatives change
 `hybrid` or add a member. `neg-crit-unknown.json` is a valid
 signature whose crit names label 99. `crit-content-type.json` is a
 positive receipt: both protected headers carry crit [3], which Node
-accepts. Expected Node refusals are the `expected` member.
+accepts. `hybrid-one-point-zero.json` is that positive receipt with
+the JSON number 1.0. `neg-claims-amount.json` changes the presented
+amount. `neg-receipt-encoding.json` sets encoding to json.
+`neg-signature-copy.json` changes the base64 signature copy.
+`neg-checkpoint-claims.json` changes the presented receiptCount.
+`neg-pq-hex-too-long.json` carries 131074 hex characters.
+`neg-outer-evidence.json` adds a valid evidence member to the wrapper.
+`neg-spki-bound-pins.json` prefixes the Ed25519 PEM with 4096 `#`
+characters. Expected Node refusals are the `expected` member when
+that member is present.
 

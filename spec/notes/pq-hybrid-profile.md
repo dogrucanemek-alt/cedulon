@@ -75,8 +75,9 @@ Evidence precedence, after a real `HybridPolicy`:
 
 Signing throws `cose-key-type`, `pq-unsupported-runtime`, `cose-key-mismatch`,
 `pq-signer-failed`, `pq-suite-mismatch`, or `cbor-too-large`. Hybrid receipt
-and checkpoint signing measure the CBOR payload against the string and nested
-limits before either signer is called. A failure returns no container.
+and checkpoint signing encode the claims once, measure those bytes against
+the string and nested limits, and sign those same bytes. A failure returns
+no container.
 The PQ self-check rebuilds `Sig_structure` from the protected header and
 payload that are written into the COSE. It does not verify a buffer the
 signer callback can modify.
@@ -170,6 +171,13 @@ GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go run -C tools/pq-interop . verify -r
 `verify` parses both COSE envelopes, rebuilds each Sig_structure from the
 protected header and payload, and does not trust `sigStructureHex`.
 `go-vector.json` carries that field as `00` on purpose.
+It applies Node's presented-object checks for receipts and checkpoints:
+encoding `cose`, hash grammar, canonical claim equality, the receipt nonce,
+and the receipt's base64 signature copy. A hex envelope longer than 131072
+characters is refused before the characters are scanned. A public PEM longer
+than 4096 characters is refused before PEM decode. The outer wrapper's member
+set is checked when an `evidence` member is also present. The JSON number
+`1.0` is version 1.
 Negatives in `interop/pq/v1/neg-*.json` include valid signatures over the
 offending input (wrong context, COSE -48, COSE -49, the checkpoint content
 type, a digest that does not match, and `crit` naming label 99) and
@@ -177,10 +185,11 @@ encoding or wrapper defects: a non-canonical array head, a non-canonical
 byte-string length, a truncated array, map, or string whose declared size
 exceeds the following bytes, `hybrid` other than 1, and an extra wrapper
 member. `crit-content-type.json` is a positive receipt whose protected
-headers carry `crit: [3]`. The Go verifier rejects non-canonical heads and
-lengths, bounds a declared array, map, or string against the remaining
-input before allocating, accepts the same `crit` forms as Node, and checks
-the wrapper version and member set.
+headers carry `crit: [3]`. `hybrid-one-point-zero.json` is a positive receipt
+whose `hybrid` member is the JSON number 1.0. The Go verifier rejects
+non-canonical heads and lengths, bounds a declared array, map, or string
+against the remaining input before allocating, accepts the same `crit` forms
+as Node, and checks the wrapper version and member set.
 
 Worktree caches, so the gate does not write outside the tree:
 

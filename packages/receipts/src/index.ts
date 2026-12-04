@@ -266,6 +266,28 @@ export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: 
   }
 }
 
+/** Sign `payload`. Callers encode the claims once and pass those bytes. */
+function signedCoseReceipt(claims: SpendReceiptClaims, payload: Uint8Array, signer: Signer): SignedReceipt {
+  const cose = signCoseSign1(payload, signer, CTY_RECEIPT);
+  const msg = decodeCoseSign1(cose);
+  return {
+    claims,
+    signature: Buffer.from(msg.signature).toString("base64"),
+    publicKeyPem: signer.publicKeyPem,
+    encoding: "cose",
+    coseHex: Buffer.from(cose).toString("hex"),
+  };
+}
+
+function prepareReceipt(claims: SpendReceiptClaims, payload: Uint8Array, signer: Signer): SignedReceipt {
+  assertClaimConsistency(claims);
+  // Label -70009 is a CBOR uint; the deprecated JSON encoding has no such type.
+  if (!isUintClaim(claims.timestampMs)) {
+    throw new Error("malformed-timestampMs");
+  }
+  return signedCoseReceipt(claims, payload, signer);
+}
+
 export function signReceiptCose(
   claims: SpendReceiptClaims,
   privateKeyPem: string,
@@ -278,21 +300,7 @@ export function signReceiptCose(
   publicKeyPem?: string,
 ): SignedReceipt {
   const signer = asSigner(key, publicKeyPem);
-  assertClaimConsistency(claims);
-  // Label -70009 is a CBOR uint; the deprecated JSON encoding has no such type.
-  if (!isUintClaim(claims.timestampMs)) {
-    throw new Error("malformed-timestampMs");
-  }
-  const payload = claimsToCbor(claims);
-  const cose = signCoseSign1(payload, signer, CTY_RECEIPT);
-  const msg = decodeCoseSign1(cose);
-  return {
-    claims,
-    signature: Buffer.from(msg.signature).toString("base64"),
-    publicKeyPem: signer.publicKeyPem,
-    encoding: "cose",
-    coseHex: Buffer.from(cose).toString("hex"),
-  };
+  return prepareReceipt(claims, claimsToCbor(claims), signer);
 }
 
 export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
@@ -626,8 +634,9 @@ export function signHybridReceipt(
   classicSigner: Signer,
   pqSigner: PqSigner,
 ): HybridReceipt {
-  assertHybridPayloadBound(claimsToCbor(claims));
-  const receipt = signReceiptCose(claims, classicSigner);
+  const payload = claimsToCbor(claims);
+  assertHybridPayloadBound(payload);
+  const receipt = prepareReceipt(claims, payload, classicSigner);
   if (!receipt.coseHex) {
     throw new Error("pq-suite-mismatch");
   }

@@ -13,7 +13,12 @@ checks the pinned keys, the pair digest, and the role. It does not read
 a declared array, map, or string that exceeds the remaining input before
 allocating, accepts a protected `crit` header on the same terms as Node
 (labels 1, 3, and 4, each present once), and requires wrapper version 1
-with only the role member and `pqCoseHex`.
+with only the role member and `pqCoseHex`. The JSON number 1.0 is version 1.
+An outer wrapper that also has `evidence` is still checked for its own
+members. Presented claims, encoding, and the receipt's base64 signature copy
+are checked the way Node checks them. Hex longer than 131072 characters is
+refused before it is scanned. Public PEM longer than 4096 characters is
+refused before it is parsed.
 
 From the repository root, with the module cache kept inside this worktree:
 
