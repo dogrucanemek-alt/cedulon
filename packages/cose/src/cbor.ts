@@ -315,7 +315,31 @@ export function bytesToHex(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("hex");
 }
 
+let overCapHexTouchCount = 0;
+
+/**
+ * A hex string or decoded buffer past the COSE byte cap reached a scanner or a digest.
+ * Callers that bound the length first never increment this.
+ */
+export function noteOverCapHexTouch(size: number, unit: "chars" | "bytes" = "chars"): void {
+  const chars = unit === "bytes" ? size * 2 : size;
+  if (chars > 2 * CBOR_MAX_BYTES) overCapHexTouchCount += 1;
+}
+
+/** How many over-cap scanner or digest touches have been noted. Does not reset. */
+export function overCapHexTouches(): number {
+  return overCapHexTouchCount;
+}
+
+/** Returns how many over-cap touches have been noted since the previous take, then resets. */
+export function takeOverCapHexTouches(): number {
+  const noted = overCapHexTouchCount;
+  overCapHexTouchCount = 0;
+  return noted;
+}
+
 export function hexToBytes(hex: string): Uint8Array {
+  noteOverCapHexTouch(hex.length);
   if (hex.length % 2 !== 0) {
     throw new Error("hex-odd");
   }

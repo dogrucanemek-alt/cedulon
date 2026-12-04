@@ -72,9 +72,9 @@ import {
 } from "./intentional-throw.ts";
 import { runWindows, type WindowInput, type WindowsInput, type WindowsReport } from "./windows.ts";
 import {
-  chargeHybridHexBudget,
   hybridEvidenceEmpty,
   prepareHybridEvidence,
+  readHybridInput,
   type HybridAuditInput,
   type HybridPrelude,
 } from "./hybrid-audit.ts";
@@ -1447,6 +1447,32 @@ export function findEquivocationFinding(
   };
 }
 
+/** Every equivocating epoch, in epoch order. Classic audits still report only the first. */
+function hybridEquivocationFindings(
+  checkpoints: SignedCheckpoint[],
+  verify: (cp: SignedCheckpoint) => boolean,
+): Finding[] {
+  const byEpoch = new Map<number, Set<string>>();
+  for (const cp of checkpoints) {
+    if (!verify(cp)) continue;
+    const hash = checkpointHash(cp);
+    const set = byEpoch.get(cp.claims.epoch) ?? new Set<string>();
+    set.add(hash);
+    byEpoch.set(cp.claims.epoch, set);
+  }
+  const findings: Finding[] = [];
+  for (const epoch of [...byEpoch.keys()].sort((a, b) => a - b)) {
+    const hashes = byEpoch.get(epoch)!;
+    if (hashes.size <= 1) continue;
+    findings.push({
+      code: "equivocation",
+      id: `epoch-${epoch}`,
+      detail: `epoch ${epoch} has ${hashes.size} distinct checkpoint hashes`,
+    });
+  }
+  return findings;
+}
+
 /**
  * A log may publish under more than one key, the same way an issuer may.
  * Envelope only; the body binding is the next check.
@@ -1609,23 +1635,38 @@ function findTransparencyWitness(
     }
     return !accusingSet.has(rec);
   });
-  if (unattributable.length > 0) {
+  const unattributableOrdered = verifiedHashes
+    ? [...unattributable].sort((a, b) => (a.statementHash < b.statementHash ? -1 : a.statementHash > b.statementHash ? 1 : 0))
+    : unattributable;
+  if (unattributableOrdered.length > 0) {
     warnings.push({
       code: "witness-entry-unattributable",
       id: "witness",
-      detail: `the witness holds ${unattributable.length} statement(s) this chain does not present and which cannot be attributed to it; first is ${unattributable[0].statementHash}`,
+      detail: `the witness holds ${unattributableOrdered.length} statement(s) this chain does not present and which cannot be attributed to it; first is ${unattributableOrdered[0].statementHash}`,
       severity: "warn",
     });
   }
 
+  const withheld: Finding[] = [];
   for (const rec of accusing) {
     if (!presentedHashes.has(rec.statementHash)) {
-      findings.push({
+      withheld.push({
         code: "checkpoint-withheld",
         id: rec.statementHash,
         detail: `inclusion receipt index ${rec.index} binds statement ${rec.statementHash}, which is not in the presented checkpoint chain`,
       });
     }
+  }
+  if (verifiedHashes) {
+    withheld.sort((a, b) => (a.detail < b.detail ? -1 : a.detail > b.detail ? 1 : 0));
+    const seenWithheld = new Set<string>();
+    for (const finding of withheld) {
+      if (seenWithheld.has(finding.id)) continue;
+      seenWithheld.add(finding.id);
+      findings.push(finding);
+    }
+  } else {
+    findings.push(...withheld);
   }
 
   return { findings, warnings };
@@ -2089,24 +2130,18 @@ function runHybridAudit(input: unknown, policy: unknown): AuditReport {
     }
     return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
   }
-  if (!isInputRecord(input)) {
-    throw new TypeError("hybrid audit input is not an object");
-  }
-  if (Object.hasOwn(input, "issuerTrust")) {
-    return refusedReport({ code: "presented-object-malformed", id: "issuerTrust", detail: "hybrid-issuer-trust" });
-  }
-  if (Object.hasOwn(input, "profile")) {
-    return refusedReport({ code: "presented-object-malformed", id: "profile", detail: "hybrid-profile" });
-  }
-  const hybrid = input as HybridAuditInput;
-  assertAuditBounds(hybrid as unknown as AuditInput);
-  assertPresentedList(hybrid.settlements);
-  assertPresentedList(hybrid.inclusionReceipts);
-  chargeHybridHexBudget(hybrid);
-  if (hybridEvidenceEmpty(hybrid)) {
+  const read = readHybridInput(input, {
+    maxReceipts: AUDIT_MAX_RECEIPTS,
+    maxCheckpoints: AUDIT_MAX_CHECKPOINTS,
+    maxInclusions: AUDIT_MAX_INCLUSIONS,
+    maxSettlements: AUDIT_MAX_SETTLEMENTS,
+  });
+  if (!read.ok) return refusedReport(read.finding);
+  const hybrid = read.input;
+  if (hybridEvidenceEmpty(hybrid) && read.notes.length === 0) {
     return refusedReport({ code: "presented-object-malformed", id: "input", detail: "hybrid-evidence-empty" });
   }
-  const prepared = prepareHybridEvidence(hybrid, created.policy, policy as HybridPolicyConfig);
+  const prepared = prepareHybridEvidence(hybrid, created.policy, policy as HybridPolicyConfig, read.notes);
   const classic: AuditInput = {
     receipts: prepared.receipts,
     checkpoints: prepared.checkpoints,
@@ -2200,7 +2235,7 @@ function auditDetailedBody(raw: AuditInput, prelude?: HybridPrelude): AuditDetai
   const pop = populationOf(profile);
   const w = profile.words;
   const findings: Finding[] = [...findMalformedHashClaims(input)];
-  const warnings: Finding[] = [];
+  let warnings: Finding[] = [];
   let carried: EdgeRef[] = [];
   let deferredRows: DeferredRow[] = [];
   let matched: string[] = [];
@@ -3151,8 +3186,12 @@ function auditDetailedBody(raw: AuditInput, prelude?: HybridPrelude): AuditDetai
           prelude?.verifiedCheckpointByHash,
         )
       : [];
-  const equiv = findEquivocationFinding([...coverageCheckpoints, ...witnessCheckpoints], pinVerify);
-  if (equiv) findings.push(equiv);
+  if (prelude) {
+    findings.push(...hybridEquivocationFindings([...coverageCheckpoints, ...witnessCheckpoints], pinVerify));
+  } else {
+    const equiv = findEquivocationFinding([...coverageCheckpoints, ...witnessCheckpoints], pinVerify);
+    if (equiv) findings.push(equiv);
+  }
 
   if (input.inclusionReceipts) {
     if (witnessConfigured) {
@@ -3336,7 +3375,11 @@ function auditDetailedBody(raw: AuditInput, prelude?: HybridPrelude): AuditDetai
   for (const f of findings.filter((item) => item.severity === "warn")) {
     warnings.push(f);
   }
-  const hard = findings.filter((f) => f.severity !== "warn");
+  let hard = findings.filter((f) => f.severity !== "warn");
+  if (prelude) {
+    hard = uniqueExactFindings(hard.sort(compareFindings));
+    warnings = uniqueExactFindings(warnings.sort(compareFindings));
+  }
   return {
     report: {
       ok: hard.length === 0,
@@ -3381,6 +3424,26 @@ function reportGuarantee(warnings: Finding[], hard: Finding[]): AuditReport["gua
       f.code === "presented-object-malformed",
   );
   return guaranteeWarnings.length === 0 && !doubtedEvidence ? "unconditional" : "conditional";
+}
+
+function compareFindings(a: Finding, b: Finding): number {
+  if (a.code !== b.code) return a.code < b.code ? -1 : 1;
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+  if (a.detail !== b.detail) return a.detail < b.detail ? -1 : 1;
+  return 0;
+}
+
+/** Hybrid reports name each `(code, id)` once. Sort first so the surviving detail is stable. */
+function uniqueExactFindings(list: Finding[]): Finding[] {
+  const seen = new Set<string>();
+  const out: Finding[] = [];
+  for (const finding of list) {
+    const key = `${finding.code}\0${finding.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(finding);
+  }
+  return out;
 }
 
 function reportSummary(hard: Finding[], words: ProfileWords, rowWithoutRecord: string): string {

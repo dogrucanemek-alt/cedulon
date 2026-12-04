@@ -239,8 +239,16 @@ function openHalves(
   pqHex: string,
   role: HybridRole,
 ): { ok: true; value: Opened } | { ok: false; result: HybridVerifyResult } {
+  // PQ length is a property of the wrapper string. It is decided before the classic
+  // envelope is read, scanned, or decoded.
+  if (pqHex.length > HYBRID_HEX_MAX) {
+    return { ok: false, result: fail("pq-signature-bad", "pq-hex-too-long") };
+  }
   if (typeof nested.coseHex !== "string" || nested.coseHex.length === 0) {
     return { ok: false, result: fail("pq-suite-mismatch", "classic-hex-absent") };
+  }
+  if (nested.coseHex.length > HYBRID_HEX_MAX) {
+    return { ok: false, result: fail("pq-suite-mismatch", "classic-hex-too-long") };
   }
   const classicHex = readHex(nested.coseHex, "classic-hex-too-long");
   if (!classicHex.ok) {

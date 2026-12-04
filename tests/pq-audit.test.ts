@@ -25,6 +25,7 @@ import {
   type PqSigner,
   type Signer,
 } from "@cedulon/cose";
+import * as cose from "@cedulon/cose";
 import {
   FINDING_CODES,
   FINDING_OBJECT_VERSION,
@@ -65,6 +66,12 @@ import {
   signedPq,
   PQ_RUNTIME,
 } from "./pq-fixtures.ts";
+
+function overCapHexTouches(): number {
+  const fn = (cose as { overCapHexTouches?: () => number }).overCapHexTouches;
+  if (typeof fn !== "function") throw new Error("overCapHexTouches missing");
+  return fn();
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HYBRID_HEX_MAX = 2 * CBOR_MAX_BYTES;
@@ -750,25 +757,42 @@ describe("hybrid audit evidence", () => {
   it("does not install previous-hash expectations from a classic anchor", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
-    const body = {
-      receipts: [opened.receipt],
-      checkpoints: [opened.checkpoint],
-      settlements: [opened.settlement],
-    };
     const planted = signHybridCheckpoint(
       buildCheckpointClaims(0, [opened.receipt.receipt], opened.start - 60_000, opened.start, null),
       opened.checkpointKeys.classic,
       opened.checkpointKeys.pq,
     );
+    const linked = signHybridCheckpoint(
+      buildCheckpointClaims(1, [opened.receipt.receipt], opened.start, opened.end, checkpointHash(planted.checkpoint)),
+      opened.checkpointKeys.classic,
+      opened.checkpointKeys.pq,
+    );
+    assert.equal(linked.checkpoint.claims.prevCheckpointHash, checkpointHash(planted.checkpoint));
     assert.notEqual(planted.checkpoint.claims.chainHeadHash, null);
-    const classic = audit({ ...body, anchorCheckpoint: planted.checkpoint }, opened.keys.policy);
+    const classic = audit(
+      {
+        receipts: [opened.receipt],
+        checkpoints: [linked],
+        settlements: [opened.settlement],
+        anchorCheckpoint: planted.checkpoint,
+      },
+      opened.keys.policy,
+    );
     assert.deepEqual(
       classic.findings.filter((finding) => finding.id === "anchor").map((finding) => [finding.code, finding.detail]),
       [["pq-signature-missing", "legacy-object"]],
     );
     assert.equal(classic.findings.some((finding) => finding.code === "receipt-chain-break"), false);
     assert.equal(classic.findings.some((finding) => finding.detail.includes("broken-link")), true);
-    const hybrid = audit({ ...body, anchorCheckpoint: opened.anchor }, opened.keys.policy);
+    const hybrid = audit(
+      {
+        receipts: [opened.receipt],
+        checkpoints: [opened.checkpoint],
+        settlements: [opened.settlement],
+        anchorCheckpoint: opened.anchor,
+      },
+      opened.keys.policy,
+    );
     assert.equal(hybrid.ok, true, JSON.stringify(hybrid.findings));
     assert.equal(hybrid.findings.some((finding) => finding.detail.includes("broken-link")), false);
   });
@@ -841,14 +865,18 @@ describe("hybrid audit evidence", () => {
     );
     assert.equal(noEquiv.findings.some((finding) => finding.code === "equivocation"), false);
 
+    const rivalClaims = buildCheckpointClaims(1, [], opened.start, opened.end, checkpointHash(opened.anchor.checkpoint));
+    const rivalClassic = signCheckpoint(rivalClaims, opened.checkpointKeys.classic);
+    assert.equal(rivalClassic.claims.epoch, opened.checkpoint.checkpoint.claims.epoch);
+    assert.notEqual(checkpointHash(rivalClassic), checkpointHash(opened.checkpoint.checkpoint));
     const invalid = audit(
       {
         ...base,
         inclusionReceipts: [
           anchored,
           {
-            ...anchorCheckpoint(log, hiddenClassic),
-            checkpoint: { hybrid: 1, checkpoint: hiddenClassic, pqCoseHex: "aa" },
+            ...anchorCheckpoint(log, rivalClassic),
+            checkpoint: { hybrid: 1, checkpoint: rivalClassic, pqCoseHex: "aa" },
           },
         ],
       },
@@ -977,10 +1005,11 @@ describe("classic audit matches commit 9721373", () => {
         { receipts: [], checkpoints: [], hybridPrelude: {} },
         proto,
         protoPrelude,
+        { receipts: new Array(1), checkpoints: [] },
       ];
-      for (const input of inputs) {
+      for (const [index, input] of inputs.entries()) {
         const oldReport = baseline.audit(input);
-        assert.equal(oldReport.ok, true, JSON.stringify(oldReport.findings));
+        if (index < 4) assert.equal(oldReport.ok, true, JSON.stringify(oldReport.findings));
         const one = audit(input as AuditInput);
         const classic = audit(input as AuditInput, { mode: "classic" });
         assert.deepEqual(reportShape(one), reportShape(oldReport));
@@ -1055,9 +1084,10 @@ describe("hybrid audit corrections", () => {
     const hybridFirst = auditClosed({ ...base, inclusionReceipts: [hybridInc, classicInc] }, opened.keys.policy);
     assert.equal(classicFirst.findings.some((finding) => finding.code === "pq-signature-missing"), false);
     assert.equal(hybridFirst.findings.some((finding) => finding.code === "pq-signature-missing"), false);
-    assert.equal(classicFirst.findings.some((finding) => finding.code === "checkpoint-withheld"), true);
-    assert.equal(hybridFirst.findings.some((finding) => finding.code === "checkpoint-withheld"), true);
-    assert.deepEqual(codesOf(classicFirst).sort(), codesOf(hybridFirst).sort());
+    const withheldOf = (report: AuditReport) => report.findings.filter((finding) => finding.code === "checkpoint-withheld");
+    assert.equal(withheldOf(classicFirst).length, 1);
+    assert.equal(withheldOf(hybridFirst).length, 1);
+    assert.deepEqual(reportShape(classicFirst), reportShape(hybridFirst));
   });
 
   it("attributes a hybrid body that another log carried for the pinned statement", () => {
@@ -1108,6 +1138,7 @@ describe("hybrid audit corrections", () => {
     const witness = ed25519Pair();
     const log = new MemoryTransparencyService(witness);
     const anchored = anchorCheckpoint(log, opened.checkpoint.checkpoint);
+    const touches = overCapHexTouches();
     const report = audit(
       {
         receipts: [opened.receipt],
@@ -1117,9 +1148,13 @@ describe("hybrid audit corrections", () => {
       },
       opened.keys.policy,
     );
+    assert.equal(overCapHexTouches(), touches);
     assert.ok(
       report.findings.some(
-        (finding) => finding.code === "pq-suite-mismatch" && finding.detail === "classic-hex-too-long",
+        (finding) =>
+          finding.code === "pq-suite-mismatch" &&
+          finding.id === "inclusionReceipts[0].checkpoint" &&
+          finding.detail === "classic-hex-too-long",
       ),
     );
     assert.equal(report.findings.some((finding) => finding.detail === "legacy-object"), false);
@@ -1142,6 +1177,488 @@ describe("hybrid audit corrections", () => {
     assert.equal(profile.ok, false);
     assert.equal(profile.findings[0]?.id, "profile");
     assert.equal(profile.findings[0]?.detail, "hybrid-profile");
+    const inherited = Object.assign(Object.create({ profile: undefined }), {
+      receipts: [opened.receipt],
+      checkpoints: [opened.checkpoint],
+    });
+    const inheritedReport = auditClosed(inherited, opened.keys.policy);
+    assert.deepEqual(
+      inheritedReport.findings.map((finding) => [finding.code, finding.id, finding.detail]),
+      [["presented-object-malformed", "profile", "hybrid-profile"]],
+    );
+    const both = Object.assign(Object.create({ issuerTrust: undefined, profile: undefined }), {
+      receipts: [opened.receipt],
+      checkpoints: [opened.checkpoint],
+    });
+    assert.equal(auditClosed(both, opened.keys.policy).findings[0]?.detail, "hybrid-issuer-trust");
+  });
+
+  it("does not accept a checkpoint planted on an array's prototype", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    let reads = 0;
+    const proto = Object.create(Array.prototype);
+    Object.defineProperty(proto, "0", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return opened.checkpoint;
+      },
+    });
+    const checkpoints = new Array(1);
+    Object.setPrototypeOf(checkpoints, proto);
+    const report = auditClosed({ receipts: [], checkpoints }, opened.keys.policy);
+    assert.equal(reads, 0);
+    assert.equal(report.ok, false);
+    assert.ok(
+      report.findings.some(
+        (finding) =>
+          finding.id === "checkpoints[0]" && finding.code === "pq-suite-mismatch" && finding.detail === "wrapper-type",
+      ),
+    );
+  });
+
+  it("refuses an array-like receipt list before it reads or verifies", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    let elementReads = 0;
+    const receipts = new Proxy(
+      { length: 0 },
+      {
+        get(target, prop, receiver) {
+          if (prop !== "length") elementReads += 1;
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+    const before = pqRuntimeAccounting();
+    const report = auditClosed({ receipts, checkpoints: [opened.checkpoint] }, opened.keys.policy);
+    const after = pqRuntimeAccounting();
+    assert.equal(elementReads, 0);
+    assert.equal(after.classicEvidenceVerifyCalls, before.classicEvidenceVerifyCalls);
+    assert.equal(after.pqEvidenceVerifyCalls, before.pqEvidenceVerifyCalls);
+    assert.deepEqual(
+      report.findings.map((finding) => [finding.code, finding.id, finding.detail]),
+      [["presented-object-malformed", "receipts", "not-array"]],
+    );
+  });
+
+  it("does not read an inherited index while checking presented form", () => {
+    let reads = 0;
+    const proto = Object.create(Array.prototype);
+    Object.defineProperty(proto, "0", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return { hybrid: 1, pqCoseHex: "aa" };
+      },
+    });
+    const receipts = new Array(1);
+    Object.setPrototypeOf(receipts, proto);
+    const problems = checkHybridPresentedForm({ receipts, checkpoints: [] });
+    assert.equal(reads, 0);
+    assert.ok(problems.some((problem) => problem.object === "receipts[0]" && problem.problem === "wrong-type"));
+  });
+
+  it("reads each hybrid collection once", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    let gets = 0;
+    let indexReads = 0;
+    const receipts = new Proxy([opened.receipt], {
+      get(target, prop, receiver) {
+        if (prop === "0") indexReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const input = new Proxy(
+      {
+        receipts,
+        checkpoints: [opened.checkpoint],
+        settlements: [opened.settlement],
+      },
+      {
+        get(target, prop, receiver) {
+          if (prop === "receipts" || prop === "checkpoints" || prop === "settlements") gets += 1;
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+    const report = auditClosed(input, opened.keys.policy);
+    assert.equal(report.counts.receipts.matched, 1, JSON.stringify(report.findings));
+    assert.equal(gets, 3);
+    assert.equal(indexReads, 1);
+  });
+
+  it("does not read the classic envelope when the PQ half is over cap", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    let reads = 0;
+    const nested = new Proxy(opened.receipt.receipt, {
+      get(target, prop, receiver) {
+        if (prop === "coseHex") reads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const touches = overCapHexTouches();
+    const before = pqRuntimeAccounting();
+    const report = auditClosed(
+      {
+        receipts: [{ ...opened.receipt, receipt: nested, pqCoseHex: "aa".repeat(65_537) }],
+        checkpoints: [],
+      },
+      opened.keys.policy,
+    );
+    const after = pqRuntimeAccounting();
+    assert.equal(reads, 0);
+    assert.equal(overCapHexTouches(), touches);
+    assert.equal(after.classicEvidenceVerifyCalls, before.classicEvidenceVerifyCalls);
+    assert.equal(after.pqEvidenceVerifyCalls, before.pqEvidenceVerifyCalls);
+    assert.ok(
+      report.findings.some(
+        (finding) => finding.id === "receipts[0]" && finding.code === "pq-signature-bad" && finding.detail === "pq-hex-too-long",
+      ),
+    );
+  });
+
+  it("bounds a witness coseHex before scanning it", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const witness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const anchored = anchorCheckpoint(log, opened.checkpoint.checkpoint);
+    const touches = overCapHexTouches();
+    const report = audit(
+      {
+        receipts: [opened.receipt],
+        checkpoints: [opened.checkpoint],
+        inclusionReceipts: [{ ...anchored, coseHex: "aa".repeat(65_537), checkpoint: opened.checkpoint }],
+        witnessTrust: { publicKeyPem: witness.publicKeyPem },
+      },
+      opened.keys.policy,
+    );
+    assert.equal(overCapHexTouches(), touches);
+    assert.ok(
+      report.findings.some(
+        (finding) =>
+          finding.id === "inclusionReceipts[0]" &&
+          finding.code === "pq-suite-mismatch" &&
+          finding.detail === "classic-hex-too-long",
+      ),
+    );
+    assert.equal(report.findings.some((finding) => finding.code === "presented-object-malformed"), false);
+  });
+
+  it("names a null inclusion checkpoint at its position", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const witness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const anchored = anchorCheckpoint(log, opened.checkpoint.checkpoint);
+    const report = auditClosed(
+      {
+        receipts: [opened.receipt],
+        checkpoints: [opened.checkpoint],
+        anchorCheckpoint: opened.anchor,
+        settlements: [opened.settlement],
+        inclusionReceipts: [{ ...anchored, checkpoint: null }],
+        witnessTrust: { publicKeyPem: witness.publicKeyPem },
+      },
+      opened.keys.policy,
+    );
+    assert.ok(
+      report.findings.some(
+        (finding) =>
+          finding.id === "inclusionReceipts[0].checkpoint" &&
+          finding.code === "pq-suite-mismatch" &&
+          finding.detail === "wrapper-type",
+      ),
+    );
+    assert.equal(report.findings.some((finding) => finding.code === "presented-object-malformed"), false);
+  });
+
+  it("writes one withheld finding for a duplicated inclusion record", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const witness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const body = opened.checkpoint.checkpoint;
+    const inc = { ...anchorCheckpoint(log, body), checkpoint: opened.checkpoint };
+    const base = {
+      receipts: [],
+      checkpoints: [],
+      witnessTrust: { publicKeyPem: witness.publicKeyPem },
+    };
+    const once = auditClosed({ ...base, inclusionReceipts: [inc] }, opened.keys.policy);
+    const twice = auditClosed(
+      { ...base, inclusionReceipts: [inc, structuredClone(inc)] },
+      opened.keys.policy,
+    );
+    assert.equal(once.findings.filter((finding) => finding.code === "checkpoint-withheld").length, 1);
+    assert.deepEqual(reportShape(once), reportShape(twice));
+  });
+
+  it("keeps a duplicated epoch-0 checkpoint identical to the single copy", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const once = audit({ receipts: [], checkpoints: [opened.anchor] }, opened.keys.policy);
+    assert.equal(once.ok, true, JSON.stringify(once.findings));
+    const twice = audit(
+      { receipts: [], checkpoints: [opened.anchor, structuredClone(opened.anchor)] },
+      opened.keys.policy,
+    );
+    assert.deepEqual(reportShape(once), reportShape(twice));
+  });
+
+  it("reports every equivocating epoch with an id that does not follow inclusion order", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const witness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const keys = opened.checkpointKeys;
+    const prev = checkpointHash(opened.anchor.checkpoint);
+    const epoch1a = signHybridCheckpoint(buildCheckpointClaims(1, [], opened.start, opened.end, prev), keys.classic, keys.pq);
+    const epoch1b = signHybridCheckpoint(
+      buildCheckpointClaims(1, [], opened.start, opened.end + 1, prev),
+      keys.classic,
+      keys.pq,
+    );
+    const epoch2a = signHybridCheckpoint(
+      buildCheckpointClaims(2, [], opened.end, opened.end + 60_000, checkpointHash(epoch1a.checkpoint)),
+      keys.classic,
+      keys.pq,
+    );
+    const epoch2b = signHybridCheckpoint(
+      buildCheckpointClaims(2, [], opened.end, opened.end + 60_000, checkpointHash(epoch1b.checkpoint)),
+      keys.classic,
+      keys.pq,
+    );
+    const inc = (checkpoint: HybridCheckpoint) => ({
+      ...anchorCheckpoint(log, checkpoint.checkpoint),
+      checkpoint,
+    });
+    const records = [inc(epoch1a), inc(epoch1b), inc(epoch2a), inc(epoch2b)];
+    const forward = records;
+    const reverse = [...records].reverse();
+    const input = {
+      receipts: [],
+      checkpoints: [],
+      witnessTrust: { publicKeyPem: witness.publicKeyPem },
+    };
+    const first = auditClosed({ ...input, inclusionReceipts: forward }, opened.keys.policy);
+    const second = auditClosed({ ...input, inclusionReceipts: reverse }, opened.keys.policy);
+    assert.deepEqual(
+      first.findings.filter((finding) => finding.code === "equivocation").map((finding) => finding.id),
+      ["epoch-1", "epoch-2"],
+    );
+    assert.deepEqual(reportShape(first), reportShape(second));
+  });
+
+  it("keeps hybrid reports stable under shuffle, duplication and plain objects", { timeout: 180_000 }, () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const witness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const keys = opened.checkpointKeys;
+    const prev = checkpointHash(opened.anchor.checkpoint);
+    const epoch1a = signHybridCheckpoint(buildCheckpointClaims(1, [], opened.start, opened.end, prev), keys.classic, keys.pq);
+    const epoch1b = signHybridCheckpoint(
+      buildCheckpointClaims(1, [], opened.start, opened.end + 1, prev),
+      keys.classic,
+      keys.pq,
+    );
+    const epoch2a = signHybridCheckpoint(
+      buildCheckpointClaims(2, [], opened.end, opened.end + 60_000, checkpointHash(epoch1a.checkpoint)),
+      keys.classic,
+      keys.pq,
+    );
+    const epoch2b = signHybridCheckpoint(
+      buildCheckpointClaims(2, [], opened.end, opened.end + 60_000, checkpointHash(epoch1b.checkpoint)),
+      keys.classic,
+      keys.pq,
+    );
+    const inc = (checkpoint: HybridCheckpoint) => ({
+      ...anchorCheckpoint(log, checkpoint.checkpoint),
+      checkpoint,
+    });
+    const inclusions = {
+      window: inc(opened.checkpoint),
+      anchor: inc(opened.anchor),
+      epoch1a: inc(epoch1a),
+      epoch1b: inc(epoch1b),
+      epoch2a: inc(epoch2a),
+      epoch2b: inc(epoch2b),
+    };
+    const witnessTrust = { publicKeyPem: witness.publicKeyPem };
+    const seed = 20261204;
+    const rngOf = (n: number) => {
+      let state = (seed + n) >>> 0;
+      return () => {
+        state |= 0;
+        state = (state + 0x6d2b79f5) | 0;
+        let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+        mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+        return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const order = <T>(items: T[], rng: () => number): T[] => {
+      const out = items.slice();
+      for (let i = out.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rng() * (i + 1));
+        const swap = out[i]!;
+        out[i] = out[j]!;
+        out[j] = swap;
+      }
+      return out;
+    };
+    const kinds = ["valid", "withheld", "equivocating", "mixed"] as const;
+    const inputs: Array<{ kind: (typeof kinds)[number]; input: Record<string, unknown> }> = [];
+    for (let n = 0; n < 200; n += 1) {
+      const rng = rngOf(n);
+      const kind = kinds[n % 4]!;
+      if (kind === "valid") {
+        const listed = n % 8 === 0;
+        inputs.push({
+          kind,
+          input: {
+            receipts: [opened.receipt],
+            checkpoints: listed ? order([opened.anchor, opened.checkpoint], rng) : [opened.checkpoint],
+            settlements: [opened.settlement],
+            inclusionReceipts: order([inclusions.anchor, inclusions.window], rng),
+            witnessTrust,
+            ...(listed ? {} : { anchorCheckpoint: opened.anchor }),
+          },
+        });
+      } else if (kind === "withheld") {
+        inputs.push({
+          kind,
+          input: {
+            receipts: [],
+            checkpoints: [],
+            inclusionReceipts: order([inclusions.window, inclusions.epoch2a], rng),
+            witnessTrust,
+          },
+        });
+      } else if (kind === "equivocating") {
+        inputs.push({
+          kind,
+          input: {
+            receipts: [],
+            checkpoints: [],
+            inclusionReceipts: order(
+              [inclusions.epoch1a, inclusions.epoch1b, inclusions.epoch2a, inclusions.epoch2b],
+              rng,
+            ),
+            witnessTrust,
+          },
+        });
+      } else {
+        inputs.push({
+          kind,
+          input: {
+            receipts: [opened.receipt],
+            checkpoints: [opened.checkpoint],
+            settlements: [opened.settlement],
+            anchorCheckpoint: opened.anchor,
+            inclusionReceipts: order(
+              [inclusions.window, inclusions.epoch1a, inclusions.epoch1b, inclusions.epoch2a],
+              rng,
+            ),
+            witnessTrust,
+          },
+        });
+      }
+    }
+    assert.equal(inputs.length, 200);
+
+    const shuffleValue = (value: unknown, rng: () => number): unknown => {
+      if (Array.isArray(value)) {
+        const items = value.map((item) => shuffleValue(item, rng));
+        const shuffled = order(items, rng);
+        if (shuffled.length > 1 && shuffled.every((item, index) => item === items[index])) {
+          const swap = shuffled[0];
+          shuffled[0] = shuffled[shuffled.length - 1]!;
+          shuffled[shuffled.length - 1] = swap;
+        }
+        return shuffled;
+      }
+      if (value !== null && typeof value === "object") {
+        const out: Record<string, unknown> = {};
+        for (const key of Object.keys(value)) out[key] = shuffleValue((value as Record<string, unknown>)[key], rng);
+        return out;
+      }
+      return value;
+    };
+    const duplicateRecords = (value: unknown): unknown => {
+      if (Array.isArray(value)) {
+        const copied = value.map((item) => duplicateRecords(item));
+        const extra = copied
+          .filter((item) => item !== null && typeof item === "object")
+          .map((item) => structuredClone(item));
+        return copied.concat(extra);
+      }
+      if (value !== null && typeof value === "object") {
+        const out: Record<string, unknown> = {};
+        for (const key of Object.keys(value)) out[key] = duplicateRecords((value as Record<string, unknown>)[key]);
+        return out;
+      }
+      return value;
+    };
+    const plain = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map((item) => plain(item));
+      if (value !== null && typeof value === "object") {
+        const out = Object.create(null) as Record<string, unknown>;
+        for (const key of Object.keys(value)) out[key] = plain((value as Record<string, unknown>)[key]);
+        return out;
+      }
+      return value;
+    };
+    const brief = (report: AuditReport) => ({
+      ok: report.ok,
+      guarantee: report.guarantee,
+      summary: report.summary,
+      findings: report.findings.map((finding) => [finding.code, finding.id, finding.detail]),
+      warnings: report.warnings.map((finding) => [finding.code, finding.id, finding.detail]),
+      counts: report.counts,
+    });
+    let failures = 0;
+    for (let index = 0; index < inputs.length; index += 1) {
+      const row = inputs[index]!;
+      const base = auditClosed(row.input, opened.keys.policy);
+      const variants = {
+        shuffle: shuffleValue(structuredClone(row.input), rngOf(10_000 + index)),
+        duplicate: duplicateRecords(structuredClone(row.input)),
+        plain: plain(structuredClone(row.input)),
+      };
+      for (const mutation of ["shuffle", "duplicate", "plain"] as const) {
+        let variant: AuditReport;
+        try {
+          variant = auditClosed(variants[mutation], opened.keys.policy);
+        } catch (err) {
+          failures += 1;
+          console.log(
+            JSON.stringify({
+              index,
+              kind: row.kind,
+              mutation,
+              error: err instanceof Error ? err.message : String(err),
+              base: brief(base),
+            }),
+          );
+          continue;
+        }
+        try {
+          assert.deepEqual(reportShape(variant), reportShape(base));
+        } catch {
+          failures += 1;
+          console.log(JSON.stringify({ index, kind: row.kind, mutation, base: brief(base), variant: brief(variant) }));
+        }
+      }
+    }
+    console.log(`pq metamorphic inputs: ${inputs.length}`);
+    assert.equal(failures, 0);
   });
 });
 

@@ -348,6 +348,11 @@ function checkHybridArray(
     return;
   }
   for (let i = 0; i < value.length; i += 1) {
+    // A hole is this array's own missing index. An inherited index is not a member.
+    if (!Object.hasOwn(value, String(i))) {
+      problems.push({ object: `${collection}[${i}]`, member: null, problem: "wrong-type" });
+      continue;
+    }
     checkHybridWrapper(value[i], `${collection}[${i}]`, roleKey, kind, problems);
   }
 }
@@ -375,6 +380,10 @@ export function checkHybridPresentedForm(input: unknown): PresentedFormProblem[]
         problems.push({ object: "inclusionReceipts", member: null, problem: "wrong-type" });
       } else {
         for (let i = 0; i < own.inclusionReceipts.length; i += 1) {
+          if (!Object.hasOwn(own.inclusionReceipts, String(i))) {
+            problems.push({ object: `inclusionReceipts[${i}]`, member: null, problem: "wrong-type" });
+            continue;
+          }
           const rec = own.inclusionReceipts[i];
           const name = `inclusionReceipts[${i}]`;
           if (!isPlainObject(rec)) {

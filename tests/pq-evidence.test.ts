@@ -518,6 +518,19 @@ describe("hybrid refusal precedence", () => {
     assert.equal(over.length, 131074);
     assert.equal(/^[0-9a-f]+$/.test(over), false);
     refused(verifyHybridReceipt({ ...hybrid, pqCoseHex: over }, policy), "pq-signature-bad", "pq-hex-too-long");
+    let classicReads = 0;
+    const nested = new Proxy(hybrid.receipt, {
+      get(target, prop, receiver) {
+        if (prop === "coseHex") classicReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    refused(
+      verifyHybridReceipt({ ...hybrid, receipt: nested, pqCoseHex: over }, policy),
+      "pq-signature-bad",
+      "pq-hex-too-long",
+    );
+    assert.equal(classicReads, 0);
     refused(
       verifyHybridReceipt({ ...hybrid, receipt: { ...hybrid.receipt, coseHex: over } }, policy),
       "pq-suite-mismatch",
