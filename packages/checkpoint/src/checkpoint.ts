@@ -3,18 +3,26 @@ import { canonical, hashClaimRefusal, isValidAmountText } from "@cedulon/core";
 import {
   CTY_CHECKPOINT,
   asMap,
+  assertHybridPayloadBound,
   cborMap,
+  createHybridPolicy,
   decodeCbor,
   decodeCoseSign1,
   encodeCbor,
+  hexToBytes,
   mapGet,
   asSigner,
   sameSpkiKey,
   signCoseSign1,
+  signPqCoseSign1,
   verifyCoseSign1,
-  type Signer,
+  verifyHybridEnvelope,
   type CborMap,
   type CborVal,
+  type HybridPolicy,
+  type HybridVerifyResult,
+  type PqSigner,
+  type Signer,
 } from "@cedulon/cose";
 import { receiptHash, type SignedReceipt } from "@cedulon/receipts";
 import { strictHexBytes } from "./transparency.ts";
@@ -353,6 +361,81 @@ export function findEquivocation(
     if (hashes.size > 1) {
       return { epoch, hashes: [...hashes].sort() };
     }
+  }
+  return null;
+}
+
+export type { HybridVerifyResult } from "@cedulon/cose";
+
+/** Classic checkpoint plus the ML-DSA-87 COSE_Sign1 that binds its bytes. */
+export type HybridCheckpoint = {
+  hybrid: 1;
+  checkpoint: SignedCheckpoint;
+  pqCoseHex: string;
+};
+
+/**
+ * Sign the classic checkpoint, then the PQ half over those exact bytes.
+ * Returned only after both halves verify. A failure throws and publishes nothing.
+ */
+export function signHybridCheckpoint(
+  claims: CheckpointClaims,
+  classicSigner: Signer,
+  pqSigner: PqSigner,
+): HybridCheckpoint {
+  assertHybridPayloadBound(checkpointToCbor(claims));
+  const checkpoint = signCheckpoint(claims, classicSigner);
+  const pq = signPqCoseSign1(hexToBytes(checkpoint.coseHex), pqSigner, CTY_CHECKPOINT);
+  const hybrid: HybridCheckpoint = {
+    hybrid: 1,
+    checkpoint,
+    pqCoseHex: Buffer.from(pq).toString("hex"),
+  };
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "signing-self-check",
+    receiptPairs: [{ ed25519Spki: classicSigner.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
+    checkpointPairs: [{ ed25519Spki: classicSigner.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
+  });
+  if (!created.ok) {
+    throw new Error(created.code);
+  }
+  const verified = verifyHybridCheckpoint(hybrid, created.policy);
+  if (!verified.ok) {
+    throw new Error("pq-signer-failed");
+  }
+  return hybrid;
+}
+
+/** Evidence verification. Malformed input and a missing runtime return a result. */
+export function verifyHybridCheckpoint(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
+  return verifyHybridEnvelope(evidence, policy, "checkpoint", (payload, nested) => checkpointClaimsOk(payload, nested));
+}
+
+function checkpointClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {
+  if (nested.encoding !== "cose") {
+    return { ok: false, code: "pq-suite-mismatch", detail: "checkpoint-encoding" };
+  }
+  const claims = nested.claims;
+  if (claims === null || typeof claims !== "object" || Array.isArray(claims)) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+  }
+  const presented = claims as CheckpointClaims;
+  const head = hashClaimRefusal("chainHeadHash", presented.chainHeadHash, true);
+  if (head) {
+    return { ok: false, code: "pq-suite-mismatch", detail: head };
+  }
+  const prev = hashClaimRefusal("prevCheckpointHash", presented.prevCheckpointHash, true);
+  if (prev) {
+    return { ok: false, code: "pq-suite-mismatch", detail: prev };
+  }
+  try {
+    const decoded = checkpointFromCbor(payload);
+    if (canonical(decoded) !== canonical(presented)) {
+      return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+    }
+  } catch {
+    return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
   }
   return null;
 }

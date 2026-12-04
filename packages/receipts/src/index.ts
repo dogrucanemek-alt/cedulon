@@ -5,7 +5,9 @@ import {
   CTY_RECEIPT,
   asMap,
   asSigner,
+  assertHybridPayloadBound,
   cborMap,
+  createHybridPolicy,
   decodeCbor,
   decodeCoseSign1,
   encodeCbor,
@@ -13,7 +15,12 @@ import {
   mapGet,
   sameSpkiKey,
   signCoseSign1,
+  signPqCoseSign1,
   verifyCoseSign1,
+  verifyHybridEnvelope,
+  type HybridPolicy,
+  type HybridVerifyResult,
+  type PqSigner,
   type Signer,
 } from "@cedulon/cose";
 
@@ -598,6 +605,95 @@ export function makeDisputeBundle(input: {
     acceptanceCriteriaHash: input.acceptanceCriteriaHash,
     matchesAcceptance: deliveryHash === input.acceptanceCriteriaHash,
   };
+}
+
+export type { HybridVerifyResult } from "@cedulon/cose";
+
+/** Classic receipt plus the ML-DSA-87 COSE_Sign1 that binds its bytes. */
+export type HybridReceipt = {
+  hybrid: 1;
+  receipt: SignedReceipt;
+  pqCoseHex: string;
+};
+
+/**
+ * Sign the classic receipt, then the PQ half over those exact bytes.
+ * Returned only after both halves verify under the signers' public keys.
+ * A failure throws a named error and publishes nothing.
+ */
+export function signHybridReceipt(
+  claims: SpendReceiptClaims,
+  classicSigner: Signer,
+  pqSigner: PqSigner,
+): HybridReceipt {
+  assertHybridPayloadBound(claimsToCbor(claims));
+  const receipt = signReceiptCose(claims, classicSigner);
+  if (!receipt.coseHex) {
+    throw new Error("pq-suite-mismatch");
+  }
+  const pq = signPqCoseSign1(hexToBytes(receipt.coseHex), pqSigner, CTY_RECEIPT);
+  const hybrid: HybridReceipt = {
+    hybrid: 1,
+    receipt,
+    pqCoseHex: Buffer.from(pq).toString("hex"),
+  };
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "signing-self-check",
+    receiptPairs: [{ ed25519Spki: classicSigner.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
+    checkpointPairs: [{ ed25519Spki: classicSigner.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
+  });
+  if (!created.ok) {
+    throw new Error(created.code);
+  }
+  const verified = verifyHybridReceipt(hybrid, created.policy);
+  if (!verified.ok) {
+    throw new Error("pq-signer-failed");
+  }
+  return hybrid;
+}
+
+/** Evidence verification. Malformed input and a missing runtime return a result. */
+export function verifyHybridReceipt(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
+  return verifyHybridEnvelope(evidence, policy, "receipt", (payload, nested) => receiptClaimsOk(payload, nested));
+}
+
+function receiptClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {
+  if (nested.encoding !== "cose") {
+    return { ok: false, code: "pq-suite-mismatch", detail: "receipt-encoding" };
+  }
+  const claims = nested.claims;
+  if (claims === null || typeof claims !== "object" || Array.isArray(claims)) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+  }
+  const presented = claims as SpendReceiptClaims;
+  if (presented.noManifest !== (presented.manifestHash === null)) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "no-manifest" };
+  }
+  const policyHash = hashClaimRefusal("policyHash", presented.policyHash);
+  if (policyHash) {
+    return { ok: false, code: "pq-suite-mismatch", detail: policyHash };
+  }
+  const manifest = hashClaimRefusal("manifestHash", presented.manifestHash, true);
+  if (manifest) {
+    return { ok: false, code: "pq-suite-mismatch", detail: manifest };
+  }
+  const prev = hashClaimRefusal("prevReceiptHash", presented.prevReceiptHash, true);
+  if (prev) {
+    return { ok: false, code: "pq-suite-mismatch", detail: prev };
+  }
+  try {
+    const decoded = claimsFromCbor(payload);
+    if (canonical(decoded) !== canonical(presented)) {
+      return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+    }
+    if (!isValidNonce(decoded.nonce)) {
+      return { ok: false, code: "pq-suite-mismatch", detail: "nonce-too-short" };
+    }
+  } catch {
+    return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+  }
+  return null;
 }
 
 export function verifyDisputeBundle(bundle: DisputeEvidenceBundle): boolean {

@@ -1,0 +1,693 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  CBOR_MAX_STRING,
+  COSE_ALG_ED25519,
+  COSE_ALG_ML_DSA_87,
+  CTY_CHECKPOINT,
+  CTY_RECEIPT,
+  cborMap,
+  createHybridPolicy,
+  decodeCbor,
+  decodeCoseSign1,
+  encodeCbor,
+  isCborMap,
+  mapGet,
+  encodeCoseSign1,
+  hexToBytes,
+  kidFromPublicKeyPem,
+  pemPqSigner,
+  pemSigner,
+  pqRuntimeAccounting,
+  sigStructure,
+  type HybridPolicy,
+  type PqSigner,
+} from "@cedulon/cose";
+import {
+  buildCheckpointClaims,
+  checkpointHash,
+  signHybridCheckpoint,
+  verifyCheckpoint,
+  verifyHybridCheckpoint,
+  type CheckpointClaims,
+  type HybridCheckpoint,
+} from "@cedulon/checkpoint";
+import {
+  counterSign,
+  publicAnchorEncoding,
+  receiptHash,
+  scittAnchorStub,
+  signHybridReceipt,
+  signReceiptUnchecked,
+  verifyCounterSignature,
+  verifyHybridReceipt,
+  verifyReceipt,
+  type HybridReceipt,
+  type SignedReceipt,
+} from "@cedulon/receipts";
+import {
+  PQ_RUNTIME,
+  ed25519Pair,
+  goPins,
+  mlDsa87Pair,
+  readJson,
+  receiptClaims,
+  replaceSignature,
+  requirePositiveRuntime,
+  sha384,
+  signedPq,
+} from "./pq-fixtures.ts";
+
+const ML_DSA_LEN = 4627;
+
+function pin(ed: string, pq: string) {
+  return { ed25519Spki: ed, mlDsa87Spki: pq };
+}
+
+function bothRoles(pairs: Array<{ ed: string; pq: string }>, issuerId = "issuer"): HybridPolicy {
+  const pins = pairs.map((p) => pin(p.ed, p.pq));
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId,
+    receiptPairs: pins,
+    checkpointPairs: pins,
+  });
+  if (!created.ok) {
+    assert.fail(`${created.code} ${created.detail}`);
+  }
+  return created.policy;
+}
+
+function oneRole(receipt: Array<{ ed: string; pq: string }>, checkpoint: Array<{ ed: string; pq: string }>): HybridPolicy {
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "roles",
+    receiptPairs: receipt.map((p) => pin(p.ed, p.pq)),
+    checkpointPairs: checkpoint.map((p) => pin(p.ed, p.pq)),
+  });
+  if (!created.ok) {
+    assert.fail(`${created.code} ${created.detail}`);
+  }
+  return created.policy;
+}
+
+function refused(result: { ok: boolean; code?: string; detail?: string }, code: string, detail: string): void {
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.code, code);
+    assert.equal(result.detail, detail);
+  }
+}
+
+function goPolicy(): HybridPolicy {
+  const pins = goPins();
+  return bothRoles([{ ed: pins.ed25519SpkiPem, pq: pins.mlDsa87SpkiPem }], "go-v1");
+}
+
+describe("Go hybrid vector", () => {
+  it("verifies the classic half on every runtime and the hybrid on ML-DSA", () => {
+    const hybrid = readJson("go-hybrid-receipt.json");
+    const receipt = (hybrid as { receipt: SignedReceipt }).receipt;
+    assert.equal(verifyReceipt(receipt), true);
+    const pins = goPins();
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "go-v1",
+      receiptPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+      checkpointPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+    });
+    if (!created.ok) {
+      if (process.env.CEDULON_REQUIRE_PQ === "1") {
+        assert.fail(`Go vector did not verify on Node ${process.versions.node}: ${created.code}`);
+      }
+      assert.equal(PQ_RUNTIME, false);
+      assert.equal(created.code, "pq-unsupported-runtime");
+      assert.equal(created.detail, "runtime");
+      return;
+    }
+    assert.equal(PQ_RUNTIME, true);
+    assert.deepEqual(verifyHybridReceipt(hybrid, created.policy), { ok: true });
+    const vector = readJson("go-vector.json") as { evidence: unknown; sigStructureHex: string };
+    assert.equal(vector.sigStructureHex, "00");
+    assert.deepEqual(verifyHybridReceipt(vector.evidence, created.policy), { ok: true });
+    const swapped = structuredClone(hybrid) as { receipt: { publicKeyPem: string } };
+    swapped.receipt.publicKeyPem = ed25519Pair().publicKeyPem;
+    assert.deepEqual(verifyHybridReceipt(swapped, created.policy), { ok: true });
+    assert.notEqual(swapped.receipt.publicKeyPem, receipt.publicKeyPem);
+  });
+
+  it("matches each committed negative", () => {
+    const pins = goPins();
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "go-neg",
+      receiptPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+      checkpointPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+    });
+    const names = [
+      "neg-wrong-context",
+      "neg-alg-48",
+      "neg-alg-49",
+      "neg-content-type",
+      "neg-digest",
+      "neg-noncanonical-head",
+      "neg-noncanonical-length",
+      "neg-truncated-array",
+      "neg-truncated-map",
+      "neg-truncated-string",
+      "neg-crit-unknown",
+      "neg-wrapper-version",
+      "neg-wrapper-members",
+    ];
+    if (!created.ok) {
+      if (requirePositiveRuntime()) {
+        assert.fail(created.code);
+      }
+      assert.equal(created.code, "pq-unsupported-runtime");
+      return;
+    }
+    for (const name of names) {
+      const file = readJson(`${name}.json`) as { expected: { code: string; detail: string }; evidence: unknown };
+      const result = verifyHybridReceipt(file.evidence, created.policy);
+      assert.deepEqual(result, { ok: false, code: file.expected.code, detail: file.expected.detail }, name);
+    }
+    const crit = readJson("crit-content-type.json") as {
+      pqCoseHex: string;
+      receipt: { coseHex: string };
+    };
+    assert.deepEqual(verifyHybridReceipt(crit, created.policy), { ok: true });
+    for (const hex of [crit.pqCoseHex, crit.receipt.coseHex]) {
+      const header = decodeCbor(decodeCoseSign1(hexToBytes(hex)).protectedHeader);
+      assert.equal(isCborMap(header), true);
+      if (isCborMap(header)) {
+        assert.deepEqual(mapGet(header, 2), [3]);
+      }
+    }
+  });
+});
+
+describe("hybrid receipts and checkpoints", () => {
+  it("verifies, hedges the PQ half, and leaves classic identity unchanged", () => {
+    if (!requirePositiveRuntime()) {
+      const pins = goPins();
+      const created = createHybridPolicy({
+        mode: "hybrid",
+        issuerId: "runtime",
+        receiptPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+        checkpointPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+      });
+      assert.equal(created.ok, false);
+      if (!created.ok) {
+        assert.equal(created.code, "pq-unsupported-runtime");
+      }
+      return;
+    }
+    const ed = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const classic = pemSigner(ed.privateKeyPem, ed.publicKeyPem);
+    const pqSigner = pemPqSignerOf(pq);
+    const claims = receiptClaims();
+    const first = signHybridReceipt(claims, classic, pqSigner);
+    const second = signHybridReceipt(claims, classic, pqSigner);
+    const policy = bothRoles([{ ed: ed.publicKeyPem, pq: pq.publicKeyPem }]);
+    assert.deepEqual(verifyHybridReceipt(first, policy), { ok: true });
+    assert.deepEqual(verifyHybridReceipt(second, policy), { ok: true });
+    assert.equal(first.receipt.coseHex, second.receipt.coseHex);
+    assert.equal(first.receipt.signature, second.receipt.signature);
+    assert.equal(receiptHash(first.receipt), receiptHash(second.receipt));
+    assert.notEqual(first.pqCoseHex, second.pqCoseHex);
+    const a = decodeCoseSign1(hexToBytes(first.pqCoseHex));
+    const b = decodeCoseSign1(hexToBytes(second.pqCoseHex));
+    assert.equal(Buffer.from(a.protectedHeader).equals(b.protectedHeader), true);
+    assert.equal(Buffer.from(a.payload).equals(b.payload), true);
+    assert.equal(Buffer.from(a.signature).equals(b.signature), false);
+    assert.equal(JSON.stringify(publicAnchorEncoding(first.receipt, "public-hash")).includes("pqCoseHex"), false);
+    assert.equal(JSON.stringify(publicAnchorEncoding(first.receipt, "public-hash")).includes("ml-dsa"), false);
+    assert.deepEqual(scittAnchorStub(first.receipt), scittAnchorStub(second.receipt));
+    const payee = ed25519Pair();
+    const countersigned = counterSign(first.receipt, payee.privateKeyPem, payee.publicKeyPem, ed.publicKeyPem);
+    assert.equal(verifyCounterSignature(countersigned, payee.publicKeyPem), true);
+    const swapped: HybridReceipt = { ...first, pqCoseHex: second.pqCoseHex };
+    assert.deepEqual(verifyHybridReceipt(swapped, policy), { ok: true });
+    assert.equal(verifyCounterSignature(countersigned, payee.publicKeyPem), true);
+    assert.equal(verifyReceipt(first.receipt), true);
+
+    const cpClaims = checkpointClaims();
+    const cp1 = signHybridCheckpoint(cpClaims, classic, pqSigner);
+    const cp2 = signHybridCheckpoint(cpClaims, classic, pqSigner);
+    assert.deepEqual(verifyHybridCheckpoint(cp1, policy), { ok: true });
+    assert.equal(checkpointHash(cp1.checkpoint), checkpointHash(cp2.checkpoint));
+    assert.notEqual(cp1.pqCoseHex, cp2.pqCoseHex);
+    assert.equal(verifyCheckpoint(cp1.checkpoint, ed.publicKeyPem), true);
+    const cpSwapped: HybridCheckpoint = { ...cp1, pqCoseHex: cp2.pqCoseHex };
+    assert.deepEqual(verifyHybridCheckpoint(cpSwapped, policy), { ok: true });
+  });
+
+  it("selects one configured pair and ignores a carried key", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const aEd = ed25519Pair();
+    const bEd = ed25519Pair();
+    const aPq = mlDsa87Pair();
+    const bPq = mlDsa87Pair();
+    const cPq = mlDsa87Pair();
+    const claims = receiptClaims();
+    const receiptA = signHybridReceipt(claims, pemSigner(aEd.privateKeyPem, aEd.publicKeyPem), pemPqSignerOf(aPq));
+    const crossed = cross(receiptA, bPq, aEd.publicKeyPem);
+    const separate = bothRoles([
+      { ed: aEd.publicKeyPem, pq: aPq.publicKeyPem },
+      { ed: bEd.publicKeyPem, pq: bPq.publicKeyPem },
+    ]);
+    const before = pqRuntimeAccounting().pqEvidenceVerifyCalls;
+    refused(verifyHybridReceipt(crossed, separate), "issuer-key-mismatch", "kid");
+    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, before);
+    const rotation = bothRoles([
+      { ed: aEd.publicKeyPem, pq: aPq.publicKeyPem },
+      { ed: aEd.publicKeyPem, pq: bPq.publicKeyPem },
+    ]);
+    const rotated = cross(receiptA, bPq, aEd.publicKeyPem);
+    assert.deepEqual(verifyHybridReceipt(receiptA, rotation), { ok: true });
+    assert.deepEqual(verifyHybridReceipt(rotated, rotation), { ok: true });
+    const roles = oneRole(
+      [{ ed: bEd.publicKeyPem, pq: bPq.publicKeyPem }],
+      [{ ed: aEd.publicKeyPem, pq: aPq.publicKeyPem }],
+    );
+    refused(verifyHybridReceipt(receiptA, roles), "issuer-key-mismatch", "kid");
+    const cp = signHybridCheckpoint(
+      checkpointClaims(),
+      pemSigner(aEd.privateKeyPem, aEd.publicKeyPem),
+      pemPqSignerOf(aPq),
+    );
+    assert.deepEqual(verifyHybridCheckpoint(cp, roles), { ok: true });
+    const carried = structuredClone(receiptA);
+    carried.receipt.publicKeyPem = cPq.publicKeyPem;
+    assert.deepEqual(verifyHybridReceipt(carried, rotation), { ok: true });
+    refused(
+      verifyHybridReceipt({ ...receiptA, mlDsa87Spki: aPq.publicKeyPem }, rotation),
+      "pq-suite-mismatch",
+      "wrapper-members",
+    );
+  });
+});
+
+describe("hybrid signing bounds", () => {
+  it("checks CBOR size before either signer", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const ed = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const realClassic = pemSigner(ed.privateKeyPem, ed.publicKeyPem);
+    const realPq = pemPqSignerOf(pq);
+    let classicCalls = 0;
+    let pqCalls = 0;
+    const classic = {
+      publicKeyPem: realClassic.publicKeyPem,
+      sign(payload: Uint8Array) {
+        classicCalls += 1;
+        return realClassic.sign(payload);
+      },
+    };
+    const pqSigner: PqSigner = {
+      alg: -50,
+      publicKeyPem: realPq.publicKeyPem,
+      sign(bytes) {
+        pqCalls += 1;
+        return realPq.sign(bytes);
+      },
+    };
+    const oversized = "p".repeat(CBOR_MAX_STRING + 1);
+    assert.equal(messageOf(() => signHybridReceipt(receiptClaims({ payer: oversized }), classic, pqSigner)), "cbor-too-large");
+    assert.equal(classicCalls, 0);
+    assert.equal(pqCalls, 0);
+    const checkpoint = checkpointClaims();
+    checkpoint.totals = { USD: "1".repeat(CBOR_MAX_STRING + 1) };
+    assert.equal(messageOf(() => signHybridCheckpoint(checkpoint, classic, pqSigner)), "cbor-too-large");
+    assert.equal(classicCalls, 0);
+    assert.equal(pqCalls, 0);
+  });
+});
+
+describe("hybrid refusal precedence", () => {
+  it("refuses the wrapper before the bytes", () => {
+    const policy = runtimePolicy();
+    if (policy === null) return;
+    const hybrid = sample(policy);
+    refused(verifyHybridReceipt(hybrid.receipt, policy), "pq-signature-missing", "legacy-object");
+    refused(verifyHybridReceipt(null, policy), "pq-suite-mismatch", "wrapper-type");
+    refused(verifyHybridReceipt([], policy), "pq-suite-mismatch", "wrapper-type");
+    refused(verifyHybridReceipt({ hybrid: 1, receipt: hybrid.receipt }, policy), "pq-signature-missing", "pq-absent");
+    refused(verifyHybridReceipt({ hybrid: 1, receipt: hybrid.receipt, pqCoseHex: "" }, policy), "pq-signature-missing", "pq-absent");
+    refused(verifyHybridReceipt({ hybrid: 1, receipt: hybrid.receipt, pqCoseHex: null }, policy), "pq-signature-bad", "pq-hex-type");
+    refused(verifyHybridReceipt({ hybrid: 1, receipt: hybrid.receipt, pqCoseHex: 1 }, policy), "pq-signature-bad", "pq-hex-type");
+    refused(verifyHybridReceipt({ hybrid: 1, receipt: hybrid.receipt, pqCoseHex: { hex: "aa" } }, policy), "pq-signature-bad", "pq-hex-type");
+    refused(verifyHybridReceipt({ hybrid: 2, receipt: hybrid.receipt, pqCoseHex: "" }, policy), "pq-suite-mismatch", "wrapper-version");
+    refused(verifyHybridReceipt({ hybrid: 1, checkpoint: hybrid.receipt, pqCoseHex: "" }, policy), "pq-suite-mismatch", "wrapper-role");
+    refused(verifyHybridReceipt({ hybrid: 1, receipt: hybrid.receipt, pqCoseHex: "", extra: true }, policy), "pq-suite-mismatch", "wrapper-members");
+    refused(verifyHybridReceipt({ hybrid: 1, receipt: "x", pqCoseHex: "aa" }, policy), "pq-suite-mismatch", "wrapper-role");
+    const corrupt = { ...hybrid, receipt: { ...hybrid.receipt, coseHex: "zz" }, pqCoseHex: "" };
+    refused(verifyHybridReceipt(corrupt, policy), "pq-signature-missing", "pq-absent");
+    refused(
+      verifyHybridReceipt({ ...hybrid, receipt: { ...hybrid.receipt, coseHex: "zz" }, pqCoseHex: "zz" }, policy),
+      "pq-suite-mismatch",
+      "hex-not-hex",
+    );
+  });
+
+  it("caps each hex envelope before it scans", () => {
+    const policy = runtimePolicy();
+    if (policy === null) return;
+    const hybrid = sample(policy);
+    const over = "aa".repeat(65537);
+    assert.equal(over.length, 131074);
+    refused(verifyHybridReceipt({ ...hybrid, pqCoseHex: over }, policy), "pq-signature-bad", "pq-hex-too-long");
+    refused(
+      verifyHybridReceipt({ ...hybrid, receipt: { ...hybrid.receipt, coseHex: over } }, policy),
+      "pq-suite-mismatch",
+      "classic-hex-too-long",
+    );
+    refused(verifyHybridReceipt({ ...hybrid, pqCoseHex: "abc" }, policy), "pq-signature-bad", "hex-odd");
+    refused(verifyHybridReceipt({ ...hybrid, pqCoseHex: "AA" }, policy), "pq-signature-bad", "hex-not-lowercase");
+    refused(verifyHybridReceipt({ ...hybrid, pqCoseHex: "zz" }, policy), "pq-signature-bad", "hex-not-hex");
+    refused(verifyHybridReceipt({ ...hybrid, pqCoseHex: "aa  bb" }, policy), "pq-signature-bad", "hex-not-hex");
+  });
+
+  it("isolates profile mismatches that still carry a valid signature", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const ed = ed25519Pair();
+    const other = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const signer = pemPqSignerOf(pq);
+    const policy = bothRoles([{ ed: ed.publicKeyPem, pq: pq.publicKeyPem }]);
+    const hybrid = signHybridReceipt(receiptClaims(), pemSigner(ed.privateKeyPem, ed.publicKeyPem), signer);
+    const classicBytes = hexToBytes(hybrid.receipt.coseHex!);
+    const payload = decodeCoseSign1(classicBytes).payload;
+
+    const flipped = Buffer.from(classicBytes);
+    flipped[flipped.length - 2] ^= 0x01;
+    refused(
+      verifyHybridReceipt({ ...hybrid, receipt: { ...hybrid.receipt, coseHex: flipped.toString("hex") } }, policy),
+      "pq-suite-mismatch",
+      "pair-digest",
+    );
+
+    const otherReceipt = signHybridReceipt(hybrid.receipt.claims, pemSigner(other.privateKeyPem, other.publicKeyPem), signer);
+    refused(
+      verifyHybridReceipt({ ...otherReceipt, pqCoseHex: hybrid.pqCoseHex }, policy),
+      "pq-suite-mismatch",
+      "pair-digest",
+    );
+
+    const otherPayload = new Uint8Array(payload);
+    otherPayload[0] ^= 0xff;
+    const digest = sha384(classicBytes);
+    const differentPayload = signedPq({ payload: otherPayload, pq: signer, classicBytes, digest });
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(differentPayload).toString("hex") }, policy),
+      "pq-suite-mismatch",
+      "payload",
+    );
+
+    const wrongOrder = signedPq({
+      payload,
+      pq: signer,
+      classicBytes,
+      pair: [1, [COSE_ALG_ML_DSA_87, COSE_ALG_ED25519], new Uint8Array(digest)],
+    });
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(wrongOrder).toString("hex") }, policy),
+      "pq-suite-mismatch",
+      "pair-value",
+    );
+
+    const wrongType = signedPq({ payload, pq: signer, classicBytes, contentType: CTY_CHECKPOINT });
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(wrongType).toString("hex") }, policy),
+      "pq-suite-mismatch",
+      "content-type",
+    );
+
+    const crit = signedPq({ payload, pq: signer, classicBytes, crit: ["cedulon-pair"] });
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(crit).toString("hex") }, policy),
+      "pq-signature-bad",
+      "cose-protected-header",
+    );
+
+    const dup = Buffer.from(
+      "a26c636564756c6f6e2d70616972016c636564756c6f6e2d7061697201",
+      "hex",
+    );
+    const duplicate = encodeCoseSign1({
+      protectedHeader: dup,
+      unprotected: {},
+      payload,
+      signature: new Uint8Array([0]),
+    });
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(duplicate).toString("hex") }, policy),
+      "pq-signature-bad",
+      "cbor-duplicate-key",
+    );
+
+    const header = decodeCoseSign1(hexToBytes(hybrid.pqCoseHex)).protectedHeader;
+    const unprotected = encodeCbor([
+      header,
+      cborMap([["cedulon-pair", 1]]),
+      payload,
+      signer.sign(sigStructure(header, payload)),
+    ]);
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(unprotected).toString("hex") }, policy),
+      "pq-signature-bad",
+      "cose-sign1-unprotected",
+    );
+
+    const classicHeader = encodeCbor(cborMap([
+      [1, COSE_ALG_ED25519],
+      [3, CTY_RECEIPT],
+      [4, kidFromPublicKeyPem(ed.publicKeyPem)],
+      ["cedulon-pair", [1, [COSE_ALG_ED25519, COSE_ALG_ML_DSA_87], new Uint8Array(48)]],
+    ]));
+    const classicSig = pemSigner(ed.privateKeyPem, ed.publicKeyPem).sign(sigStructure(classicHeader, payload));
+    const labeled = encodeCoseSign1({
+      protectedHeader: classicHeader,
+      unprotected: {},
+      payload,
+      signature: classicSig,
+    });
+    const labeledPq = signedPq({ payload, pq: signer, classicBytes: labeled });
+    refused(
+      verifyHybridReceipt({
+        ...hybrid,
+        receipt: {
+          ...hybrid.receipt,
+          coseHex: Buffer.from(labeled).toString("hex"),
+          signature: Buffer.from(classicSig).toString("base64"),
+        },
+        pqCoseHex: Buffer.from(labeledPq).toString("hex"),
+      }, policy),
+      "pq-suite-mismatch",
+      "classic-pair-label",
+    );
+  });
+
+  it("checks lengths before either verifier and classic before PQ", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const ed = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const signer = pemPqSignerOf(pq);
+    const policy = bothRoles([{ ed: ed.publicKeyPem, pq: pq.publicKeyPem }]);
+    const hybrid = signHybridReceipt(receiptClaims(), pemSigner(ed.privateKeyPem, ed.publicKeyPem), signer);
+    const classicBytes = hexToBytes(hybrid.receipt.coseHex!);
+    const payload = decodeCoseSign1(classicBytes).payload;
+
+    const shortBoth = wrap(hybrid, replaceSignature(classicBytes, new Uint8Array(8)), signer, new Uint8Array(8));
+    const before = pqRuntimeAccounting();
+    refused(verifyHybridReceipt(shortBoth.evidence, policy), "pq-signature-bad", "pq-signature-length");
+    assert.equal(pqRuntimeAccounting().classicEvidenceVerifyCalls, before.classicEvidenceVerifyCalls);
+    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, before.pqEvidenceVerifyCalls);
+
+    const shortPq = wrap(hybrid, classicBytes, signer, new Uint8Array(8));
+    const mid = pqRuntimeAccounting();
+    refused(verifyHybridReceipt(shortPq.evidence, policy), "pq-signature-bad", "pq-signature-length");
+    assert.equal(pqRuntimeAccounting().classicEvidenceVerifyCalls, mid.classicEvidenceVerifyCalls);
+
+    const shortClassic = wrap(hybrid, replaceSignature(classicBytes, new Uint8Array(8)), signer);
+    refused(verifyHybridReceipt(shortClassic.evidence, policy), "classic-signature-bad", "classic-signature-length");
+    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, mid.pqEvidenceVerifyCalls);
+
+    const garbageClassic = replaceSignature(classicBytes, Buffer.alloc(64, 9));
+    const garbage = wrap(hybrid, garbageClassic, signer, Buffer.alloc(ML_DSA_LEN, 3));
+    const atClassic = pqRuntimeAccounting();
+    refused(verifyHybridReceipt(garbage.evidence, policy), "classic-signature-bad", "classic-verify");
+    assert.equal(pqRuntimeAccounting().classicEvidenceVerifyCalls, atClassic.classicEvidenceVerifyCalls + 1);
+    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, atClassic.pqEvidenceVerifyCalls);
+
+    const badCopy = {
+      ...hybrid,
+      receipt: { ...hybrid.receipt, signature: "AAAA" },
+    };
+    const atCopy = pqRuntimeAccounting();
+    refused(verifyHybridReceipt(badCopy, policy), "classic-signature-bad", "signature-copy");
+    assert.equal(pqRuntimeAccounting().classicEvidenceVerifyCalls, atCopy.classicEvidenceVerifyCalls + 1);
+    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, atCopy.pqEvidenceVerifyCalls);
+
+    const flipped = Buffer.from(hexToBytes(hybrid.pqCoseHex));
+    const msg = decodeCoseSign1(flipped);
+    const badSig = new Uint8Array(msg.signature);
+    badSig[0] ^= 0x01;
+    const resigned = encodeCoseSign1({ ...msg, signature: badSig });
+    const atPq = pqRuntimeAccounting();
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(resigned).toString("hex") }, policy),
+      "pq-signature-bad",
+      "pq-verify",
+    );
+    assert.equal(pqRuntimeAccounting().classicEvidenceVerifyCalls, atPq.classicEvidenceVerifyCalls + 1);
+    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, atPq.pqEvidenceVerifyCalls + 1);
+
+    const wrongKid = signedPq({
+      payload,
+      pq: signer,
+      classicBytes,
+      kid: new Uint8Array(8).fill(0x11),
+      signature: new Uint8Array(4),
+    });
+    const atKid = pqRuntimeAccounting();
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(wrongKid).toString("hex") }, policy),
+      "issuer-key-mismatch",
+      "kid",
+    );
+    assert.equal(pqRuntimeAccounting().classicEvidenceVerifyCalls, atKid.classicEvidenceVerifyCalls);
+    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, atKid.pqEvidenceVerifyCalls);
+
+    const presented = structuredClone(hybrid);
+    presented.receipt.claims.policyHash = "zz";
+    refused(verifyHybridReceipt(presented, policy), "pq-suite-mismatch", "malformed-policy-hash");
+    presented.receipt.claims.policyHash = hybrid.receipt.claims.policyHash;
+    presented.receipt.claims.noManifest = false;
+    refused(verifyHybridReceipt(presented, policy), "pq-suite-mismatch", "no-manifest");
+    const encoded = structuredClone(hybrid);
+    encoded.receipt.encoding = "json";
+    refused(verifyHybridReceipt(encoded, policy), "pq-suite-mismatch", "receipt-encoding");
+
+    const unchecked = signReceiptUnchecked(
+      receiptClaims({ nonce: "short" }),
+      pemSigner(ed.privateKeyPem, ed.publicKeyPem),
+    );
+    const uncheckedPq = signedPq({
+      payload: decodeCoseSign1(hexToBytes(unchecked.coseHex!)).payload,
+      pq: signer,
+      classicBytes: hexToBytes(unchecked.coseHex!),
+    });
+    refused(
+      verifyHybridReceipt({ hybrid: 1, receipt: unchecked, pqCoseHex: Buffer.from(uncheckedPq).toString("hex") }, policy),
+      "pq-suite-mismatch",
+      "nonce-too-short",
+    );
+  });
+});
+
+function messageOf(fn: () => unknown): string {
+  try {
+    fn();
+  } catch (err) {
+    return err instanceof Error ? err.message : "throw";
+  }
+  return "";
+}
+
+function pemPqSignerOf(keys: { privateKeyPem: string; publicKeyPem: string }): PqSigner {
+  return pemPqSigner(keys.privateKeyPem, keys.publicKeyPem);
+}
+
+function assertRuntimeRefusal(): void {
+  const pins = goPins();
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "runtime",
+    receiptPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+    checkpointPairs: [pin(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+  });
+  assert.equal(created.ok, false);
+  if (!created.ok) {
+    assert.equal(created.code, "pq-unsupported-runtime");
+    assert.equal(created.detail, "runtime");
+  }
+}
+
+function checkpointClaims(): CheckpointClaims {
+  return buildCheckpointClaims(1, [], 1_700_000_000_000, 1_700_000_060_000, null);
+}
+
+let cached: { policy: HybridPolicy; hybrid: HybridReceipt } | null = null;
+
+function runtimePolicy(): HybridPolicy | null {
+  if (!requirePositiveRuntime()) {
+    assertRuntimeRefusal();
+    return null;
+  }
+  return samplePolicy().policy;
+}
+
+function samplePolicy(): { policy: HybridPolicy; hybrid: HybridReceipt } {
+  if (cached !== null) return cached;
+  const ed = ed25519Pair();
+  const pq = mlDsa87Pair();
+  const hybrid = signHybridReceipt(
+    receiptClaims(),
+    pemSigner(ed.privateKeyPem, ed.publicKeyPem),
+    pemPqSigner(pq.privateKeyPem, pq.publicKeyPem),
+  );
+  cached = { policy: bothRoles([{ ed: ed.publicKeyPem, pq: pq.publicKeyPem }]), hybrid };
+  return cached;
+}
+
+function sample(policy: HybridPolicy): HybridReceipt {
+  void policy;
+  return samplePolicy().hybrid;
+}
+
+function cross(receipt: HybridReceipt, pq: { privateKeyPem: string; publicKeyPem: string }, edPem: string): HybridReceipt {
+  void edPem;
+  const bytes = hexToBytes(receipt.receipt.coseHex!);
+  const signed = signedPq({
+    payload: decodeCoseSign1(bytes).payload,
+    pq: pemPqSigner(pq.privateKeyPem, pq.publicKeyPem),
+    classicBytes: bytes,
+  });
+  return { ...receipt, pqCoseHex: Buffer.from(signed).toString("hex") };
+}
+
+function wrap(
+  hybrid: HybridReceipt,
+  classic: Uint8Array,
+  pq: PqSigner,
+  signature?: Uint8Array,
+): { evidence: HybridReceipt } {
+  const payload = decodeCoseSign1(classic).payload;
+  const signed = signedPq({ payload, pq, classicBytes: classic, signature });
+  const msg = decodeCoseSign1(classic);
+  return {
+    evidence: {
+      ...hybrid,
+      receipt: {
+        ...hybrid.receipt,
+        coseHex: Buffer.from(classic).toString("hex"),
+        signature: Buffer.from(msg.signature).toString("base64"),
+      },
+      pqCoseHex: Buffer.from(signed).toString("hex"),
+    },
+  };
+}

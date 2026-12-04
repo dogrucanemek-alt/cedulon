@@ -51,4 +51,21 @@ export {
   type CoseSign1,
   type ProtectedHeader,
 } from "./cose.ts";
-export { asSigner, pemSigner, type Signer } from "./signer.ts";
+export { asSigner, pemPqSigner, pemSigner, setPqProbeFaultForTests, type PqSigner, type PqProbeFault, type Signer } from "./signer.ts";
+export {
+  COSE_ALG_ML_DSA_87,
+  assertHybridPayloadBound,
+  signPqCoseSign1,
+  verifyHybridEnvelope,
+  type HybridVerifyResult,
+} from "./pq-cose.ts";
+export {
+  HYBRID_PAIR_MAX,
+  createHybridPolicy,
+  HybridPolicy,
+  type HybridPin,
+  type HybridPolicyConfig,
+  type HybridPolicyResult,
+  type HybridRole,
+} from "./pq-policy.ts";
+export { pqProbeStatus, pqRuntimeAccounting } from "./pq-probe.ts";

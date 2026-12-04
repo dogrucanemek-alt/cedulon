@@ -1,0 +1,29 @@
+# PQ interop
+
+Standard-library Go 1.27 tool. It signs the committed ML-DSA-87 vector and
+verifies a hybrid receipt. It does not download modules.
+
+`generate` writes `interop/pq/v1/` and the embedded probe constants. Ed25519
+and ML-DSA seeds are SHA-256 of the labels in `PROVENANCE.md`. ML-DSA
+signatures use `SignDeterministic` with an empty context, except the
+wrong-context negative. The verifier parses both COSE_Sign1 envelopes,
+rebuilds each Sig_structure from the protected header and payload bytes, and
+checks the pinned keys, the pair digest, and the role. It does not read
+`sigStructureHex`. It rejects non-canonical CBOR heads and lengths, refuses
+a declared array, map, or string that exceeds the remaining input before
+allocating, accepts a protected `crit` header on the same terms as Node
+(labels 1, 3, and 4, each present once), and requires wrapper version 1
+with only the role member and `pqCoseHex`.
+
+From the repository root, with the module cache kept inside this worktree:
+
+```text
+GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . generate -out ../../interop/pq/v1 -probe-ts ../../packages/cose/src/pq-probe-vector.ts
+GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . verify -receipt ../../interop/pq/v1/node-hybrid-receipt.json -pins ../../interop/pq/v1/node-pins.json -role receipt
+GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . checksum -dir ../../interop/pq/v1
+```
+
+`go run -C` is the module directory. The repository root is not a Go module, so the tool is not `go run ./tools/pq-interop` from that root.
+
+On Windows the same variables are set in the shell before `go run`. A
+tampered receipt must exit non-zero. `verify` prints `ok receipt` on success.

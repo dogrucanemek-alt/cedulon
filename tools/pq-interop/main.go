@@ -1,0 +1,833 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+
+	"crypto/mldsa"
+	"crypto/x509"
+)
+
+const (
+	seedEd   = "cedulon-pq-v1 ed25519 seed"
+	seed87   = "cedulon-pq-v1 ml-dsa-87 seed"
+	seed65   = "cedulon-pq-v1 ml-dsa-65 seed"
+	seed44   = "cedulon-pq-v1 ml-dsa-44 seed"
+	contextV = "cedulon-pq-v1-context"
+)
+
+func seed(label string) []byte {
+	sum := sha256.Sum256([]byte(label))
+	return sum[:]
+}
+
+type receiptClaims struct {
+	Payer           string  `json:"payer"`
+	Payee           string  `json:"payee"`
+	Amount          string  `json:"amount"`
+	Currency        string  `json:"currency"`
+	PolicyHash      string  `json:"policyHash"`
+	ManifestHash    *string `json:"manifestHash"`
+	NoManifest      bool    `json:"noManifest"`
+	X402PaymentRef  string  `json:"x402PaymentRef"`
+	TimestampMs     int64   `json:"timestampMs"`
+	Nonce           string  `json:"nonce"`
+	PrevReceiptHash *string `json:"prevReceiptHash"`
+	Outcome         string  `json:"outcome"`
+}
+
+type receiptJSON struct {
+	Claims       receiptClaims `json:"claims"`
+	Signature    string        `json:"signature"`
+	PublicKeyPem string        `json:"publicKeyPem"`
+	Encoding     string        `json:"encoding"`
+	CoseHex      string        `json:"coseHex"`
+}
+
+type hybridJSON struct {
+	Hybrid    int         `json:"hybrid"`
+	Receipt   receiptJSON `json:"receipt"`
+	PqCoseHex string      `json:"pqCoseHex"`
+}
+
+type pinsJSON struct {
+	Ed25519SpkiPem string `json:"ed25519SpkiPem"`
+	MlDsa87SpkiPem string `json:"mlDsa87SpkiPem"`
+}
+
+type negativeJSON struct {
+	Name            string     `json:"name"`
+	Expected        expected   `json:"expected"`
+	Pins            pinsJSON   `json:"pins"`
+	Evidence        hybridJSON `json:"evidence"`
+	SigStructureHex string     `json:"sigStructureHex"`
+}
+
+type expected struct {
+	Code   string `json:"code"`
+	Detail string `json:"detail"`
+}
+
+type probeJSON struct {
+	MessageHex   string `json:"messageHex"`
+	SignatureHex string `json:"signatureHex"`
+	SpkiDerHex   string `json:"spkiDerHex"`
+}
+
+func fixedClaims() receiptClaims {
+	return receiptClaims{
+		Payer:           "payer-go-pq-v1",
+		Payee:           "payee-go-pq-v1",
+		Amount:          "1",
+		Currency:        "USD",
+		PolicyHash:      strings.Repeat("ab", 32),
+		ManifestHash:    nil,
+		NoManifest:      true,
+		X402PaymentRef:  "rail-go-pq-v1",
+		TimestampMs:     1700000000000,
+		Nonce:           "pq-v1-nonce-016b",
+		PrevReceiptHash: nil,
+		Outcome:         "settled",
+	}
+}
+
+func receiptPayload(c receiptClaims) []byte {
+	return encodeMap([][2][]byte{
+		{encodeInt(-70001), encodeText(c.Payer)},
+		{encodeInt(-70002), encodeText(c.Payee)},
+		{encodeInt(-70003), encodeText(c.Amount)},
+		{encodeInt(-70004), encodeText(c.Currency)},
+		{encodeInt(-70005), encodeText(c.PolicyHash)},
+		{encodeInt(-70006), encodeNull()},
+		{encodeInt(-70007), encodeBool(c.NoManifest)},
+		{encodeInt(-70008), encodeText(c.X402PaymentRef)},
+		{encodeInt(-70009), encodeInt(c.TimestampMs)},
+		{encodeInt(-70010), encodeText(c.Nonce)},
+		{encodeInt(-70011), encodeNull()},
+		{encodeInt(-70012), encodeText(c.Outcome)},
+	})
+}
+
+func signClassic(priv ed25519.PrivateKey, spki, payload []byte, contentType string) ([]byte, error) {
+	header := protectedHeader(algEd25519, kidOf(spki), contentType, nil)
+	sig := ed25519.Sign(priv, sigStructure(header, payload))
+	if len(sig) != edSigLen {
+		return nil, errors.New("ed25519 signature length")
+	}
+	return encodeSign1(header, payload, sig), nil
+}
+
+func signPQ(priv *mldsa.PrivateKey, spki, payload, classic []byte, contentType string, alg int64, algs [2]int64, context string) ([]byte, []byte, error) {
+	digest := sha384(classic)
+	header := protectedHeader(alg, kidOf(spki), contentType, pairValue(algs, digest))
+	tbs := sigStructure(header, payload)
+	sig, err := signMLDSA(priv, tbs, context)
+	if err != nil {
+		return nil, nil, err
+	}
+	return encodeSign1(header, payload, sig), tbs, nil
+}
+
+func signPQDigest(priv *mldsa.PrivateKey, spki, payload []byte, contentType string, digest []byte) ([]byte, []byte, error) {
+	header := protectedHeader(algMLDSA87, kidOf(spki), contentType, pairValue([2]int64{algEd25519, algMLDSA87}, digest))
+	tbs := sigStructure(header, payload)
+	sig, err := signMLDSA(priv, tbs, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return encodeSign1(header, payload, sig), tbs, nil
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "generate":
+		os.Exit(generate(os.Args[2:]))
+	case "verify":
+		os.Exit(verifyCmd(os.Args[2:]))
+	case "checksum":
+		os.Exit(checksumCmd(os.Args[2:]))
+	default:
+		usage()
+		os.Exit(2)
+	}
+}
+
+func usage() {
+	fmt.Fprintf(os.Stderr, "usage: pq-interop generate|verify|checksum\n")
+}
+
+func generate(args []string) int {
+	fs := flag.NewFlagSet("generate", flag.ExitOnError)
+	out := fs.String("out", "interop/pq/v1", "vector directory")
+	probeTS := fs.String("probe-ts", "packages/cose/src/pq-probe-vector.ts", "compiled probe constants")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	edPriv := ed25519.NewKeyFromSeed(seed(seedEd))
+	edRaw := edPriv.Public().(ed25519.PublicKey)
+	edSPKI, err := ed25519SPKI(edRaw)
+	if err != nil {
+		return fail(err)
+	}
+	sk87, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), seed(seed87))
+	if err != nil {
+		return fail(err)
+	}
+	sk65, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), seed(seed65))
+	if err != nil {
+		return fail(err)
+	}
+	sk44, err := mldsa.NewPrivateKey(mldsa.MLDSA44(), seed(seed44))
+	if err != nil {
+		return fail(err)
+	}
+	spki87, err := mlSPKI(mldsa.MLDSA87(), sk87.PublicKey().Bytes())
+	if err != nil {
+		return fail(err)
+	}
+	spki65, err := mlSPKI(mldsa.MLDSA65(), sk65.PublicKey().Bytes())
+	if err != nil {
+		return fail(err)
+	}
+	spki44, err := mlSPKI(mldsa.MLDSA44(), sk44.PublicKey().Bytes())
+	if err != nil {
+		return fail(err)
+	}
+	if len(spki87) != mlDSA87SPKI || len(spki65) != mlDSA65SPKI || len(spki44) != mlDSA44SPKI {
+		return fail(errors.New("SPKI length"))
+	}
+	claims := fixedClaims()
+	payload := receiptPayload(claims)
+	classic, err := signClassic(edPriv, edSPKI, payload, ctyReceipt)
+	if err != nil {
+		return fail(err)
+	}
+	pq, tbs, err := signPQ(sk87, spki87, payload, classic, ctyReceipt, algMLDSA87, [2]int64{algEd25519, algMLDSA87}, "")
+	if err != nil {
+		return fail(err)
+	}
+	if len(pqSig(pq)) != mlDSA87SigLen {
+		return fail(errors.New("positive signature length"))
+	}
+	if err := verifyHybrid(classic, pq, edRaw, sk87.PublicKey(), "receipt"); err != nil {
+		return fail(fmt.Errorf("positive self-check: %w", err))
+	}
+	pins := pinsJSON{Ed25519SpkiPem: pemPublic(edSPKI), MlDsa87SpkiPem: pemPublic(spki87)}
+	receipt := receiptFrom(claims, classic, pins.Ed25519SpkiPem)
+	hybrid := hybridJSON{Hybrid: 1, Receipt: receipt, PqCoseHex: hex.EncodeToString(pq)}
+	ctxPQ, _, err := signPQ(sk87, spki87, payload, classic, ctyReceipt, algMLDSA87, [2]int64{algEd25519, algMLDSA87}, contextV)
+	if err != nil {
+		return fail(err)
+	}
+	if err := expectML(sk87, ctxPQ, contextV, true); err != nil {
+		return fail(err)
+	}
+	if err := expectML(sk87, ctxPQ, "", false); err != nil {
+		return fail(err)
+	}
+	pq44, _, err := signPQ(sk44, spki44, payload, classic, ctyReceipt, algMLDSA44, [2]int64{algEd25519, algMLDSA44}, "")
+	if err != nil {
+		return fail(err)
+	}
+	if err := expectML(sk44, pq44, "", true); err != nil {
+		return fail(err)
+	}
+	pq65, _, err := signPQ(sk65, spki65, payload, classic, ctyReceipt, algMLDSA65, [2]int64{algEd25519, algMLDSA65}, "")
+	if err != nil {
+		return fail(err)
+	}
+	if err := expectML(sk65, pq65, "", true); err != nil {
+		return fail(err)
+	}
+	pqCT, _, err := signPQ(sk87, spki87, payload, classic, ctyCheckpoint, algMLDSA87, [2]int64{algEd25519, algMLDSA87}, "")
+	if err != nil {
+		return fail(err)
+	}
+	badDigest := sha384(classic)
+	badDigest[len(badDigest)-1] ^= 0x01
+	pqDigest, _, err := signPQDigest(sk87, spki87, payload, ctyReceipt, badDigest)
+	if err != nil {
+		return fail(err)
+	}
+	if err := os.MkdirAll(*out, 0o755); err != nil {
+		return fail(err)
+	}
+	if err := writeJSON(filepath.Join(*out, "go-hybrid-receipt.json"), hybrid); err != nil {
+		return fail(err)
+	}
+	if err := writeJSON(filepath.Join(*out, "go-pins.json"), pins); err != nil {
+		return fail(err)
+	}
+	vector := map[string]any{
+		"sigStructureHex": "00",
+		"evidence":        hybrid,
+		"pins":            pins,
+	}
+	if err := writeJSON(filepath.Join(*out, "go-vector.json"), vector); err != nil {
+		return fail(err)
+	}
+	probe := probeJSON{
+		MessageHex:   hex.EncodeToString(tbs),
+		SignatureHex: hex.EncodeToString(pqSig(pq)),
+		SpkiDerHex:   hex.EncodeToString(spki87),
+	}
+	if err := writeJSON(filepath.Join(*out, "probe.json"), probe); err != nil {
+		return fail(err)
+	}
+	if err := writeProbeTS(*probeTS, probe); err != nil {
+		return fail(err)
+	}
+	negatives := []struct {
+		file string
+		body negativeJSON
+	}{
+		{"neg-wrong-context.json", negative("wrong-context", "pq-signature-bad", "pq-verify", pins, receipt, ctxPQ)},
+		{"neg-alg-48.json", negative("alg-48", "pq-suite-mismatch", "pq-alg", pins, receipt, pq44)},
+		{"neg-alg-49.json", negative("alg-49", "pq-suite-mismatch", "pq-alg", pins, receipt, pq65)},
+		{"neg-content-type.json", negative("content-type", "pq-suite-mismatch", "content-type", pins, receipt, pqCT)},
+		{"neg-digest.json", negative("digest", "pq-suite-mismatch", "pair-digest", pins, receipt, pqDigest)},
+	}
+	for _, n := range negatives {
+		if err := writeJSON(filepath.Join(*out, n.file), n.body); err != nil {
+			return fail(err)
+		}
+	}
+	if err := writeStrictnessVectors(*out, edPriv, sk87, edRaw, edSPKI, spki87, payload, claims, pins, classic, pq, hybrid, receipt); err != nil {
+		return fail(err)
+	}
+	prov := provenance(edSPKI, spki87)
+	if err := os.WriteFile(filepath.Join(*out, "PROVENANCE.md"), []byte(prov), 0o644); err != nil {
+		return fail(err)
+	}
+	if err := writeChecksums(*out); err != nil {
+		return fail(err)
+	}
+	// The lying sigStructureHex must not be what verification uses.
+	if err := verifyFiles(filepath.Join(*out, "go-vector.json"), filepath.Join(*out, "go-pins.json"), "receipt"); err != nil {
+		return fail(fmt.Errorf("vector envelope: %w", err))
+	}
+	fmt.Printf("wrote %s\n", *out)
+	return 0
+}
+
+func pqSig(cose []byte) []byte {
+	h, err := openSign1(cose)
+	if err != nil {
+		panic(err)
+	}
+	return h.signature
+}
+
+func expectML(sk *mldsa.PrivateKey, cose []byte, context string, want bool) error {
+	opened, err := openSign1(cose)
+	if err != nil {
+		return err
+	}
+	tbs := sigStructure(opened.protected, opened.payload)
+	err = mldsa.Verify(sk.PublicKey(), tbs, opened.signature, &mldsa.Options{Context: context})
+	if want && err != nil {
+		return err
+	}
+	if !want && err == nil {
+		return errors.New("signature verified under a context that must fail")
+	}
+	return nil
+}
+
+func receiptFrom(claims receiptClaims, classic []byte, pem string) receiptJSON {
+	opened, err := openSign1(classic)
+	if err != nil {
+		panic(err)
+	}
+	return receiptJSON{
+		Claims:       claims,
+		Signature:    base64.StdEncoding.EncodeToString(opened.signature),
+		PublicKeyPem: pem,
+		Encoding:     "cose",
+		CoseHex:      hex.EncodeToString(classic),
+	}
+}
+
+func negative(name, code, detail string, pins pinsJSON, receipt receiptJSON, pq []byte) negativeJSON {
+	return negativeJSON{
+		Name:            name,
+		Expected:        expected{Code: code, Detail: detail},
+		Pins:            pins,
+		Evidence:        hybridJSON{Hybrid: 1, Receipt: receipt, PqCoseHex: hex.EncodeToString(pq)},
+		SigStructureHex: "00",
+	}
+}
+
+func provenance(edSPKI, pqSPKI []byte) string {
+	return strings.Join([]string{
+		"# PQ interop v1",
+		"",
+		"Reference bytes for the Cedulon hybrid profile. Private keys are not stored.",
+		"Regenerating `generate` with the same Go release reproduces these bytes:",
+		"ML-DSA signatures are FIPS 204 deterministic, and both seeds are SHA-256",
+		"of the labels below.",
+		"",
+		"## Tool",
+		"",
+		"- Go " + runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH,
+		"- packages: crypto/mldsa, crypto/ed25519, crypto/x509, crypto/sha256, crypto/sha512",
+		"- command: `GOTOOLCHAIN=local GOPROXY=off go run -C tools/pq-interop . generate -out ../../interop/pq/v1 -probe-ts ../../packages/cose/src/pq-probe-vector.ts`",
+		"- verify: `GOTOOLCHAIN=local GOPROXY=off go run -C tools/pq-interop . verify -receipt ../../interop/pq/v1/node-hybrid-receipt.json -pins ../../interop/pq/v1/node-pins.json -role receipt`",
+		"- checksum: `GOTOOLCHAIN=local GOPROXY=off go run -C tools/pq-interop . checksum -dir ../../interop/pq/v1`",
+		"",
+		"The Node receipt is signed by `tools/pq-interop/sign-node-vector.ts` after",
+		"`npm run build -w @cedulon/cose` and the receipt and checkpoint builds.",
+		"That signature is hedged, so the command is not a second generator of",
+		"these Go bytes. Run it only to replace the Node vector, then `checksum`.",
+		"",
+		"## Seeds",
+		"",
+		"- Ed25519: SHA-256 of `" + seedEd + "`",
+		"- ML-DSA-87: SHA-256 of `" + seed87 + "`",
+		"- ML-DSA-65 (COSE -49 negative only): SHA-256 of `" + seed65 + "`",
+		"- ML-DSA-44 (COSE -48 negative only): SHA-256 of `" + seed44 + "`",
+		"- wrong-context string: `" + contextV + "`",
+		"",
+		"## Pins",
+		"",
+		"Ed25519 SPKI DER SHA-256: " + hex.EncodeToString(sha256Sum(edSPKI)),
+		"",
+		"ML-DSA-87 SPKI DER SHA-256: " + hex.EncodeToString(sha256Sum(pqSPKI)),
+		"",
+		"The PEM texts are `go-pins.json`. `go-vector.json` carries a",
+		"`sigStructureHex` of `00`. The verifier rebuilds each Sig_structure",
+		"from the protected header and payload it parses and does not read that",
+		"field. `probe.json` is the ML-DSA-87 public key, the PQ Sig_structure,",
+		"and the deterministic signature, which the Node package embeds.",
+		"",
+		"## Negatives",
+		"",
+		"Profile negatives are valid signatures over the offending input. The",
+		"classic receipt bytes of those files are the positive receipt.",
+		"Encoding negatives keep that signature and change only a CBOR head",
+		"or a declared length. Truncation negatives declare an array, map, or",
+		"string longer than the bytes that follow. Wrapper negatives change",
+		"`hybrid` or add a member. `neg-crit-unknown.json` is a valid",
+		"signature whose crit names label 99. `crit-content-type.json` is a",
+		"positive receipt: both protected headers carry crit [3], which Node",
+		"accepts. Expected Node refusals are the `expected` member.",
+		"",
+		"",
+	}, "\n")
+}
+
+func sha256Sum(b []byte) []byte {
+	sum := sha256.Sum256(b)
+	return sum[:]
+}
+
+func writeProbeTS(path string, probe probeJSON) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString("// Generated by tools/pq-interop from interop/pq/v1/probe.json.\n")
+	b.WriteString("// The package embeds these bytes so verification does not read the fixture path.\n")
+	fmt.Fprintf(&b, "export const PQ_PROBE_MESSAGE_HEX = %q;\n", probe.MessageHex)
+	fmt.Fprintf(&b, "export const PQ_PROBE_SIGNATURE_HEX = %q;\n", probe.SignatureHex)
+	fmt.Fprintf(&b, "export const PQ_PROBE_SPKI_DER_HEX = %q;\n", probe.SpkiDerHex)
+	return os.WriteFile(path, []byte(b.String()), 0o644)
+}
+
+func writeJSON(path string, v any) error {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	return os.WriteFile(path, raw, 0o644)
+}
+
+func writeChecksums(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() || e.Name() == "SHA256SUMS" {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, name := range names {
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(body)
+		fmt.Fprintf(&b, "%x  %s\n", sum, name)
+	}
+	return os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(b.String()), 0o644)
+}
+
+func verifyCmd(args []string) int {
+	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	receipt := fs.String("receipt", "", "hybrid receipt JSON")
+	pins := fs.String("pins", "", "pinned public keys JSON")
+	role := fs.String("role", "receipt", "receipt or checkpoint")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *receipt == "" || *pins == "" {
+		usage()
+		return 2
+	}
+	if err := verifyFiles(*receipt, *pins, *role); err != nil {
+		fmt.Fprintf(os.Stderr, "pq-interop: %s\n", err.Error())
+		return 1
+	}
+	fmt.Printf("ok %s\n", *role)
+	return 0
+}
+
+func verifyFiles(receiptPath, pinsPath, role string) error {
+	receiptRaw, err := os.ReadFile(receiptPath)
+	if err != nil {
+		return err
+	}
+	pinsRaw, err := os.ReadFile(pinsPath)
+	if err != nil {
+		return err
+	}
+	var pins pinsJSON
+	if err := json.Unmarshal(pinsRaw, &pins); err != nil {
+		return err
+	}
+	body, classicHex, err := loadHybrid(receiptRaw, role)
+	if err != nil {
+		return err
+	}
+	classic, err := decodeHexStrict(classicHex)
+	if err != nil {
+		return err
+	}
+	pq, err := decodeHexStrict(body.PqCoseHex)
+	if err != nil {
+		return err
+	}
+	edDER, err := spkiFromPEM(pins.Ed25519SpkiPem)
+	if err != nil {
+		return err
+	}
+	pqDER, err := spkiFromPEM(pins.MlDsa87SpkiPem)
+	if err != nil {
+		return err
+	}
+	edParsed, err := x509.ParsePKIXPublicKey(edDER)
+	if err != nil {
+		return err
+	}
+	edRaw, ok := edParsed.(ed25519.PublicKey)
+	if !ok {
+		return errors.New("ed25519 pin")
+	}
+	pqParsed, err := x509.ParsePKIXPublicKey(pqDER)
+	if err != nil {
+		return err
+	}
+	pqKey, ok := pqParsed.(*mldsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("ml-dsa pin %T", pqParsed)
+	}
+	return verifyHybrid(classic, pq, edRaw, pqKey, role)
+}
+
+func loadHybrid(raw []byte, role string) (hybridJSON, string, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return hybridJSON{}, "", err
+	}
+	bodyRaw := json.RawMessage(raw)
+	if ev, ok := top["evidence"]; ok {
+		bodyRaw = ev
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(bodyRaw, &obj); err != nil {
+		return hybridJSON{}, "", err
+	}
+	if err := checkWrapper(obj, role); err != nil {
+		return hybridJSON{}, "", err
+	}
+	var body hybridJSON
+	if err := json.Unmarshal(bodyRaw, &body); err != nil {
+		return hybridJSON{}, "", err
+	}
+	if role == "checkpoint" {
+		var withCP struct {
+			Checkpoint struct {
+				CoseHex string `json:"coseHex"`
+			} `json:"checkpoint"`
+		}
+		if err := json.Unmarshal(bodyRaw, &withCP); err != nil {
+			return hybridJSON{}, "", err
+		}
+		return body, withCP.Checkpoint.CoseHex, nil
+	}
+	if role != "receipt" {
+		return hybridJSON{}, "", errors.New("role")
+	}
+	return body, body.Receipt.CoseHex, nil
+}
+
+func checkWrapper(obj map[string]json.RawMessage, role string) error {
+	roleKey := "receipt"
+	if role == "checkpoint" {
+		roleKey = "checkpoint"
+	} else if role != "receipt" {
+		return errors.New("role")
+	}
+	rawHybrid, ok := obj["hybrid"]
+	if !ok {
+		return errors.New("wrapper-members")
+	}
+	var hybrid any
+	if err := json.Unmarshal(rawHybrid, &hybrid); err != nil {
+		return errors.New("wrapper-version")
+	}
+	num, ok := hybrid.(float64)
+	if !ok || num != 1 {
+		return errors.New("wrapper-version")
+	}
+	allowed := map[string]struct{}{
+		"hybrid":    {},
+		roleKey:     {},
+		"pqCoseHex": {},
+	}
+	for key := range obj {
+		if _, ok := allowed[key]; !ok {
+			return errors.New("wrapper-members")
+		}
+	}
+	if _, ok := obj[roleKey]; !ok {
+		return errors.New("wrapper-members")
+	}
+	if _, ok := obj["pqCoseHex"]; !ok {
+		return errors.New("wrapper-members")
+	}
+	return nil
+}
+
+func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.PrivateKey, edRaw ed25519.PublicKey, edSPKI, spki87, payload []byte, claims receiptClaims, pins pinsJSON, classic, pq []byte, hybrid hybridJSON, receipt receiptJSON) error {
+	outer, err := noncanonicalOuterArray(pq)
+	if err != nil {
+		return err
+	}
+	widened, err := noncanonicalBstrLength(pq)
+	if err != nil {
+		return err
+	}
+	pqKey := sk.PublicKey()
+	if err := mustContain(classic, outer, edRaw, pqKey, "cbor-non-deterministic"); err != nil {
+		return fmt.Errorf("noncanonical head: %w", err)
+	}
+	if err := mustContain(classic, widened, edRaw, pqKey, "cbor-non-deterministic"); err != nil {
+		return fmt.Errorf("noncanonical length: %w", err)
+	}
+	for _, major := range []byte{4, 5, 2} {
+		if err := mustContain(classic, truncatedMajor(major), edRaw, pqKey, "cbor-too-large"); err != nil {
+			return fmt.Errorf("truncated major %d: %w", major, err)
+		}
+	}
+	for _, form := range []struct {
+		crit    []int64
+		include bool
+	}{
+		{nil, false},
+		{[]int64{}, true},
+		{[]int64{1}, true},
+		{[]int64{3}, true},
+		{[]int64{4}, true},
+		{[]int64{1, 3, 4}, true},
+		{[]int64{4, 1, 3}, true},
+	} {
+		left, right, err := signCrit(edPriv, sk, edSPKI, spki87, payload, form.crit, form.include, nil)
+		if err != nil {
+			return err
+		}
+		if err := mustVerify(left, right, edRaw, pqKey); err != nil {
+			return fmt.Errorf("crit %v: %w", form.crit, err)
+		}
+	}
+	for _, crit := range [][]int64{{3, 3}, {99}} {
+		left, right, err := signCrit(edPriv, sk, edSPKI, spki87, payload, crit, true, nil)
+		if err != nil {
+			return err
+		}
+		if err := mustContain(left, right, edRaw, pqKey, "cose-protected-header"); err != nil {
+			return fmt.Errorf("crit %v: %w", crit, err)
+		}
+	}
+	classicCrit, pqCrit, err := signCrit(edPriv, sk, edSPKI, spki87, payload, []int64{3}, true, nil)
+	if err != nil {
+		return err
+	}
+	unknownHeader := protectedHeaderCrit(algMLDSA87, kidOf(spki87), ctyReceipt, pairValue([2]int64{algEd25519, algMLDSA87}, sha384(classic)), []int64{99}, true, [][2][]byte{{encodeInt(99), encodeBool(true)}})
+	unknownSig, err := signMLDSA(sk, sigStructure(unknownHeader, payload), "")
+	if err != nil {
+		return err
+	}
+	unknownPQ := encodeSign1(unknownHeader, payload, unknownSig)
+	if err := mustContain(classic, unknownPQ, edRaw, pqKey, "cose-protected-header"); err != nil {
+		return fmt.Errorf("crit 99: %w", err)
+	}
+	critHybrid := hybridJSON{Hybrid: 1, Receipt: receiptFrom(claims, classicCrit, pins.Ed25519SpkiPem), PqCoseHex: hex.EncodeToString(pqCrit)}
+	if err := writeJSON(filepath.Join(out, "crit-content-type.json"), critHybrid); err != nil {
+		return err
+	}
+	encoded := []struct {
+		file   string
+		name   string
+		detail string
+		pq     []byte
+	}{
+		{"neg-noncanonical-head.json", "noncanonical-head", "cbor-non-deterministic", outer},
+		{"neg-noncanonical-length.json", "noncanonical-length", "cbor-non-deterministic", widened},
+		{"neg-truncated-array.json", "truncated-array", "cbor-too-large", truncatedMajor(4)},
+		{"neg-truncated-map.json", "truncated-map", "cbor-too-large", truncatedMajor(5)},
+		{"neg-truncated-string.json", "truncated-string", "cbor-too-large", truncatedMajor(2)},
+		{"neg-crit-unknown.json", "crit-unknown", "cose-protected-header", unknownPQ},
+	}
+	for _, n := range encoded {
+		body := negative(n.name, "pq-signature-bad", n.detail, pins, receipt, n.pq)
+		if err := writeJSON(filepath.Join(out, n.file), body); err != nil {
+			return err
+		}
+	}
+	versioned := hybrid
+	versioned.Hybrid = 2
+	if err := writeJSON(filepath.Join(out, "neg-wrapper-version.json"), negativeBody("wrapper-version", "pq-suite-mismatch", "wrapper-version", pins, versioned)); err != nil {
+		return err
+	}
+	rawHybrid, err := json.Marshal(hybrid)
+	if err != nil {
+		return err
+	}
+	var evidence map[string]any
+	if err := json.Unmarshal(rawHybrid, &evidence); err != nil {
+		return err
+	}
+	evidence["extra"] = true
+	if err := writeNegativeMap(filepath.Join(out, "neg-wrapper-members.json"), "wrapper-members", "pq-suite-mismatch", "wrapper-members", pins, evidence); err != nil {
+		return err
+	}
+	pinsPath := filepath.Join(out, "go-pins.json")
+	checks := []struct {
+		file   string
+		detail string
+		ok     bool
+	}{
+		{"crit-content-type.json", "", true},
+		{"neg-noncanonical-head.json", "cbor-non-deterministic", false},
+		{"neg-noncanonical-length.json", "cbor-non-deterministic", false},
+		{"neg-truncated-array.json", "cbor-too-large", false},
+		{"neg-truncated-map.json", "cbor-too-large", false},
+		{"neg-truncated-string.json", "cbor-too-large", false},
+		{"neg-crit-unknown.json", "cose-protected-header", false},
+		{"neg-wrapper-version.json", "wrapper-version", false},
+		{"neg-wrapper-members.json", "wrapper-members", false},
+	}
+	for _, c := range checks {
+		err := verifyFiles(filepath.Join(out, c.file), pinsPath, "receipt")
+		if c.ok {
+			if err != nil {
+				return fmt.Errorf("%s: %w", c.file, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.detail) {
+			return fmt.Errorf("%s: want %s, got %v", c.file, c.detail, err)
+		}
+	}
+	return nil
+}
+
+func signCrit(edPriv ed25519.PrivateKey, sk *mldsa.PrivateKey, edSPKI, spki, payload []byte, crit []int64, include bool, extra [][2][]byte) ([]byte, []byte, error) {
+	header := protectedHeaderCrit(algEd25519, kidOf(edSPKI), ctyReceipt, nil, crit, include, nil)
+	classicSig := ed25519.Sign(edPriv, sigStructure(header, payload))
+	if len(classicSig) != edSigLen {
+		return nil, nil, errors.New("ed25519 signature length")
+	}
+	classic := encodeSign1(header, payload, classicSig)
+	pqHeader := protectedHeaderCrit(algMLDSA87, kidOf(spki), ctyReceipt, pairValue([2]int64{algEd25519, algMLDSA87}, sha384(classic)), crit, include, extra)
+	sig, err := signMLDSA(sk, sigStructure(pqHeader, payload), "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return classic, encodeSign1(pqHeader, payload, sig), nil
+}
+
+func negativeBody(name, code, detail string, pins pinsJSON, evidence hybridJSON) negativeJSON {
+	return negativeJSON{
+		Name:            name,
+		Expected:        expected{Code: code, Detail: detail},
+		Pins:            pins,
+		Evidence:        evidence,
+		SigStructureHex: "00",
+	}
+}
+
+func writeNegativeMap(path, name, code, detail string, pins pinsJSON, evidence any) error {
+	return writeJSON(path, map[string]any{
+		"name":            name,
+		"expected":        expected{Code: code, Detail: detail},
+		"pins":            pins,
+		"evidence":        evidence,
+		"sigStructureHex": "00",
+	})
+}
+
+func mustVerify(classic, pq []byte, ed ed25519.PublicKey, key *mldsa.PublicKey) error {
+	return verifyHybrid(classic, pq, ed, key, "receipt")
+}
+
+func mustContain(classic, pq []byte, ed ed25519.PublicKey, key *mldsa.PublicKey, detail string) error {
+	err := verifyHybrid(classic, pq, ed, key, "receipt")
+	if err == nil {
+		return fmt.Errorf("accepted input that must fail %s", detail)
+	}
+	if !strings.Contains(err.Error(), detail) {
+		return fmt.Errorf("want %s, got %v", detail, err)
+	}
+	return nil
+}
+
+func checksumCmd(args []string) int {
+	fs := flag.NewFlagSet("checksum", flag.ExitOnError)
+	dir := fs.String("dir", "interop/pq/v1", "vector directory")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if err := writeChecksums(*dir); err != nil {
+		return fail(err)
+	}
+	fmt.Printf("wrote %s\n", filepath.Join(*dir, "SHA256SUMS"))
+	return 0
+}
+
+func fail(err error) int {
+	fmt.Fprintf(os.Stderr, "pq-interop: %s\n", err.Error())
+	return 1
+}
