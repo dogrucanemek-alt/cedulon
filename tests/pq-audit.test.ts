@@ -12,6 +12,7 @@ import {
   CTY_CHECKPOINT,
   CTY_RECEIPT,
   cborMap,
+  createHybridPolicy,
   decodeCoseSign1,
   encodeCbor,
   encodeCoseSign1,
@@ -27,10 +28,6 @@ import {
 } from "@cedulon/cose";
 import * as cosePublic from "@cedulon/cose";
 import {
-  AUDIT_MAX_CHECKPOINTS,
-  AUDIT_MAX_INCLUSIONS,
-  AUDIT_MAX_RECEIPTS,
-  AUDIT_MAX_SETTLEMENTS,
   FINDING_CODES,
   FINDING_OBJECT_VERSION,
   HYBRID_AUDIT_HEX_BUDGET,
@@ -59,7 +56,7 @@ import {
   type SpendReceiptClaims,
 } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
-import { readHybridInput } from "../packages/audit/src/hybrid-audit.ts";
+import { prepareHybridLayer } from "../packages/audit/src/hybrid-audit.ts";
 import { TEST_HASH } from "./hash-fixtures.ts";
 import {
   ed25519Pair,
@@ -73,13 +70,6 @@ import {
 } from "./pq-fixtures.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SNAPSHOT_LIMITS = {
-  maxReceipts: AUDIT_MAX_RECEIPTS,
-  maxCheckpoints: AUDIT_MAX_CHECKPOINTS,
-  maxInclusions: AUDIT_MAX_INCLUSIONS,
-  maxSettlements: AUDIT_MAX_SETTLEMENTS,
-};
-
 function containsOverCapHex(value: unknown): boolean {
   if (typeof value === "string") return value.length > HYBRID_HEX_MAX;
   if (value === null || typeof value !== "object") return false;
@@ -87,13 +77,25 @@ function containsOverCapHex(value: unknown): boolean {
   return Object.values(value).some((item) => containsOverCapHex(item));
 }
 
-/** The boundary snapshot refuses the field. Later passes receive the snapshot, not the caller's hex. */
-function assertSnapshotOmitsOverCap(input: unknown, detail: string): void {
-  const read = readHybridInput(input, SNAPSHOT_LIMITS);
-  assert.equal(read.ok, true);
-  if (!read.ok) return;
-  assert.equal(containsOverCapHex(read.input), false);
-  assert.ok(read.notes.some((note) => note.detail === detail));
+/**
+ * The hybrid layer refuses the over-cap evidence object by name, and the
+ * classic audit input it builds carries no over-cap evidence envelope.
+ */
+function assertLayerOmitsOverCap(input: unknown, config: HybridPolicyConfig, detail: string): void {
+  const created = createHybridPolicy(config);
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const layer = prepareHybridLayer(input, created.policy, () => {});
+  assert.equal(layer.ok, true);
+  if (!layer.ok) return;
+  const passed = {
+    receipts: layer.classic.receipts,
+    checkpoints: layer.classic.checkpoints,
+    anchor: layer.classic.anchorCheckpoint,
+    bodies: (layer.classic.inclusionReceipts ?? []).map((rec) => rec.checkpoint),
+  };
+  assert.equal(containsOverCapHex(passed), false);
+  assert.ok(layer.findings.some((finding) => finding.detail === detail));
 }
 const HYBRID_HEX_MAX = 2 * CBOR_MAX_BYTES;
 const auditClosed = audit as (input: unknown, policy?: unknown) => AuditReport;
@@ -382,6 +384,57 @@ function stripToClassic(value: unknown): unknown {
 /** Classic audit of the same evidence, pinned to the Ed25519 halves. */
 function classicOf(input: unknown, policy: HybridPolicyConfig): AuditReport {
   const stripped = stripToClassic(input);
+  if (!isPlainRecord(stripped)) throw new Error("classic input");
+  return audit({
+    ...(stripped as AuditInput),
+    issuerTrust: { publicKeyPem: classicPins(policy) },
+  });
+}
+
+/**
+ * Unwrap hybrid wrappers by reference. A null-prototype claims object stays
+ * that object. `stripToClassic` builds a fresh `{}` and would hide that.
+ */
+function unwrapForClassic(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => unwrapForClassic(item));
+  if (value === null || typeof value !== "object") return value;
+  const rec = value as Record<string, unknown>;
+  if (
+    rec.hybrid === 1 &&
+    rec.receipt !== null &&
+    typeof rec.receipt === "object" &&
+    !Array.isArray(rec.receipt)
+  ) {
+    return rec.receipt;
+  }
+  if (
+    rec.hybrid === 1 &&
+    rec.checkpoint !== null &&
+    typeof rec.checkpoint === "object" &&
+    !Array.isArray(rec.checkpoint)
+  ) {
+    return rec.checkpoint;
+  }
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(rec)) {
+    const child = unwrapForClassic(rec[key]);
+    if (child !== rec[key]) changed = true;
+    Object.defineProperty(out, key, { value: child, enumerable: true, writable: true, configurable: true });
+  }
+  if (!changed) return value;
+  const proto = Object.getPrototypeOf(rec);
+  if (proto === Object.prototype) return out;
+  const kept = Object.create(proto) as Record<string, unknown>;
+  for (const key of Object.keys(out)) {
+    const desc = Object.getOwnPropertyDescriptor(out, key);
+    if (desc) Object.defineProperty(kept, key, desc);
+  }
+  return kept;
+}
+
+function classicPreserved(input: unknown, policy: HybridPolicyConfig): AuditReport {
+  const stripped = unwrapForClassic(input);
   if (!isPlainRecord(stripped)) throw new Error("classic input");
   return audit({
     ...(stripped as AuditInput),
@@ -966,7 +1019,7 @@ describe("hybrid audit evidence", () => {
     assert.equal(mispaired.findings.some((finding) => finding.code === "checkpoint-total-mismatch"), false);
   });
 
-  it("maps a classic signature failure onto the existing finding and stops there", () => {
+  it("leaves a classic signature failure to the classic audit", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const receiptHex = opened.receipt.receipt.coseHex;
@@ -974,43 +1027,32 @@ describe("hybrid audit evidence", () => {
     if (receiptHex === undefined || checkpointHex === undefined) {
       assert.fail("cose");
     }
+    // A valid PQ half over classic bytes whose Ed25519 signature is broken:
+    // the PQ half is accepted, and the classic audit judges the classic half.
     const brokenReceipt = resignBroken(receiptHex, signers(opened.keys.receiptEd, opened.keys.receiptPq).pq, CTY_RECEIPT);
-    const receiptReport = audit(
-      {
-        receipts: [{ ...opened.receipt, receipt: { ...opened.receipt.receipt, coseHex: brokenReceipt.coseHex }, pqCoseHex: brokenReceipt.pqCoseHex }],
-        checkpoints: [],
-      },
-      opened.keys.policy,
-    );
-    assert.deepEqual(
-      receiptReport.findings
-        .filter((finding) => finding.code === "receipt-chain-break")
-        .map((finding) => [finding.id, finding.detail]),
-      [["receipts[0]", "signature failed"]],
-    );
+    const receiptInput = {
+      receipts: [{ ...opened.receipt, receipt: { ...opened.receipt.receipt, coseHex: brokenReceipt.coseHex }, pqCoseHex: brokenReceipt.pqCoseHex }],
+      checkpoints: [],
+    };
+    const receiptReport = audit(receiptInput, opened.keys.policy);
+    assert.equal(receiptReport.ok, false);
+    assert.equal(receiptReport.findings.some((finding) => finding.code.startsWith("pq-")), false);
+    assert.ok(receiptReport.findings.some((finding) => finding.code === "receipt-chain-break"));
+    assert.equal(sameShape(receiptReport, classicPreserved(receiptInput, opened.keys.policy)), true);
 
     const brokenCheckpoint = resignBroken(checkpointHex, opened.checkpointKeys.pq, CTY_CHECKPOINT);
-    const checkpointReport = audit(
-      {
-        receipts: [],
-        checkpoints: [{
-          ...opened.checkpoint,
-          checkpoint: { ...opened.checkpoint.checkpoint, coseHex: brokenCheckpoint.coseHex },
-          pqCoseHex: brokenCheckpoint.pqCoseHex,
-        }],
-      },
-      opened.keys.policy,
-    );
-    assert.deepEqual(
-      checkpointReport.findings
-        .filter((finding) => finding.code === "checkpoint-total-mismatch")
-        .map((finding) => [finding.id, finding.detail]),
-      [["checkpoints[0]", "signature failed"]],
-    );
-    assert.equal(
-      checkpointReport.findings.some((finding) => finding.detail.includes("epoch") && finding.detail.includes("signature failed")),
-      false,
-    );
+    const checkpointInput = {
+      receipts: [],
+      checkpoints: [{
+        ...opened.checkpoint,
+        checkpoint: { ...opened.checkpoint.checkpoint, coseHex: brokenCheckpoint.coseHex },
+        pqCoseHex: brokenCheckpoint.pqCoseHex,
+      }],
+    };
+    const checkpointReport = audit(checkpointInput, opened.keys.policy);
+    assert.equal(checkpointReport.ok, false);
+    assert.equal(checkpointReport.findings.some((finding) => finding.code.startsWith("pq-")), false);
+    assert.equal(sameShape(checkpointReport, classicPreserved(checkpointInput, opened.keys.policy)), true);
   });
 
   it("keeps a failed checkpoint out of totals and equivocation", () => {
@@ -1191,7 +1233,10 @@ describe("hybrid audit evidence", () => {
       opened.keys.policy,
     );
     const after = pqRuntimeAccounting();
-    assert.equal(after.classicEvidenceVerifyCalls - before.classicEvidenceVerifyCalls, 2);
+    // The hybrid layer verifies no classic signature itself: the classic audit
+    // does. The checkpoint's PQ half is verified once for the list and the
+    // witness body together.
+    assert.equal(after.classicEvidenceVerifyCalls - before.classicEvidenceVerifyCalls, 0);
     assert.equal(after.pqEvidenceVerifyCalls - before.pqEvidenceVerifyCalls, 2);
     assert.equal(report.counts.receipts.matched, 1);
     assert.equal(report.warnings.some((finding) => finding.code === "checkpoint-not-anchored"), false);
@@ -1443,7 +1488,7 @@ describe("hybrid audit corrections", () => {
       inclusionReceipts: [{ ...anchored, checkpoint: { ...opened.checkpoint.checkpoint, coseHex: "aa".repeat(65_537) } }],
       witnessTrust: { publicKeyPem: witness.publicKeyPem },
     };
-    assertSnapshotOmitsOverCap(input, "classic-hex-too-long");
+    assertLayerOmitsOverCap(input, opened.keys.policy, "classic-hex-too-long");
     const report = audit(input, opened.keys.policy);
     assert.ok(
       report.findings.some(
@@ -1558,14 +1603,13 @@ describe("hybrid audit corrections", () => {
     assert.ok(problems.some((problem) => problem.object === "receipts[0]" && problem.problem === "wrong-type"));
   });
 
-  it("reads each hybrid collection once", () => {
+  it("reads evidence as own data and every other member once", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
-    let gets = 0;
-    let indexReads = 0;
+    const gets: Record<string, number> = { receipts: 0, checkpoints: 0, settlements: 0, index: 0 };
     const receipts = new Proxy([opened.receipt], {
       get(target, prop, receiver) {
-        if (prop === "0") indexReads += 1;
+        if (prop === "0") gets.index! += 1;
         return Reflect.get(target, prop, receiver);
       },
     });
@@ -1577,36 +1621,46 @@ describe("hybrid audit corrections", () => {
       },
       {
         get(target, prop, receiver) {
-          if (prop === "receipts" || prop === "checkpoints" || prop === "settlements") gets += 1;
+          if (typeof prop === "string" && prop in gets) gets[prop]! += 1;
           return Reflect.get(target, prop, receiver);
         },
       },
     );
     const report = auditClosed(input, opened.keys.policy);
     assert.equal(report.counts.receipts.matched, 1, JSON.stringify(report.findings));
-    assert.equal(gets, 3);
-    assert.equal(indexReads, 1);
+    // Evidence lists and their entries are read as own data, never through a
+    // get that could run caller code; any other member is read once, for the
+    // classic audit.
+    assert.deepEqual(gets, { receipts: 0, checkpoints: 0, settlements: 1, index: 0 });
   });
 
-  it("does not read the classic envelope when the PQ half is over cap", () => {
+  it("does not scan or decode the classic envelope when the PQ half is over cap", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     let reads = 0;
+    // Count both ways a property can be read: a get, and an own-descriptor read.
     const nested = new Proxy(opened.receipt.receipt, {
       get(target, prop, receiver) {
         if (prop === "coseHex") reads += 1;
         return Reflect.get(target, prop, receiver);
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (prop === "coseHex") reads += 1;
+        return Reflect.getOwnPropertyDescriptor(target, prop);
       },
     });
     const input = {
       receipts: [{ ...opened.receipt, receipt: nested, pqCoseHex: "aa".repeat(65_537) }],
       checkpoints: [],
     };
-    assertSnapshotOmitsOverCap(input, "pq-hex-too-long");
+    assertLayerOmitsOverCap(input, opened.keys.policy, "pq-hex-too-long");
+    reads = 0;
     const before = pqRuntimeAccounting();
     const report = auditClosed(input, opened.keys.policy);
     const after = pqRuntimeAccounting();
-    assert.equal(reads, 0);
+    // The hex budget reads the classic string's length once. Nothing scans,
+    // decodes or hashes it, and neither signature is verified.
+    assert.equal(reads, 1);
     assert.equal(after.classicEvidenceVerifyCalls, before.classicEvidenceVerifyCalls);
     assert.equal(after.pqEvidenceVerifyCalls, before.pqEvidenceVerifyCalls);
     assert.ok(
@@ -1616,7 +1670,7 @@ describe("hybrid audit corrections", () => {
     );
   });
 
-  it("bounds a witness coseHex before scanning it", () => {
+  it("leaves an over-cap witness envelope to the classic audit", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const witness = ed25519Pair();
@@ -1628,17 +1682,11 @@ describe("hybrid audit corrections", () => {
       inclusionReceipts: [{ ...anchored, coseHex: "aa".repeat(65_537), checkpoint: opened.checkpoint }],
       witnessTrust: { publicKeyPem: witness.publicKeyPem },
     };
-    assertSnapshotOmitsOverCap(input, "classic-hex-too-long");
+    // The witness envelope is not an issuer envelope and carries no PQ half:
+    // the hybrid layer adds nothing, and the report is the classic report.
     const report = audit(input, opened.keys.policy);
-    assert.ok(
-      report.findings.some(
-        (finding) =>
-          finding.id === "inclusionReceipts[0]" &&
-          finding.code === "pq-suite-mismatch" &&
-          finding.detail === "classic-hex-too-long",
-      ),
-    );
-    assert.equal(report.findings.some((finding) => finding.code === "presented-object-malformed"), false);
+    assert.equal(report.findings.some((finding) => finding.code.startsWith("pq-")), false);
+    assert.equal(sameShape(report, classicPreserved(input, opened.keys.policy)), true);
   });
 
   it("names a null inclusion checkpoint at its position", () => {
@@ -1856,6 +1904,159 @@ describe("hybrid audit corrections", () => {
     assert.equal(failures, 0);
   });
 
+  it("matches the classic report on the B4 inputs, with an empty window as the exception", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const policy = opened.keys.policy;
+    const witness = ed25519Pair();
+    const otherWitness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const alt = new MemoryTransparencyService(otherWitness);
+    const body = opened.checkpoint.checkpoint;
+    const pinned = anchorCheckpoint(log, body);
+    delete pinned.checkpoint;
+    const carried = { ...anchorCheckpoint(alt, body), checkpoint: opened.checkpoint };
+    const longHex = "aa".repeat(65_537);
+    const claims = Object.create(null) as SpendReceiptClaims;
+    Object.assign(claims, opened.receipt.receipt.claims);
+    const nullClaims = {
+      receipts: [{ ...opened.receipt, receipt: { ...opened.receipt.receipt, claims } }],
+      checkpoints: [opened.checkpoint],
+      settlements: [opened.settlement],
+    };
+    const head = opened.checkpoint.checkpoint.claims.chainHeadHash;
+    const asBigint = {
+      ...opened.checkpoint.checkpoint,
+      claims: { ...opened.checkpoint.checkpoint.claims, chainHeadHash: BigInt(`0x${head}`) },
+    };
+    const rows: Array<{ kind: string; input: Record<string, unknown> }> = [
+      {
+        kind: "signature-copy",
+        input: {
+          receipts: [{ ...opened.receipt, receipt: { ...opened.receipt.receipt, signature: "incorrect-copy" } }],
+          checkpoints: [opened.checkpoint],
+          settlements: [opened.settlement],
+        },
+      },
+      {
+        kind: "counter-cose",
+        input: {
+          receipts: [{ ...opened.receipt, receipt: { ...opened.receipt.receipt, counterCoseHex: longHex } }],
+          checkpoints: [opened.checkpoint],
+          settlements: [opened.settlement],
+        },
+      },
+      {
+        kind: "metadata-cose",
+        input: {
+          receipts: [{ ...opened.receipt, receipt: { ...opened.receipt.receipt, metadata: { coseHex: longHex } } }],
+          checkpoints: [],
+        },
+      },
+      {
+        kind: "inclusion-cose",
+        input: {
+          receipts: [opened.receipt],
+          checkpoints: [opened.checkpoint],
+          inclusionReceipts: [{ ...anchorCheckpoint(log, body), coseHex: longHex, checkpoint: opened.checkpoint }],
+          witnessTrust: { publicKeyPem: witness.publicKeyPem },
+        },
+      },
+      { kind: "null-claims", input: nullClaims },
+      {
+        kind: "settlements-null",
+        input: {
+          receipts: [opened.receipt],
+          checkpoints: [opened.checkpoint],
+          settlements: null,
+        },
+      },
+      {
+        kind: "bodyless-other-log",
+        input: {
+          receipts: [],
+          checkpoints: [],
+          inclusionReceipts: [pinned, carried],
+          witnessTrust: { publicKeyPem: witness.publicKeyPem },
+        },
+      },
+      {
+        // Same wrapper and PQ half, the presented chainHeadHash as text and as
+        // a bigint: the PQ verdict is shared, the classic audit judges each copy.
+        kind: "chain-head-bigint",
+        input: { receipts: [], checkpoints: [opened.checkpoint, { ...opened.checkpoint, checkpoint: asBigint }] },
+      },
+      {
+        kind: "anchor-and-list",
+        input: { receipts: [], checkpoints: [opened.checkpoint], anchorCheckpoint: opened.checkpoint },
+      },
+    ];
+    const failures: string[] = [];
+    for (const row of rows) {
+      let hybrid: AuditReport;
+      let classic: AuditReport;
+      try {
+        hybrid = auditClosed(row.input, policy);
+        classic = classicPreserved(row.input, policy);
+      } catch (err) {
+        failures.push(`${row.kind}: ${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
+      if (!sameShape(hybrid, classic)) {
+        failures.push(
+          `${row.kind}: hybrid ${JSON.stringify(briefReport(hybrid))} classic ${JSON.stringify(briefReport(classic))}`,
+        );
+      }
+    }
+    assert.deepEqual(failures, []);
+
+    const emptyHybrid = auditClosed({ receipts: [], checkpoints: [] }, policy);
+    const emptyClassic = classicPreserved({ receipts: [], checkpoints: [] }, policy);
+    assert.equal(emptyHybrid.findings[0]?.detail, "hybrid-evidence-empty");
+    assert.equal(emptyClassic.ok, true);
+    assert.equal(sameShape(emptyHybrid, emptyClassic), false);
+
+    let inheritedReads = 0;
+    const proto = {
+      get pqCoseHex() {
+        inheritedReads += 1;
+        return opened.receipt.pqCoseHex;
+      },
+    };
+    const inherited = Object.create(proto) as HybridReceipt;
+    inherited.hybrid = 1;
+    inherited.receipt = opened.receipt.receipt;
+    auditClosed({ receipts: [inherited], checkpoints: [] }, policy);
+    assert.equal(inheritedReads, 0);
+
+    const before = pqRuntimeAccounting();
+    const rewritten = {
+      ...opened.receipt,
+      receipt: { ...opened.receipt.receipt, publicKeyPem: "not-the-pin" },
+    };
+    auditClosed({ receipts: [opened.receipt, rewritten], checkpoints: [] }, policy);
+    const after = pqRuntimeAccounting();
+    assert.equal(after.pqEvidenceVerifyCalls - before.pqEvidenceVerifyCalls, 1);
+
+    const extractBefore = pqRuntimeAccounting();
+    assert.throws(
+      () =>
+        auditClosed(
+          {
+            receipts: [opened.receipt],
+            checkpoints: [opened.checkpoint],
+            anchorCheckpoint: opened.anchor,
+            extract: { body: { settlements: Array.from({ length: 4097 }, () => ({ ref: "row" })) } },
+          },
+          policy,
+        ),
+      (err: unknown) => (err as { code?: string }).code === "audit-too-large",
+    );
+    const extractAfter = pqRuntimeAccounting();
+    assert.equal(extractAfter.classicEvidenceVerifyCalls, extractBefore.classicEvidenceVerifyCalls);
+    assert.equal(extractAfter.pqEvidenceVerifyCalls, extractBefore.pqEvidenceVerifyCalls);
+  });
+
   it("keeps an own __proto__ member on the receipt as data and matches the classic audit", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
@@ -1869,20 +2070,17 @@ describe("hybrid audit corrections", () => {
       anchorCheckpoint: opened.anchor,
       settlements: [opened.settlement],
     };
-    const read = readHybridInput(input, SNAPSHOT_LIMITS);
-    assert.equal(read.ok, true);
-    if (!read.ok) return;
-    const copied = (read.input.receipts[0] as { receipt?: object }).receipt;
-    assert.ok(copied);
-    const desc = Object.getOwnPropertyDescriptor(copied, "__proto__");
-    const protoOk = Object.getPrototypeOf(copied) === Object.prototype && Object.hasOwn(copied, "__proto__");
+    const hybrid = auditClosed(input, opened.keys.policy);
+    const classic = classicOf(input, opened.keys.policy);
+    // The hybrid layer hands this object to the classic audit by reference and
+    // copies nothing: its prototype is untouched and "__proto__" is still data.
+    const desc = Object.getOwnPropertyDescriptor(parsedInner, "__proto__");
+    const protoOk = Object.getPrototypeOf(parsedInner) === Object.prototype && Object.hasOwn(parsedInner, "__proto__");
     const dataOk =
       desc !== undefined &&
       desc.get === undefined &&
       desc.enumerable === true &&
       JSON.stringify(desc.value) === JSON.stringify({ admin: true });
-    const hybrid = auditClosed(input, opened.keys.policy);
-    const classic = classicOf(input, opened.keys.policy);
     assert.equal(protoOk, true);
     assert.equal(dataOk, true);
     assert.equal(sameShape(hybrid, classic), true);

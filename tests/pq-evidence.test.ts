@@ -166,7 +166,6 @@ describe("Go hybrid vector", () => {
       "neg-wrapper-members",
       "neg-claims-amount",
       "neg-receipt-encoding",
-      "neg-signature-copy",
       "neg-checkpoint-claims",
       "neg-pq-hex-too-long",
     ];
@@ -232,6 +231,22 @@ describe("Go hybrid vector", () => {
     assert.equal(one.receipt.coseHex, goFile.receipt.coseHex);
     assert.equal(one.pqCoseHex, goFile.pqCoseHex);
     assert.notEqual(one.pqCoseHex, crit.pqCoseHex);
+  });
+
+  it("accepts the vector whose outer signature copy differs from the COSE signature", () => {
+    if (!requirePositiveRuntime()) return;
+    const ignored = readJson("signature-copy-ignored.json") as {
+      pqCoseHex: string;
+      receipt: { coseHex: string; signature: string };
+    };
+    const goFile = readJson("go-hybrid-receipt.json") as {
+      pqCoseHex: string;
+      receipt: { coseHex: string; signature: string };
+    };
+    assert.equal(ignored.receipt.coseHex, goFile.receipt.coseHex);
+    assert.equal(ignored.pqCoseHex, goFile.pqCoseHex);
+    assert.notEqual(ignored.receipt.signature, goFile.receipt.signature);
+    assert.deepEqual(verifyHybridReceipt(ignored, goPolicy()), { ok: true });
   });
 
   it("names a fractional timestamp before CBOR encoding", () => {
@@ -704,10 +719,12 @@ describe("hybrid refusal precedence", () => {
       ...hybrid,
       receipt: { ...hybrid.receipt, signature: "AAAA" },
     };
+    // The outer signature copy is an unsigned surface, not an acceptance
+    // condition (core-06): a wrong copy verifies, both signatures checked once.
     const atCopy = pqRuntimeAccounting();
-    refused(verifyHybridReceipt(badCopy, policy), "classic-signature-bad", "signature-copy");
+    assert.deepEqual(verifyHybridReceipt(badCopy, policy), { ok: true });
     assert.equal(pqRuntimeAccounting().classicEvidenceVerifyCalls, atCopy.classicEvidenceVerifyCalls + 1);
-    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, atCopy.pqEvidenceVerifyCalls);
+    assert.equal(pqRuntimeAccounting().pqEvidenceVerifyCalls, atCopy.pqEvidenceVerifyCalls + 1);
 
     const flipped = Buffer.from(hexToBytes(hybrid.pqCoseHex));
     const msg = decodeCoseSign1(flipped);

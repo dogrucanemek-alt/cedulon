@@ -1,15 +1,13 @@
 package main
 
 import (
-	"bytes"
-	"encoding/base64"
 	"errors"
 	"regexp"
 )
 
 // Presented-claim checks follow packages/receipts and packages/checkpoint.
-// Encoding, hash grammar, and canonical equality run before the signature,
-// and a receipt's base64 copy is compared with the classic COSE signature.
+// Encoding, hash grammar, and canonical equality run before the signature.
+// A receipt's base64 signature copy is an unsigned surface and is not read.
 
 const nonceMinBytes = 16
 
@@ -66,19 +64,6 @@ func checkPresented(role string, nested *jsonObject, payload []byte) error {
 	return nil
 }
 
-func signatureCopy(presented string, sig []byte) error {
-	if presented == "" || len(presented) > 256 {
-		return errors.New("signature-copy")
-	}
-	decoded, err := base64.StdEncoding.DecodeString(presented)
-	if err != nil {
-		return errors.New("signature-copy")
-	}
-	if base64.StdEncoding.EncodeToString(decoded) != presented || !bytes.Equal(decoded, sig) {
-		return errors.New("signature-copy")
-	}
-	return nil
-}
 
 func noManifestOK(m *jsonObject) error {
 	flag, has := m.get("noManifest")

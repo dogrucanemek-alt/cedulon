@@ -85,6 +85,24 @@ export class HybridPolicy {
     }
     return { edKey: found.edKey, pqKey: found.pqKey };
   }
+
+  /**
+   * The Ed25519 keys of every pinned pair, receipt pairs first, each once, as
+   * SPKI PEM. A hybrid audit pins the classic audit to exactly these keys.
+   */
+  classicIssuerKeys(): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const index of [this.#receipt, this.#checkpoint]) {
+      for (const prepared of index.values()) {
+        const pem = prepared.edKey.export({ type: "spki", format: "pem" }).toString();
+        if (seen.has(pem)) continue;
+        seen.add(pem);
+        out.push(pem);
+      }
+    }
+    return out;
+  }
 }
 
 export type HybridPolicyResult = { ok: true; policy: HybridPolicy } | HybridRefusal;

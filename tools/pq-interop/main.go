@@ -453,7 +453,8 @@ func provenance(edSPKI, pqSPKI []byte) string {
 		"accepts. `hybrid-one-point-zero.json` is `go-hybrid-receipt.json`",
 		"with the JSON number 1.0. `neg-claims-amount.json` changes the presented",
 		"amount. `neg-receipt-encoding.json` sets encoding to json.",
-		"`neg-signature-copy.json` changes the base64 signature copy.",
+		"`signature-copy-ignored.json` changes the base64 signature copy and",
+		"is accepted: the copy is an unsigned surface, not an acceptance condition.",
 		"`neg-checkpoint-claims.json` changes the presented receiptCount.",
 		"`neg-pq-hex-too-long.json` carries 131074 characters that are not hex,",
 		"so the character cap refuses it before a CBOR size check.",
@@ -603,17 +604,9 @@ func verifyRaw(receiptRaw []byte, pins pinsJSON, role string, vector bool) error
 	if err := checkPresented(role, nested, opened.payload); err != nil {
 		return err
 	}
-	if err := verifyHybrid(classic, pq, edRaw, pqKey, role); err != nil {
-		return err
-	}
-	if role == "receipt" {
-		sig, ok := nested.get("signature")
-		if !ok || sig.kind != jsStr {
-			return errors.New("signature-copy")
-		}
-		return signatureCopy(sig.s, opened.signature)
-	}
-	return nil
+	// The outer base64 signature copy is not an acceptance condition (core-06,
+	// Changes since -05): it is an unsigned surface and is not read here.
+	return verifyHybrid(classic, pq, edRaw, pqKey, role)
 }
 
 func loadHybrid(raw []byte, role string, vector bool) (string, *jsonObject, error) {
@@ -777,7 +770,7 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 		{"neg-wrapper-members.json", pinsPath, "receipt", "wrapper-members", false, true},
 		{"neg-claims-amount.json", pinsPath, "receipt", "claims", false, true},
 		{"neg-receipt-encoding.json", pinsPath, "receipt", "receipt-encoding", false, true},
-		{"neg-signature-copy.json", pinsPath, "receipt", "signature-copy", false, true},
+		{"signature-copy-ignored.json", pinsPath, "receipt", "", true, false},
 		{"neg-checkpoint-claims.json", pinsPath, "checkpoint", "claims", false, true},
 		{"neg-pq-hex-too-long.json", pinsPath, "receipt", "pq-hex-too-long", false, true},
 		{"neg-outer-evidence.json", pinsPath, "receipt", "wrapper-members", false, false},
@@ -821,7 +814,7 @@ func writePresentedVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Priv
 		sig[0] = 'A'
 	}
 	copied.Signature = string(sig)
-	if err := writeJSON(filepath.Join(out, "neg-signature-copy.json"), negative("signature-copy", "classic-signature-bad", "signature-copy", pins, copied, pq)); err != nil {
+	if err := writeJSON(filepath.Join(out, "signature-copy-ignored.json"), hybridJSON{Hybrid: 1, Receipt: copied, PqCoseHex: hex.EncodeToString(pq)}); err != nil {
 		return err
 	}
 	payload := checkpointPayload()

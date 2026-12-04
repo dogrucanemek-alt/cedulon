@@ -592,6 +592,7 @@ describe("presented JSON agrees", () => {
       fileDoc("node-hybrid", "node-hybrid-receipt.json", nodePins, "receipt"),
       fileDoc("crit", "crit-content-type.json", goPins, "receipt"),
       fileDoc("one-point-zero", "hybrid-one-point-zero.json", goPins, "receipt"),
+      fileDoc("signature-copy-ignored", "signature-copy-ignored.json", goPins, "receipt"),
     ];
     const vectorBytes = readFileSync(join(PQ_V1, "go-vector.json"));
     const vectorValue = readPresentedJson(vectorBytes) as { evidence: unknown };
@@ -658,7 +659,9 @@ describe("presented JSON agrees", () => {
         const renamed = clone(base);
         const flipped = key[0]!.toUpperCase() + key.slice(1);
         renameAt(renamed, [roleKey], key, flipped);
-        const keep = key === "publicKeyPem";
+        // The carried key and the outer signature copy are unsigned surfaces
+        // (core-06): renaming them away does not refuse the receipt.
+        const keep = key === "publicKeyPem" || key === "signature";
         add(`case-${key}-rename`, renamed, doc, keep ? true : false);
       }
       for (const key of ["hybrid", "pqCoseHex", roleKey]) {
@@ -769,7 +772,8 @@ describe("presented JSON agrees", () => {
         if (doc.role === "checkpoint" && key === "signature") continue;
         const tree = clone(base);
         setAt(tree, [roleKey, key], obj());
-        add(`type-unsigned-${key}`, tree, doc, false);
+        // A wrong type on the signature copy is still only an unsigned surface.
+        add(`type-unsigned-${key}`, tree, doc, key === "signature");
       }
 
       for (const key of ["hybrid", roleKey, "pqCoseHex"]) {

@@ -65,6 +65,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * An own data property, read once. An inherited member is absent, and an
+ * accessor is never called: its getter could answer differently on each read.
+ */
+function ownData(value: Record<string, unknown>, key: string): { has: boolean; value: unknown } {
+  const desc = Object.getOwnPropertyDescriptor(value, key);
+  if (desc === undefined || !("value" in desc)) {
+    return { has: false, value: undefined };
+  }
+  return { has: true, value: desc.value };
+}
+
+function hasAccessor(value: Record<string, unknown>): boolean {
+  for (const key of Object.keys(value)) {
+    const desc = Object.getOwnPropertyDescriptor(value, key);
+    if (desc !== undefined && !("value" in desc)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) {
     return false;
@@ -156,14 +178,9 @@ function verifyHybridInner(
   if (claims !== null && !claims.ok) {
     return claims;
   }
-  const edKid = mapGet(opened.value.classicHeader, COSE_HDR_KID);
-  const pqKid = mapGet(opened.value.pqHeader, COSE_HDR_KID);
-  if (!(edKid instanceof Uint8Array) || !(pqKid instanceof Uint8Array)) {
-    return fail("pq-suite-mismatch", "cose-protected-header");
-  }
-  const pair = policy.find(role, edKid, pqKid);
-  if (pair === undefined) {
-    return fail("issuer-key-mismatch", "kid");
+  const pair = findPair(opened.value, policy, role);
+  if (!pair.ok) {
+    return pair.result;
   }
   if (opened.value.pqSig.length !== ML_DSA_87_SIG_LEN) {
     return fail("pq-signature-bad", "pq-signature-length");
@@ -176,15 +193,116 @@ function verifyHybridInner(
   if (!cryptoOk(pair.edKey, classicTbs, opened.value.classicSig)) {
     return fail("classic-signature-bad", "classic-verify");
   }
-  if (role === "receipt" && !signatureCopyOk(opened.value.nested.signature, opened.value.classicSig)) {
-    return fail("classic-signature-bad", "signature-copy");
-  }
-  const pqTbs = sigStructure(opened.value.pqProtected, opened.value.payload);
+  // The outer base64 `signature` copy is not an acceptance condition (core-06,
+  // Changes since -05): it is an unsigned surface and is not read here.
+  return pqVerify(opened.value, pair.pqKey);
+}
+
+function pqVerify(opened: Opened, pqKey: KeyObject): HybridVerifyResult {
+  const pqTbs = sigStructure(opened.pqProtected, opened.payload);
   notePqEvidenceVerify();
-  if (!cryptoOk(pair.pqKey, pqTbs, opened.value.pqSig)) {
+  if (!cryptoOk(pqKey, pqTbs, opened.pqSig)) {
     return fail("pq-signature-bad", "pq-verify");
   }
   return { ok: true };
+}
+
+export type PqHalfResult =
+  | { ok: true; inner: Record<string, unknown> }
+  | { ok: false; code: Exclude<HybridVerifyResult, { ok: true }>["code"]; detail: string };
+
+/**
+ * The post-quantum half of a hybrid object and nothing else: the wrapper
+ * shape, alg -50, the `cedulon-pair` header bound to the exact classic COSE
+ * bytes, the role, the pinned pair named by both kids, and the ML-DSA-87
+ * signature. The classic signature, the presented claims, `encoding` and the
+ * signature copy are the classic verifier's questions and are not asked here.
+ * A caller that accepts the result hands `inner` to the classic verifier.
+ *
+ * `cache` keys the verdict by role and the two COSE hex strings, which are
+ * all the bytes the verdict depends on beyond the wrapper shape.
+ */
+export function verifyPqHalf(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  cache?: Map<string, HybridVerifyResult>,
+): PqHalfResult {
+  try {
+    return verifyPqHalfInner(evidence, policy, role, cache);
+  } catch {
+    return { ok: false, code: "pq-signature-bad", detail: "pq-verify" };
+  }
+}
+
+function verifyPqHalfInner(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  cache: Map<string, HybridVerifyResult> | undefined,
+): PqHalfResult {
+  if (!(policy instanceof HybridPolicy)) {
+    return { ok: false, code: "hybrid-policy-invalid", detail: "policy" };
+  }
+  if (!ensureVerifyProbe()) {
+    return { ok: false, code: "pq-unsupported-runtime", detail: "runtime" };
+  }
+  const wrapped = openWrapper(evidence, role);
+  if (!wrapped.ready) {
+    return wrapped.result.ok ? { ok: false, code: "pq-suite-mismatch", detail: "wrapper" } : wrapped.result;
+  }
+  // Both lengths are decided before either string is scanned or used as a key.
+  if (wrapped.pqHex.length > HYBRID_HEX_MAX) {
+    return { ok: false, code: "pq-signature-bad", detail: "pq-hex-too-long" };
+  }
+  const classicHex = ownData(wrapped.nested, "coseHex").value;
+  const key =
+    typeof classicHex === "string" && classicHex.length <= HYBRID_HEX_MAX
+      ? `${role}\u0000${classicHex}\u0000${wrapped.pqHex}`
+      : undefined;
+  let result = key === undefined ? undefined : cache?.get(key);
+  if (result === undefined) {
+    result = pqHalfVerdict(wrapped.nested, wrapped.pqHex, role, policy);
+    if (key !== undefined) cache?.set(key, result);
+  }
+  return result.ok ? { ok: true, inner: wrapped.nested } : result;
+}
+
+function pqHalfVerdict(
+  nested: Record<string, unknown>,
+  pqHex: string,
+  role: HybridRole,
+  policy: HybridPolicy,
+): HybridVerifyResult {
+  const opened = openHalves(nested, pqHex, role);
+  if (!opened.ok) {
+    return opened.result;
+  }
+  const pair = findPair(opened.value, policy, role);
+  if (!pair.ok) {
+    return pair.result;
+  }
+  if (opened.value.pqSig.length !== ML_DSA_87_SIG_LEN) {
+    return fail("pq-signature-bad", "pq-signature-length");
+  }
+  return pqVerify(opened.value, pair.pqKey);
+}
+
+function findPair(
+  opened: Opened,
+  policy: HybridPolicy,
+  role: HybridRole,
+): { ok: true; edKey: KeyObject; pqKey: KeyObject } | { ok: false; result: HybridVerifyResult } {
+  const edKid = mapGet(opened.classicHeader, COSE_HDR_KID);
+  const pqKid = mapGet(opened.pqHeader, COSE_HDR_KID);
+  if (!(edKid instanceof Uint8Array) || !(pqKid instanceof Uint8Array)) {
+    return { ok: false, result: fail("pq-suite-mismatch", "cose-protected-header") };
+  }
+  const pair = policy.find(role, edKid, pqKid);
+  if (pair === undefined) {
+    return { ok: false, result: fail("issuer-key-mismatch", "kid") };
+  }
+  return { ok: true, edKey: pair.edKey, pqKey: pair.pqKey };
 }
 
 function cryptoOk(key: KeyObject, tbs: Uint8Array, signature: Uint8Array): boolean {
@@ -204,13 +322,19 @@ function openWrapper(
   }
   const roleKey = role === "receipt" ? "receipt" : "checkpoint";
   const otherKey = role === "receipt" ? "checkpoint" : "receipt";
-  if (!Object.hasOwn(evidence, "hybrid")) {
+  // Every wrapper member is read once as own data. An accessor could answer
+  // one way here and another way to the classic verifier.
+  if (hasAccessor(evidence)) {
+    return { ready: false, result: fail("pq-suite-mismatch", "wrapper-members") };
+  }
+  const hybrid = ownData(evidence, "hybrid");
+  if (!hybrid.has) {
     if (looksClassic(evidence)) {
       return { ready: false, result: fail("pq-signature-missing", "legacy-object") };
     }
     return { ready: false, result: fail("pq-suite-mismatch", "wrapper-members") };
   }
-  if (evidence.hybrid !== 1) {
+  if (hybrid.value !== 1) {
     return { ready: false, result: fail("pq-suite-mismatch", "wrapper-version") };
   }
   if (Object.hasOwn(evidence, otherKey) && !Object.hasOwn(evidence, roleKey)) {
@@ -222,16 +346,18 @@ function openWrapper(
       return { ready: false, result: fail("pq-suite-mismatch", "wrapper-members") };
     }
   }
-  if (!Object.hasOwn(evidence, roleKey) || !isRecord(evidence[roleKey])) {
+  const nested = ownData(evidence, roleKey).value;
+  if (!isRecord(nested)) {
     return { ready: false, result: fail("pq-suite-mismatch", "wrapper-role") };
   }
-  if (!Object.hasOwn(evidence, "pqCoseHex") || evidence.pqCoseHex === undefined || evidence.pqCoseHex === "") {
+  const pqHex = ownData(evidence, "pqCoseHex").value;
+  if (pqHex === undefined || pqHex === "") {
     return { ready: false, result: fail("pq-signature-missing", "pq-absent") };
   }
-  if (typeof evidence.pqCoseHex !== "string") {
+  if (typeof pqHex !== "string") {
     return { ready: false, result: fail("pq-signature-bad", "pq-hex-type") };
   }
-  return { ready: true, nested: evidence[roleKey] as Record<string, unknown>, pqHex: evidence.pqCoseHex };
+  return { ready: true, nested, pqHex };
 }
 
 function openHalves(
@@ -244,13 +370,16 @@ function openHalves(
   if (pqHex.length > HYBRID_HEX_MAX) {
     return { ok: false, result: fail("pq-signature-bad", "pq-hex-too-long") };
   }
-  if (typeof nested.coseHex !== "string" || nested.coseHex.length === 0) {
+  // Own data only: the bytes the PQ half is bound to are the bytes the
+  // classic verifier will read next, not an inherited or computed value.
+  const classicValue = ownData(nested, "coseHex").value;
+  if (typeof classicValue !== "string" || classicValue.length === 0) {
     return { ok: false, result: fail("pq-suite-mismatch", "classic-hex-absent") };
   }
-  if (nested.coseHex.length > HYBRID_HEX_MAX) {
+  if (classicValue.length > HYBRID_HEX_MAX) {
     return { ok: false, result: fail("pq-suite-mismatch", "classic-hex-too-long") };
   }
-  const classicHex = readHex(nested.coseHex, "classic-hex-too-long");
+  const classicHex = readHex(classicValue, "classic-hex-too-long");
   if (!classicHex.ok) {
     return { ok: false, result: fail("pq-suite-mismatch", classicHex.detail) };
   }
@@ -377,14 +506,6 @@ function pairProblem(value: CborVal | undefined, digest: Uint8Array): string | n
     return "pair-digest";
   }
   return null;
-}
-
-function signatureCopyOk(presented: unknown, signature: Uint8Array): boolean {
-  if (typeof presented !== "string" || presented.length === 0 || presented.length > 256) {
-    return false;
-  }
-  const again = Buffer.from(presented, "base64").toString("base64");
-  return again === presented && again === Buffer.from(signature).toString("base64");
 }
 
 /**

@@ -57,7 +57,9 @@ export {
   assertHybridPayloadBound,
   signPqCoseSign1,
   verifyHybridEnvelope,
+  verifyPqHalf,
   type HybridVerifyResult,
+  type PqHalfResult,
 } from "./pq-cose.ts";
 export {
   HYBRID_PAIR_MAX,
