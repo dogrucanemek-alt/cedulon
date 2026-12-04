@@ -440,10 +440,10 @@ describe("classic verifier stays Ed25519", () => {
 describe("PEM line endings", () => {
   it("accepts CRLF PUBLIC KEY and PRIVATE KEY text with the same DER", () => {
     const ed = ed25519Pair();
-    const pq = mlDsa87Pair();
+    const pins = goPins();
     for (const [text, kind] of [
       [ed.publicKeyPem, "ed25519"],
-      [pq.publicKeyPem, "ml-dsa-87"],
+      [pins.mlDsa87SpkiPem, "ml-dsa-87"],
     ] as const) {
       const lf = parsePublicSpki(text, kind);
       const crlf = parsePublicSpki(text.replace(/\n/g, "\r\n"), kind);
@@ -453,14 +453,15 @@ describe("PEM line endings", () => {
         assert.equal(lf.der.equals(crlf.der), true, kind);
       }
     }
+    if (!requirePositiveRuntime()) {
+      return;
+    }
+    const pq = mlDsa87Pair();
     const privateLf = parseMlDsa87Private(pq.privateKeyPem);
     const privateCrlf = parseMlDsa87Private(pq.privateKeyPem.replace(/\n/g, "\r\n"));
     assert.ok(privateLf);
     assert.ok(privateCrlf);
     assert.equal(privateLf!.equals(privateCrlf!), true);
-    if (!requirePositiveRuntime()) {
-      return;
-    }
     const signer = pemPqSigner(pq.privateKeyPem.replace(/\n/g, "\r\n"), pq.publicKeyPem.replace(/\n/g, "\r\n"));
     assert.equal(signer.alg, -50);
   });

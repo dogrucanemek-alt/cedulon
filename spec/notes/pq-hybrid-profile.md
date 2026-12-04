@@ -1,8 +1,8 @@
 # Hybrid signature profile (phase 1)
 
-This note is the wire and policy contract for Ed25519 + ML-DSA-87. It is not
-a published draft. Audit integration and a presented-form change are out of
-this phase.
+This note is the wire, policy, and audit contract for Ed25519 + ML-DSA-87. It is
+not a published draft. `auditWindows`, MCP, x402, and the CLI stay on the
+classic entry.
 
 ## Wire
 
@@ -108,6 +108,53 @@ There is no environment variable for the probe. A test process may call
 `setPqProbeFaultForTests("verify" | "sign" | "both")` before the first
 attempt. The value is read once, cached with the attempt, and is not a
 production switch. `.env.example` does not list it.
+
+## Audit
+
+`audit(input)` and `audit(input, { mode: "classic" })` are the classic entry.
+Any other policy goes through `createHybridPolicy`. Precedence is the policy,
+then the verification probe, then the evidence. `hybrid-policy-invalid` is
+reported as `presented-object-malformed` with detail `hybrid-policy-invalid`.
+`hybrid-pin-invalid` is `trust-key-unreadable` with detail `hybrid-pin-invalid`.
+A failed probe is one finding, `pq-unsupported-runtime`, and the evidence is
+not read.
+
+After a live policy, a present `issuerTrust` is `presented-object-malformed`
+with detail `hybrid-issuer-trust`, and a present `profile` is the same code
+with detail `hybrid-profile`. When both are present, `issuerTrust` is the one
+finding. The issuer root is the role lists on the policy. Receipts answer to
+`receiptPairs`. Checkpoints, the anchor, and an attached witness body answer
+to `checkpointPairs`.
+
+No receipts, no checkpoints, no anchor, and no inclusion checkpoint body is
+`presented-object-malformed` with detail `hybrid-evidence-empty`. Settlements
+alone do not count. The existing count caps stay. A further budget of 64 Mi
+hex characters covers classic `coseHex` and `pqCoseHex` on those issuer
+envelopes, including the anchor and attached witness checkpoint bodies, and
+excludes the witness COSE. Crossing it throws `audit-too-large` on the
+`hybrid-hex` axis before a decode.
+
+Each submitted object is verified once. That verdict is reused for
+attestation, settlement, the chain, totals, the anchor, and witness
+attribution. A refusal removes the object from those sets. A PQ refusal does
+not add a second classic signature, key, or chain finding for the same object.
+`classic-signature-bad` is the existing classic signature finding with detail
+`signature failed`. The four PQ codes are appended to finding-object version 1,
+after `presented-object-malformed`. The version stays 1. The published
+guarantee sentence is unchanged. A hybrid refusal still sets `guarantee` to
+conditional, including `pq-unsupported-runtime`.
+
+Witness envelopes and proofs stay classic. Issuer attribution needs a
+pair-verified checkpoint with the same classic statement hash, either the
+attached hybrid body or hybrid evidence already submitted. A classic body
+whose statement hash is already accepted is not a finding. An invalid attached
+body is a PQ finding and cannot attribute; the statement hash still proves
+classic membership. A classic body with no accepted pair is
+`pq-signature-missing` and is neither withholding nor equivocation.
+
+`checkHybridPresentedForm` is form only. It does not probe and does not take
+pins, so it runs where ML-DSA verification does not. `checkPresentedForm` is
+unchanged.
 
 ## Go gate
 

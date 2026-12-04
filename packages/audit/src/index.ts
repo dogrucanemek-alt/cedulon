@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import {
   coseDecodeRefusalHex,
+  createHybridPolicy,
   decodeCoseSign1,
   decodeProtectedHeader,
   hexToBytes,
   kidFromPublicKeyPem,
   sameSpkiKey,
   toSpkiDer,
+  type HybridPolicyConfig,
 } from "@cedulon/cose";
 import {
   applyInclusionProof,
@@ -69,6 +71,13 @@ import {
   withIntentionalThrowScope,
 } from "./intentional-throw.ts";
 import { runWindows, type WindowInput, type WindowsInput, type WindowsReport } from "./windows.ts";
+import {
+  chargeHybridHexBudget,
+  hybridEvidenceEmpty,
+  prepareHybridEvidence,
+  type HybridAuditInput,
+  type HybridPrelude,
+} from "./hybrid-audit.ts";
 
 export { DEFAULT_CLOCK_SKEW_MS };
 export {
@@ -79,7 +88,12 @@ export {
   type ReconciliationProfile,
 } from "./profile.ts";
 export { DECISION_PROFILE } from "./profiles/decision.ts";
-export { checkPresentedForm, type PresentedFormProblem } from "./presented-form.ts";
+export { checkHybridPresentedForm, checkPresentedForm, type PresentedFormProblem } from "./presented-form.ts";
+export {
+  HYBRID_AUDIT_HEX_BUDGET,
+  type HybridAuditInput,
+  type HybridInclusionReceipt,
+} from "./hybrid-audit.ts";
 
 export const FINDING_CODES = [
   "settlement-without-receipt",
@@ -139,6 +153,10 @@ export const FINDING_CODES = [
   "effect-mismatch",
   "effect-class-mismatch",
   "presented-object-malformed",
+  "pq-signature-missing",
+  "pq-signature-bad",
+  "pq-suite-mismatch",
+  "pq-unsupported-runtime",
 ] as const;
 
 export type FindingCode = (typeof FINDING_CODES)[number];
@@ -633,6 +651,7 @@ export function findReceiptChainBreak(
   receipts: SignedReceipt[],
   pinPems?: readonly string[],
   expectedRootPrev: string | null = null,
+  verifyReceipt: (receipt: SignedReceipt) => boolean = (receipt) => receiptVerifiesForChain(receipt, pinPems),
 ): Finding | null {
   const { ordered, leftover } = orderByIssuerChain(receipts, expectedRootPrev);
   if (leftover.length > 0) {
@@ -650,7 +669,7 @@ export function findReceiptChainBreak(
         detail: `receipt ${i} refused: receipt-not-cose - outside the core profile (MUST-T4-1), not a signature verdict`,
       };
     }
-    const v = verifiesOrRefusal(() => receiptVerifiesForChain(ordered[i], pinPems), ordered[i].coseHex);
+    const v = verifiesOrRefusal(() => verifyReceipt(ordered[i]), ordered[i].coseHex);
     const jcs = v.ok ? null : receiptEncodeRefusal(ordered[i]);
     if (v.refusal !== null || jcs !== null) {
       return {
@@ -1991,8 +2010,104 @@ function expectedWindowState(start: unknown, end: unknown): "absent" | "valid" |
   return "valid";
 }
 
-export function audit(input: AuditInput): AuditReport {
-  return auditDetailed(input).report;
+type BodyInput = AuditInput & { hybridPrelude?: HybridPrelude };
+
+function isExactClassicPolicy(policy: unknown): policy is { mode: "classic" } {
+  if (policy === null || typeof policy !== "object" || Array.isArray(policy)) return false;
+  const keys = Object.keys(policy);
+  return keys.length === 1 && (policy as { mode?: unknown }).mode === "classic";
+}
+
+function isInputRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function refusedReport(finding: Finding): AuditReport {
+  const findings = [finding];
+  // The published guarantee sentence names the classic set. A hybrid runtime
+  // refusal is not in that sentence; it still leaves the report conditional.
+  const guarantee =
+    finding.code.startsWith("pq-") || reportGuarantee([], findings) === "conditional"
+      ? "conditional"
+      : "unconditional";
+  return {
+    ok: false,
+    findings,
+    warnings: [],
+    guarantee,
+    summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
+    counts: emptyAuditCounts(),
+  };
+}
+
+function runHybridAudit(input: unknown, policy: unknown): AuditReport {
+  const created = createHybridPolicy(policy as HybridPolicyConfig);
+  if (!created.ok) {
+    if (created.code === "hybrid-pin-invalid") {
+      return refusedReport({ code: "trust-key-unreadable", id: "issuer", detail: "hybrid-pin-invalid" });
+    }
+    if (created.code === "pq-unsupported-runtime") {
+      return refusedReport({ code: "pq-unsupported-runtime", id: "runtime", detail: "pq-unsupported-runtime" });
+    }
+    return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
+  }
+  if (!isInputRecord(input)) {
+    throw new TypeError("hybrid audit input is not an object");
+  }
+  if (Object.hasOwn(input, "issuerTrust") && input.issuerTrust !== undefined) {
+    return refusedReport({ code: "presented-object-malformed", id: "issuerTrust", detail: "hybrid-issuer-trust" });
+  }
+  if (Object.hasOwn(input, "profile") && input.profile !== undefined) {
+    return refusedReport({ code: "presented-object-malformed", id: "profile", detail: "hybrid-profile" });
+  }
+  const hybrid = input as HybridAuditInput;
+  assertAuditBounds(hybrid as unknown as AuditInput);
+  assertPresentedList(hybrid.settlements);
+  assertPresentedList(hybrid.inclusionReceipts);
+  chargeHybridHexBudget(hybrid);
+  if (hybridEvidenceEmpty(hybrid)) {
+    return refusedReport({ code: "presented-object-malformed", id: "input", detail: "hybrid-evidence-empty" });
+  }
+  const prepared = prepareHybridEvidence(hybrid, created.policy, policy as HybridPolicyConfig);
+  const classic: BodyInput = {
+    receipts: prepared.receipts,
+    checkpoints: prepared.checkpoints,
+    ...(prepared.anchor ? { anchorCheckpoint: prepared.anchor } : {}),
+    ...(prepared.inclusions ? { inclusionReceipts: prepared.inclusions } : {}),
+    settlements: hybrid.settlements,
+    extract: hybrid.extract,
+    trust: hybrid.trust,
+    witnessTrust: hybrid.witnessTrust,
+    payeeTrust: hybrid.payeeTrust,
+    manifest: hybrid.manifest,
+    manifestTrust: hybrid.manifestTrust,
+    nextExtract: hybrid.nextExtract,
+    previousExtract: hybrid.previousExtract,
+    layer2: hybrid.layer2,
+    hybridPrelude: prepared.prelude,
+  };
+  return auditDetailed(classic).report;
+}
+
+/**
+ * Classic evidence stays on the one-argument call, or on `{ mode: "classic" }`.
+ * A hybrid window passes `HybridPolicyConfig`. Any other policy fails closed.
+ * `auditWindows`, MCP, x402 and the CLI keep the classic entry.
+ */
+export function audit(input: HybridAuditInput, policy: HybridPolicyConfig): AuditReport;
+export function audit(input: AuditInput, policy?: { mode: "classic" }): AuditReport;
+export function audit(input: AuditInput | HybridAuditInput, policy?: unknown): AuditReport {
+  if (policy !== undefined && !isExactClassicPolicy(policy)) {
+    return withIntentionalThrowScope(() => {
+      try {
+        return runHybridAudit(input, policy);
+      } catch (err) {
+        if (isIntentionalThrow(err)) throw err;
+        return safetyNetReport();
+      }
+    });
+  }
+  return auditDetailed(input as AuditInput).report;
 }
 
 /**
@@ -2007,14 +2122,14 @@ function assertPresentedList(value: unknown): void {
   }
 }
 
-function auditDetailedWalk(input: AuditInput): AuditDetailed {
+function auditDetailedWalk(input: BodyInput): AuditDetailed {
   assertAuditBounds(input);
   assertPresentedList(input.settlements);
   assertPresentedList(input.inclusionReceipts);
   return auditDetailedBody(input);
 }
 
-function auditDetailed(input: AuditInput): AuditDetailed {
+function auditDetailed(input: BodyInput): AuditDetailed {
   return withIntentionalThrowScope(() => {
     try {
       return auditDetailedWalk(input);
@@ -2025,7 +2140,10 @@ function auditDetailed(input: AuditInput): AuditDetailed {
   });
 }
 
-function auditDetailedBody(raw: AuditInput): AuditDetailed {
+function auditDetailedBody(presented: BodyInput): AuditDetailed {
+  const prelude = presented.hybridPrelude;
+  const raw: AuditInput = { ...presented };
+  delete (raw as BodyInput).hybridPrelude;
   // Unsigned JSON bodies that are not objects take the "differs" path. The
   // caller's object is left as it was presented.
   const input: AuditInput = {
@@ -2372,7 +2490,15 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   let issuerPins: string[] = [];
   // True only when a pin was supplied and at least one key in it could be read.
   let issuerPinUsable = false;
-  if (!input.issuerTrust) {
+  if (prelude) {
+    // The hybrid prelude already verified each submitted object once. An empty
+    // pin list must not fall through to a second classic verification.
+    issuerPinUsable = true;
+    attestsCheckpoint = (cp) => prelude.checkpoints.has(cp);
+    attested = input.receipts.filter((r) => prelude.receipts.has(r as SignedReceipt));
+    findings.push(...prelude.findings);
+    warnings.push(...prelude.warnings);
+  } else if (!input.issuerTrust) {
     // Only worth saying when the audit actually leans on an issued object. An
     // audit with no receipts and no checkpoints rests on the extract alone, and
     // warning about a root it never used would cheapen the warning.
@@ -2512,7 +2638,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     // there is no root to answer to: the key the anchor carries verifies any
     // anchor its holder minted, so it is not a fallback, and neither is it
     // for a stated pin that cannot be read.
-    if (input.issuerTrust === undefined) {
+    if (input.issuerTrust === undefined && prelude === undefined) {
       warnings.push({
         code: "unauthenticated-issuer",
         id: "anchor",
@@ -2547,14 +2673,16 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         signatureOk = true;
       }
       if (signatureOk) {
-        const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(anchor, pem));
-        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(anchor.publicKeyPem, pem))) {
-          warnings.push({
-            code: "carried-key-mismatch",
-            id: "anchor",
-            severity: "warn",
-            detail: `anchor checkpoint verifies under a pinned ${w.issuer} key but the carried publicKeyPem is not that key`,
-          });
+        if (!prelude) {
+          const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(anchor, pem));
+          if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(anchor.publicKeyPem, pem))) {
+            warnings.push({
+              code: "carried-key-mismatch",
+              id: "anchor",
+              severity: "warn",
+              detail: `anchor checkpoint verifies under a pinned ${w.issuer} key but the carried publicKeyPem is not that key`,
+            });
+          }
         }
         if (coverageCheckpoints.length === 0) {
           findings.push({
@@ -2863,7 +2991,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   }
   const counts: AuditCounts = {
     receipts: {
-      submitted: input.receipts.length,
+      submitted: prelude ? prelude.submittedReceipts : input.receipts.length,
       // Attested is only under a usable issuer root; covering is the coverage set.
       attested: issuerPinUsable ? attested.length : 0,
       covering: attested.length,
@@ -2900,7 +3028,9 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // the chain so the walk can name it ("signature failed" / bad-signature).
   // Dropping it silently would leave only the checkpoint totals to notice,
   // and a decider that also wrote the checkpoint would not let them.
-  const chainWalk = issuerPinUsable
+  const chainWalk = prelude
+    ? input.receipts.filter((r) => prelude.receipts.has(r as SignedReceipt))
+    : issuerPinUsable
     ? input.receipts.filter(
         (r) =>
           recordAttestedByPins(r, issuerPins, pop) ||
@@ -2929,10 +3059,13 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       spendWalk,
       issuerPinUsable ? issuerPins : undefined,
       expectedRootPrev,
+      prelude ? (receipt) => prelude.receipts.has(receipt) : undefined,
     );
     if (chain) findings.push(chain);
   }
-  const pinVerify = issuerPinUsable
+  const pinVerify = prelude
+    ? (cp: SignedCheckpoint) => prelude.checkpoints.has(cp)
+    : issuerPinUsable
     ? (cp: SignedCheckpoint) => checkpointAttestedByPins(cp, issuerPins)
     : (cp: SignedCheckpoint) => verifyCheckpoint(cp);
   // Totals/count/head run against diagnostic receipts of the same set as the
@@ -3171,7 +3304,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       ok: hard.length === 0,
       findings: hard,
       warnings,
-      guarantee: reportGuarantee(warnings, hard),
+      guarantee: prelude?.forceConditional ? "conditional" : reportGuarantee(warnings, hard),
       summary: reportSummary(hard, w, profile.codes.rowWithoutRecord),
       counts,
       ...(input.extract
