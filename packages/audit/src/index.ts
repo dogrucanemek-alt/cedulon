@@ -1490,16 +1490,25 @@ function verifiedWitnessCheckpoints(
   witnessKeyPem?: string | readonly string[],
   attestsCheckpoint?: ((cp: SignedCheckpoint) => boolean) | null,
   verify: (cp: SignedCheckpoint) => boolean = (cp) => verifyCheckpoint(cp),
+  verifiedByHash?: ReadonlyMap<string, SignedCheckpoint>,
 ): SignedCheckpoint[] {
   const out: SignedCheckpoint[] = [];
   if (!attestsCheckpoint) {
     return out;
   }
   for (const rec of receipts) {
-    if (!inclusionFromPinnedLog(rec, witnessKeyPem) || !rec.checkpoint) {
+    if (!inclusionFromPinnedLog(rec, witnessKeyPem)) {
       continue;
     }
-    if (!attestsCheckpoint(rec.checkpoint)) {
+    if (verifiedByHash) {
+      const verified = verifiedByHash.get(rec.statementHash);
+      if (verified === undefined || !verifiesOrRefusal(() => verify(verified), verified.coseHex).ok) {
+        continue;
+      }
+      out.push(verified);
+      continue;
+    }
+    if (!rec.checkpoint || !attestsCheckpoint(rec.checkpoint)) {
       continue;
     }
     const bodyHash = statementHashIfReadable(rec.checkpoint);
@@ -1526,6 +1535,12 @@ function findTransparencyWitness(
    * checked for `checkpoint-not-anchored`: the anchor's window is not this audit.
    */
   alsoPresented: readonly SignedCheckpoint[] = [],
+  /**
+   * Hybrid only. When a verified checkpoint's classic hash is in this set, the
+   * pinned log accuses on that hash even if this record carries no body or a
+   * classic body. Classic callers omit it.
+   */
+  verifiedHashes?: ReadonlySet<string>,
 ): { findings: Finding[]; warnings: Finding[] } {
   const findings: Finding[] = [];
   const warnings: Finding[] = [];
@@ -1552,7 +1567,13 @@ function findTransparencyWitness(
       .filter((hash): hash is string => hash !== null),
   );
   const accusing = anchoring.filter((r) => {
-    if (!attestsCheckpoint || !r.checkpoint) {
+    if (!attestsCheckpoint) {
+      return false;
+    }
+    if (verifiedHashes?.has(r.statementHash)) {
+      return true;
+    }
+    if (!r.checkpoint) {
       return false;
     }
     const bodyHash = statementHashIfReadable(r.checkpoint);
@@ -2010,12 +2031,29 @@ function expectedWindowState(start: unknown, end: unknown): "absent" | "valid" |
   return "valid";
 }
 
-type BodyInput = AuditInput & { hybridPrelude?: HybridPrelude };
+function enumerableKeys(value: object): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (
+    let cur: object | null = value;
+    cur !== null && cur !== Object.prototype;
+    cur = Object.getPrototypeOf(cur) as object | null
+  ) {
+    for (const key of Object.keys(cur)) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  return keys;
+}
 
 function isExactClassicPolicy(policy: unknown): policy is { mode: "classic" } {
   if (policy === null || typeof policy !== "object" || Array.isArray(policy)) return false;
-  const keys = Object.keys(policy);
-  return keys.length === 1 && (policy as { mode?: unknown }).mode === "classic";
+  const mode = Object.getOwnPropertyDescriptor(policy, "mode");
+  if (mode === undefined || mode.enumerable !== true || mode.value !== "classic") return false;
+  const keys = enumerableKeys(policy);
+  return keys.length === 1 && keys[0] === "mode";
 }
 
 function isInputRecord(value: unknown): value is Record<string, unknown> {
@@ -2054,10 +2092,10 @@ function runHybridAudit(input: unknown, policy: unknown): AuditReport {
   if (!isInputRecord(input)) {
     throw new TypeError("hybrid audit input is not an object");
   }
-  if (Object.hasOwn(input, "issuerTrust") && input.issuerTrust !== undefined) {
+  if (Object.hasOwn(input, "issuerTrust")) {
     return refusedReport({ code: "presented-object-malformed", id: "issuerTrust", detail: "hybrid-issuer-trust" });
   }
-  if (Object.hasOwn(input, "profile") && input.profile !== undefined) {
+  if (Object.hasOwn(input, "profile")) {
     return refusedReport({ code: "presented-object-malformed", id: "profile", detail: "hybrid-profile" });
   }
   const hybrid = input as HybridAuditInput;
@@ -2069,7 +2107,7 @@ function runHybridAudit(input: unknown, policy: unknown): AuditReport {
     return refusedReport({ code: "presented-object-malformed", id: "input", detail: "hybrid-evidence-empty" });
   }
   const prepared = prepareHybridEvidence(hybrid, created.policy, policy as HybridPolicyConfig);
-  const classic: BodyInput = {
+  const classic: AuditInput = {
     receipts: prepared.receipts,
     checkpoints: prepared.checkpoints,
     ...(prepared.anchor ? { anchorCheckpoint: prepared.anchor } : {}),
@@ -2084,9 +2122,8 @@ function runHybridAudit(input: unknown, policy: unknown): AuditReport {
     nextExtract: hybrid.nextExtract,
     previousExtract: hybrid.previousExtract,
     layer2: hybrid.layer2,
-    hybridPrelude: prepared.prelude,
   };
-  return auditDetailed(classic).report;
+  return auditDetailed(classic, prepared.prelude).report;
 }
 
 /**
@@ -2122,17 +2159,17 @@ function assertPresentedList(value: unknown): void {
   }
 }
 
-function auditDetailedWalk(input: BodyInput): AuditDetailed {
+function auditDetailedWalk(input: AuditInput, prelude?: HybridPrelude): AuditDetailed {
   assertAuditBounds(input);
   assertPresentedList(input.settlements);
   assertPresentedList(input.inclusionReceipts);
-  return auditDetailedBody(input);
+  return auditDetailedBody(input, prelude);
 }
 
-function auditDetailed(input: BodyInput): AuditDetailed {
+function auditDetailed(input: AuditInput, prelude?: HybridPrelude): AuditDetailed {
   return withIntentionalThrowScope(() => {
     try {
-      return auditDetailedWalk(input);
+      return auditDetailedWalk(input, prelude);
     } catch (err) {
       if (isIntentionalThrow(err)) throw err;
       return safetyNetDetailed();
@@ -2140,12 +2177,11 @@ function auditDetailed(input: BodyInput): AuditDetailed {
   });
 }
 
-function auditDetailedBody(presented: BodyInput): AuditDetailed {
-  const prelude = presented.hybridPrelude;
-  const raw: AuditInput = { ...presented };
-  delete (raw as BodyInput).hybridPrelude;
+function auditDetailedBody(raw: AuditInput, prelude?: HybridPrelude): AuditDetailed {
   // Unsigned JSON bodies that are not objects take the "differs" path. The
-  // caller's object is left as it was presented.
+  // caller's object is left as it was presented. Read the collections on
+  // `raw` itself, the way 9721373 did, so a prototype-backed list survives.
+  // Hybrid state arrives as `prelude`, never as a field of `raw`.
   const input: AuditInput = {
     ...raw,
     receipts: raw.receipts.map(receiptUnsignedClaims),
@@ -3112,6 +3148,7 @@ function auditDetailedBody(presented: BodyInput): AuditDetailed {
           witnessPem,
           attestsCheckpoint,
           pinVerify,
+          prelude?.verifiedCheckpointByHash,
         )
       : [];
   const equiv = findEquivocationFinding([...coverageCheckpoints, ...witnessCheckpoints], pinVerify);
@@ -3132,6 +3169,7 @@ function auditDetailedBody(presented: BodyInput): AuditDetailed {
         witnessPem,
         issuerPinUsable ? attestsCheckpoint : null,
         anchorPresented,
+        prelude?.verifiedCheckpointHashes,
       );
       findings.push(...witness.findings);
       warnings.push(...witness.warnings);

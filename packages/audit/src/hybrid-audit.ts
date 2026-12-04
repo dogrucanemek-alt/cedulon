@@ -1,4 +1,5 @@
 import {
+  CBOR_MAX_BYTES,
   decodeCoseSign1,
   decodeProtectedHeader,
   hexToBytes,
@@ -21,6 +22,9 @@ import { stampIntentionalThrow } from "./intentional-throw.ts";
 
 /** Hex characters, classic and PQ together, before any evidence decode. */
 export const HYBRID_AUDIT_HEX_BUDGET = 64 * 1024 * 1024;
+
+/** One issuer or witness envelope, in hex characters. Same cap as `@cedulon/cose`. */
+const CLASSIC_ENVELOPE_HEX_MAX = 2 * CBOR_MAX_BYTES;
 
 export type HybridSpendReceipt = HybridReceipt | SignedReceipt;
 export type HybridSpendCheckpoint = HybridCheckpoint | SignedCheckpoint;
@@ -67,6 +71,9 @@ export type HybridPrelude = {
   warnings: HybridNote[];
   submittedReceipts: number;
   forceConditional: boolean;
+  /** Classic statement hashes whose hybrid checkpoint verified, whatever log carried the body. */
+  verifiedCheckpointHashes: ReadonlySet<string>;
+  verifiedCheckpointByHash: ReadonlyMap<string, SignedCheckpoint>;
 };
 
 export type PreparedHybrid = {
@@ -103,16 +110,16 @@ export function chargeHybridHexBudget(input: unknown): void {
     total.n += value.length;
     if (total.n > HYBRID_AUDIT_HEX_BUDGET) throwHybridTooLarge(total.n);
   };
-  const addRole = (evidence: unknown, role: Role): void => {
+  const addRole = (evidence: unknown, _role: Role): void => {
     if (!isRecord(evidence)) return;
-    const key = role === "receipt" ? "receipt" : "checkpoint";
-    const nested = evidence[key];
-    if (evidence.hybrid !== undefined || evidence.pqCoseHex !== undefined || isRecord(nested)) {
-      add(evidence.pqCoseHex);
-      if (isRecord(nested)) add(nested.coseHex);
-      return;
-    }
     add(evidence.coseHex);
+    add(evidence.pqCoseHex);
+    for (const key of ["receipt", "checkpoint"]) {
+      const nested = evidence[key];
+      if (!isRecord(nested)) continue;
+      add(nested.coseHex);
+      add(nested.pqCoseHex);
+    }
   };
   if (!isRecord(input)) return;
   if (Array.isArray(input.receipts)) {
@@ -134,8 +141,14 @@ export function hybridEvidenceEmpty(input: unknown): boolean {
   const receipts = Array.isArray(input.receipts) ? input.receipts.length : 0;
   const checkpoints = Array.isArray(input.checkpoints) ? input.checkpoints.length : 0;
   if (receipts !== 0 || checkpoints !== 0 || input.anchorCheckpoint !== undefined) return false;
-  if (!Array.isArray(input.inclusionReceipts)) return true;
-  return !input.inclusionReceipts.some((rec) => isRecord(rec) && rec.checkpoint !== undefined);
+  if (!Array.isArray(input.inclusionReceipts) || input.inclusionReceipts.length === 0) return true;
+  for (let index = 0; index < input.inclusionReceipts.length; index += 1) {
+    const rec = input.inclusionReceipts[index];
+    // A hole is not an empty list: the index still has to be refused by name.
+    if (!isRecord(rec)) return false;
+    if (rec.checkpoint !== undefined) return false;
+  }
+  return true;
 }
 
 function refusalFinding(
@@ -219,7 +232,7 @@ export function prepareHybridEvidence(
   const checkpoints = new WeakSet<SignedCheckpoint>();
   const findings: HybridNote[] = [];
   const warnings: HybridNote[] = [];
-  const acceptedHashes = new Set<string>();
+  const byHash = new Map<string, SignedCheckpoint>();
   const seenReceipt = new WeakMap<object, HybridVerifyResult>();
   const seenCheckpoint = new WeakMap<object, HybridVerifyResult>();
   let forceConditional = false;
@@ -231,7 +244,8 @@ export function prepareHybridEvidence(
 
   const remember = (cp: SignedCheckpoint): void => {
     try {
-      acceptedHashes.add(statementHashOfCheckpoint(cp));
+      const hash = statementHashOfCheckpoint(cp);
+      if (!byHash.has(hash)) byHash.set(hash, cp);
     } catch {
       // A pair-verified checkpoint has a readable classic hash. Ignore a throw.
     }
@@ -266,33 +280,49 @@ export function prepareHybridEvidence(
   };
 
   const acceptedReceipts: SignedReceipt[] = [];
-  input.receipts.forEach((evidence, index) => {
+  let submittedReceipts = 0;
+  for (let index = 0; index < input.receipts.length; index += 1) {
+    const evidence = input.receipts[index];
+    const id = `receipts[${index}]`;
+    if (!isRecord(evidence)) {
+      const result = verifyHybridReceipt(evidence, policy);
+      if (!result.ok) pushHard(refusalFinding(result, id, "receipt"));
+      continue;
+    }
+    submittedReceipts += 1;
     const { result, fresh } = judge(evidence, "receipt");
     if (!result.ok) {
-      if (fresh) pushHard(refusalFinding(result, `receipts[${index}]`, "receipt"));
-      return;
+      if (fresh) pushHard(refusalFinding(result, id, "receipt"));
+      continue;
     }
     const inner = innerReceipt(evidence);
     if (!inner) {
-      if (fresh) pushHard({ code: "pq-suite-mismatch", id: `receipts[${index}]`, detail: "wrapper-role" });
-      return;
+      if (fresh) pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
+      continue;
     }
     receipts.add(inner);
     acceptedReceipts.push(inner);
     warnReceipt(inner);
-  });
+  }
 
   const acceptedCheckpoints: SignedCheckpoint[] = [];
-  input.checkpoints.forEach((evidence, index) => {
+  for (let index = 0; index < input.checkpoints.length; index += 1) {
+    const evidence = input.checkpoints[index];
+    const id = `checkpoints[${index}]`;
+    if (!isRecord(evidence)) {
+      const result = verifyHybridCheckpoint(evidence, policy);
+      if (!result.ok) pushHard(refusalFinding(result, id, "checkpoint"));
+      continue;
+    }
     const { result, fresh } = judge(evidence, "checkpoint");
     if (!result.ok) {
-      if (fresh) pushHard(refusalFinding(result, `checkpoints[${index}]`, "checkpoint"));
-      return;
+      if (fresh) pushHard(refusalFinding(result, id, "checkpoint"));
+      continue;
     }
     const inner = innerCheckpoint(evidence);
     if (!inner) {
-      if (fresh) pushHard({ code: "pq-suite-mismatch", id: `checkpoints[${index}]`, detail: "wrapper-role" });
-      return;
+      if (fresh) pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
+      continue;
     }
     checkpoints.add(inner);
     acceptedCheckpoints.push(inner);
@@ -302,7 +332,7 @@ export function prepareHybridEvidence(
       `epoch-${inner.claims.epoch}`,
       `checkpoint epoch ${inner.claims.epoch} verifies under a pinned issuer key but the carried publicKeyPem is not that key`,
     );
-  });
+  }
 
   let anchor: SignedCheckpoint | undefined;
   if (input.anchorCheckpoint !== undefined) {
@@ -326,43 +356,89 @@ export function prepareHybridEvidence(
     }
   }
 
+  const stripBody = (rec: HybridInclusionReceipt): InclusionReceipt => {
+    const copy = { ...rec };
+    delete copy.checkpoint;
+    return copy as InclusionReceipt;
+  };
+
   let inclusions: InclusionReceipt[] | undefined;
   if (input.inclusionReceipts !== undefined) {
-    inclusions = input.inclusionReceipts.map((rec, index) => {
-      if (!isRecord(rec) || rec.checkpoint === undefined) return rec as InclusionReceipt;
+    const list = input.inclusionReceipts;
+    const wrappers: Array<{ index: number; rec: HybridInclusionReceipt; inner?: SignedCheckpoint }> = [];
+    inclusions = [];
+    for (let index = 0; index < list.length; index += 1) {
+      const rec = list[index];
+      if (!isRecord(rec)) {
+        pushHard({ code: "pq-suite-mismatch", id: `inclusionReceipts[${index}]`, detail: "wrapper-type" });
+        continue;
+      }
+      if (rec.checkpoint === undefined || !isWrapper(rec.checkpoint, "checkpoint")) continue;
+      const id = `inclusionReceipts[${index}].checkpoint`;
+      const { result, fresh } = judge(rec.checkpoint, "checkpoint");
+      if (!result.ok) {
+        if (fresh) pushHard(refusalFinding(result, id, "checkpoint"));
+        wrappers.push({ index, rec });
+        continue;
+      }
+      const inner = innerCheckpoint(rec.checkpoint);
+      if (!inner) {
+        if (fresh) pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
+        wrappers.push({ index, rec });
+        continue;
+      }
+      checkpoints.add(inner);
+      remember(inner);
+      wrappers.push({ index, rec, inner });
+    }
+    const wrapped = new Map(wrappers.map((row) => [row.index, row]));
+    for (let index = 0; index < list.length; index += 1) {
+      const rec = list[index];
+      if (!isRecord(rec)) continue;
+      const prior = wrapped.get(index);
+      if (prior) {
+        inclusions.push(prior.inner ? ({ ...rec, checkpoint: prior.inner } as InclusionReceipt) : stripBody(rec));
+        continue;
+      }
+      if (rec.checkpoint === undefined) {
+        inclusions.push(rec as InclusionReceipt);
+        continue;
+      }
       const body = rec.checkpoint;
       const id = `inclusionReceipts[${index}].checkpoint`;
-      if (!isWrapper(body, "checkpoint")) {
-        let hash: string | null = null;
-        try {
-          hash = statementHashOfCheckpoint(body as SignedCheckpoint);
-        } catch {
-          hash = null;
-        }
-        if (hash !== null && acceptedHashes.has(hash)) {
-          const copy = { ...rec };
-          delete copy.checkpoint;
-          return copy as InclusionReceipt;
-        }
+      const classicHex = (body as { coseHex?: unknown }).coseHex;
+      if (typeof classicHex === "string" && classicHex.length > CLASSIC_ENVELOPE_HEX_MAX) {
+        pushHard({ code: "pq-suite-mismatch", id, detail: "classic-hex-too-long" });
+        inclusions.push(stripBody(rec));
+        continue;
+      }
+      let hash: string | null = null;
+      try {
+        hash = statementHashOfCheckpoint(body as SignedCheckpoint);
+      } catch {
+        hash = null;
+      }
+      const verified = hash === null ? undefined : byHash.get(hash);
+      if (verified) {
+        inclusions.push(stripBody(rec));
+        continue;
       }
       const { result, fresh } = judge(body, "checkpoint");
       if (!result.ok) {
         if (fresh) pushHard(refusalFinding(result, id, "checkpoint"));
-        const copy = { ...rec };
-        delete copy.checkpoint;
-        return copy as InclusionReceipt;
+        inclusions.push(stripBody(rec));
+        continue;
       }
       const inner = innerCheckpoint(body);
       if (!inner) {
         if (fresh) pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
-        const copy = { ...rec };
-        delete copy.checkpoint;
-        return copy as InclusionReceipt;
+        inclusions.push(stripBody(rec));
+        continue;
       }
       checkpoints.add(inner);
       remember(inner);
-      return { ...rec, checkpoint: inner } as InclusionReceipt;
-    });
+      inclusions.push({ ...rec, checkpoint: inner } as InclusionReceipt);
+    }
   }
 
   return {
@@ -375,8 +451,10 @@ export function prepareHybridEvidence(
       checkpoints,
       findings,
       warnings,
-      submittedReceipts: input.receipts.length,
+      submittedReceipts,
       forceConditional,
+      verifiedCheckpointHashes: new Set(byHash.keys()),
+      verifiedCheckpointByHash: byHash,
     },
   };
 }

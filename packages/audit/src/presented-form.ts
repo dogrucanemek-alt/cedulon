@@ -2,7 +2,18 @@ import { createPublicKey } from "node:crypto";
 
 import { checkpointFromCbor } from "@cedulon/checkpoint";
 import { canonical, decisionRecordFromCbor } from "@cedulon/core";
-import { CBOR_MAX_BYTES, coseDecodeRefusal, coseDecodeRefusalHex, decodeCoseSign1, hexToBytes } from "@cedulon/cose";
+import {
+  CBOR_MAX_BYTES,
+  COSE_ALG_ML_DSA_87,
+  COSE_HDR_ALG,
+  coseDecodeRefusal,
+  coseDecodeRefusalHex,
+  decodeCbor,
+  decodeCoseSign1,
+  hexToBytes,
+  isCborMap,
+  mapGet,
+} from "@cedulon/cose";
 import { manifestFromCbor } from "@cedulon/manifest";
 import { claimsFromCbor } from "@cedulon/receipts";
 
@@ -18,6 +29,13 @@ type ObjectKind = "spend" | "decision" | "checkpoint" | "manifest" | "extract";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Enumerable own data only. Inherited members are not part of the presented object. */
+function ownRecord(value: Record<string, unknown>): Record<string, unknown> {
+  const own: Record<string, unknown> = Object.create(null);
+  for (const key of Object.keys(value)) own[key] = value[key];
+  return own;
 }
 
 /**
@@ -250,9 +268,18 @@ function checkPqHex(hex: unknown, objectName: string, problems: PresentedFormPro
     return;
   }
   try {
-    const refusal = coseDecodeRefusal(hexToBytes(hex));
+    const bytes = hexToBytes(hex);
+    const refusal = coseDecodeRefusal(bytes);
     if (refusal !== null) {
       problems.push({ object: objectName, member: "pqCoseHex", problem: refusal });
+      return;
+    }
+    const header = decodeCbor(decodeCoseSign1(bytes).protectedHeader);
+    if (!isCborMap(header) || mapGet(header, COSE_HDR_ALG) !== COSE_ALG_ML_DSA_87) {
+      problems.push({ object: objectName, member: "pqCoseHex", problem: "pq-alg" });
+    }
+    if (!isCborMap(header) || mapGet(header, "cedulon-pair") === undefined) {
+      problems.push({ object: objectName, member: "pqCoseHex", problem: "pair-missing" });
     }
   } catch (err) {
     const name = err instanceof Error && err.message !== "" ? err.message : "hex-not-hex";
@@ -271,35 +298,37 @@ function checkHybridWrapper(
     problems.push({ object: objectName, member: null, problem: "wrong-type" });
     return;
   }
+  const own = ownRecord(value);
   const allowed = new Set(["hybrid", roleKey, "pqCoseHex"]);
-  for (const key of Object.keys(value)) {
+  for (const key of Object.keys(own)) {
     if (!allowed.has(key)) {
       problems.push({ object: objectName, member: key, problem: "unlisted-member" });
     }
   }
   for (const key of ["hybrid", roleKey, "pqCoseHex"]) {
-    if (!(key in value)) {
+    if (!Object.hasOwn(own, key)) {
       problems.push({ object: objectName, member: key, problem: "missing-member" });
     }
   }
-  if ("hybrid" in value && value.hybrid !== 1) {
+  if (Object.hasOwn(own, "hybrid") && own.hybrid !== 1) {
     problems.push({ object: objectName, member: "hybrid", problem: "bad-version" });
   }
-  if (roleKey in value) {
-    const nested = value[roleKey];
+  if (Object.hasOwn(own, roleKey)) {
+    const nested = own[roleKey];
     if (!isPlainObject(nested)) {
       problems.push({ object: objectName, member: roleKey, problem: "wrong-type" });
     } else {
+      const presented = ownRecord(nested);
       const skipHex = new Set<string>();
-      if (typeof nested.coseHex === "string" && nested.coseHex.length > HYBRID_HEX_MAX) {
+      if (typeof presented.coseHex === "string" && presented.coseHex.length > HYBRID_HEX_MAX) {
         problems.push({ object: objectName, member: "coseHex", problem: "hex-too-long" });
         skipHex.add("coseHex");
       }
-      checkSignedObject(nested, objectName, kind, problems, skipHex);
+      checkSignedObject(presented, objectName, kind, problems, skipHex);
     }
   }
-  if ("pqCoseHex" in value) {
-    checkPqHex(value.pqCoseHex, objectName, problems);
+  if (Object.hasOwn(own, "pqCoseHex")) {
+    checkPqHex(own.pqCoseHex, objectName, problems);
   }
 }
 
@@ -335,24 +364,26 @@ export function checkHybridPresentedForm(input: unknown): PresentedFormProblem[]
     if (!isPlainObject(input)) {
       return [{ object: "input", member: null, problem: "wrong-type" }];
     }
-    checkHybridArray(input.receipts, "receipts", "receipt", "spend", problems);
-    checkHybridArray(input.checkpoints, "checkpoints", "checkpoint", "checkpoint", problems);
-    if (input.anchorCheckpoint !== undefined) {
-      checkHybridWrapper(input.anchorCheckpoint, "anchorCheckpoint", "checkpoint", "checkpoint", problems);
+    const own = ownRecord(input);
+    checkHybridArray(own.receipts, "receipts", "receipt", "spend", problems);
+    checkHybridArray(own.checkpoints, "checkpoints", "checkpoint", "checkpoint", problems);
+    if (Object.hasOwn(own, "anchorCheckpoint")) {
+      checkHybridWrapper(own.anchorCheckpoint, "anchorCheckpoint", "checkpoint", "checkpoint", problems);
     }
-    if (input.inclusionReceipts !== undefined) {
-      if (!Array.isArray(input.inclusionReceipts)) {
+    if (Object.hasOwn(own, "inclusionReceipts")) {
+      if (!Array.isArray(own.inclusionReceipts)) {
         problems.push({ object: "inclusionReceipts", member: null, problem: "wrong-type" });
       } else {
-        for (let i = 0; i < input.inclusionReceipts.length; i += 1) {
-          const rec = input.inclusionReceipts[i];
+        for (let i = 0; i < own.inclusionReceipts.length; i += 1) {
+          const rec = own.inclusionReceipts[i];
           const name = `inclusionReceipts[${i}]`;
           if (!isPlainObject(rec)) {
             problems.push({ object: name, member: null, problem: "wrong-type" });
             continue;
           }
-          if (rec.checkpoint !== undefined) {
-            checkHybridWrapper(rec.checkpoint, `${name}.checkpoint`, "checkpoint", "checkpoint", problems);
+          const recOwn = ownRecord(rec);
+          if (Object.hasOwn(recOwn, "checkpoint")) {
+            checkHybridWrapper(recOwn.checkpoint, `${name}.checkpoint`, "checkpoint", "checkpoint", problems);
           }
         }
       }
