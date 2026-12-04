@@ -97,13 +97,14 @@ function throwHybridTooLarge(count: number): never {
   throw err;
 }
 
-/** An own data list, `"absent"` when the member is absent, undefined or null, else `"not-array"`. */
-function ownList(input: object, key: string): unknown[] | "absent" | "not-array" {
-  if (!Object.hasOwn(input, key)) return "absent";
-  const desc = Object.getOwnPropertyDescriptor(input, key);
-  if (desc === undefined || !("value" in desc)) return "not-array";
-  if (desc.value === undefined || desc.value === null) return "absent";
-  return Array.isArray(desc.value) ? desc.value : "not-array";
+/**
+ * An evidence list, read once and the way the classic audit reads it, an
+ * inherited member included. `"absent"` for undefined or null.
+ */
+function memberList(input: Record<string, unknown>, key: string): unknown[] | "absent" | "not-array" {
+  const value = input[key];
+  if (value === undefined || value === null) return "absent";
+  return Array.isArray(value) ? value : "not-array";
 }
 
 /**
@@ -128,6 +129,16 @@ function withMember(rec: Record<string, unknown>, key: string, value: unknown, k
     Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true });
   }
   return out;
+}
+
+function isOwnData(value: object, key: string): boolean {
+  const desc = Object.getOwnPropertyDescriptor(value, key);
+  return desc !== undefined && "value" in desc;
+}
+
+/** The record without its body, an inherited `checkpoint` shadowed by own undefined data. */
+function stripBody(rec: Record<string, unknown>): Record<string, unknown> {
+  return withMember(rec, "checkpoint", undefined, true);
 }
 
 function findingOf(verdict: Exclude<PqHalfResult, { ok: true }>, id: string): HybridFinding {
@@ -194,13 +205,15 @@ export function prepareHybridLayer(
   if (!isRecord(input)) throw new TypeError("hybrid audit input is not an object");
   if (presentOnChain(input, "issuerTrust")) return malformed("issuerTrust", "hybrid-issuer-trust");
   if (presentOnChain(input, "profile")) return malformed("profile", "hybrid-profile");
-  const receipts = ownList(input, "receipts");
+  const receipts = memberList(input, "receipts");
   if (!Array.isArray(receipts)) return malformed("receipts", "not-array");
-  const checkpoints = ownList(input, "checkpoints");
+  const checkpoints = memberList(input, "checkpoints");
   if (!Array.isArray(checkpoints)) return malformed("checkpoints", "not-array");
-  const inclusions = ownList(input, "inclusionReceipts");
+  const inclusions = memberList(input, "inclusionReceipts");
   if (inclusions === "not-array") return malformed("inclusionReceipts", "not-array");
-  const anchor = ownData(input, "anchorCheckpoint");
+  // The classic audit uses an anchor only when the member is truthy.
+  const anchorValue = input.anchorCheckpoint;
+  const anchor = anchorValue ? anchorValue : undefined;
 
   // The one read of the caller's other members, as a spread would read them.
   // The classic audit receives these values, not the caller's object. The
@@ -227,13 +240,17 @@ export function prepareHybridLayer(
   const receiptItems = ownItems(receipts);
   const checkpointItems = ownItems(checkpoints);
   const inclusionItems = Array.isArray(inclusions) ? ownItems(inclusions) : [];
-  const inclusionBodies = inclusionItems.map((rec) => (isRecord(rec) ? ownData(rec, "checkpoint") : undefined));
+  // Each attached body is read once, the way the classic witness check reads
+  // it, an inherited or computed member included. What is judged here is what
+  // the classic audit receives: the record is rebuilt with that value as data
+  // whenever the caller's member is not already own data.
+  const inclusionBodies = inclusionItems.map((rec) => (isRecord(rec) ? rec.checkpoint : undefined));
 
   const empty =
     receiptItems.length === 0 &&
     checkpointItems.length === 0 &&
     anchor === undefined &&
-    inclusionItems.every((rec) => isRecord(rec) && ownData(rec, "checkpoint") === undefined);
+    inclusionItems.every((rec, index) => isRecord(rec) && inclusionBodies[index] === undefined);
   if (empty) return malformed("input", "hybrid-evidence-empty");
 
   chargeHexBudget([...receiptItems, ...checkpointItems, anchor, ...inclusionBodies]);
@@ -290,13 +307,15 @@ export function prepareHybridLayer(
       }
       const body = inclusionBodies[index];
       if (body === undefined) {
-        entries[index] = rec;
+        // An inherited or computed member that answered undefined here must
+        // not answer something else to the classic audit.
+        entries[index] = "checkpoint" in rec && !isOwnData(rec, "checkpoint") ? stripBody(rec) : rec;
         return;
       }
       const id = `inclusionReceipts[${index}].checkpoint`;
       if (!isRecord(body)) {
         findings.push({ code: "pq-suite-mismatch", id, detail: "wrapper-type" });
-        entries[index] = withMember(rec, "checkpoint", undefined, false);
+        entries[index] = stripBody(rec);
         return;
       }
       if (!isWrapperShape(body)) {
@@ -305,7 +324,7 @@ export function prepareHybridLayer(
       }
       const inner = take(body, "checkpoint", id);
       if (inner) rememberCheckpoint(inner);
-      entries[index] = inner ? withMember(rec, "checkpoint", inner, true) : withMember(rec, "checkpoint", undefined, false);
+      entries[index] = inner ? withMember(rec, "checkpoint", inner, true) : stripBody(rec);
     });
     // A classic body whose exact COSE bytes are a checkpoint whose PQ half
     // verified is that checkpoint, and stays as presented. Any other classic
@@ -318,7 +337,7 @@ export function prepareHybridLayer(
       const hash = hashOfHex(hex);
       if (hash !== null && verifiedCheckpointHashes.has(hash)) {
         verified.push({ holder: body, hex });
-        entries[index] = rec;
+        entries[index] = isOwnData(rec, "checkpoint") ? rec : withMember(rec, "checkpoint", body, true);
         continue;
       }
       findings.push(
@@ -326,7 +345,7 @@ export function prepareHybridLayer(
           ? { code: "pq-suite-mismatch", id, detail: "classic-hex-too-long" }
           : { code: "pq-signature-missing", id, detail: "legacy-object" },
       );
-      entries[index] = withMember(rec, "checkpoint", undefined, false);
+      entries[index] = stripBody(rec);
     }
     classic.inclusionReceipts = entries.filter((entry): entry is Record<string, unknown> => entry !== undefined);
   }

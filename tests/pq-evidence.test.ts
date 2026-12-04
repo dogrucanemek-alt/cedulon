@@ -22,6 +22,7 @@ import {
   pemSigner,
   pqRuntimeAccounting,
   sigStructure,
+  verifyPqHalf,
   type HybridPolicy,
   type HybridVerifyResult,
   type PqSigner,
@@ -353,6 +354,22 @@ describe("hybrid receipts and checkpoints", () => {
     assert.equal(verifyCheckpoint(cp1.checkpoint, ed.publicKeyPem), true);
     const cpSwapped: HybridCheckpoint = { ...cp1, pqCoseHex: cp2.pqCoseHex };
     assert.deepEqual(verifyHybridCheckpoint(cpSwapped, policy), { ok: true });
+    // `encoding` is not read on a checkpoint (core-06, Changes since -05).
+    const noEncoding = { ...cp1, checkpoint: { ...cp1.checkpoint } };
+    delete (noEncoding.checkpoint as { encoding?: unknown }).encoding;
+    assert.deepEqual(verifyHybridCheckpoint(noEncoding, policy), { ok: true });
+  });
+
+  it("keeps one policy's PQ verdict away from another policy sharing the cache", () => {
+    if (!requirePositiveRuntime()) return;
+    const evidence = readJson("go-hybrid-receipt.json");
+    const nodePins = readJson("node-pins.json") as { ed25519SpkiPem: string; mlDsa87SpkiPem: string };
+    const goSide = goPolicy();
+    const nodeSide = bothRoles([{ ed: nodePins.ed25519SpkiPem, pq: nodePins.mlDsa87SpkiPem }], "node-v1");
+    const cache = new Map<string, HybridVerifyResult>();
+    assert.equal(verifyPqHalf(evidence, goSide, "receipt", cache).ok, true);
+    assert.equal(verifyPqHalf(evidence, nodeSide, "receipt").ok, false);
+    assert.equal(verifyPqHalf(evidence, nodeSide, "receipt", cache).ok, false);
   });
 
   it("selects one configured pair and ignores a carried key", () => {

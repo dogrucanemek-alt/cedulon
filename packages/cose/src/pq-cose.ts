@@ -207,6 +207,20 @@ function pqVerify(opened: Opened, pqKey: KeyObject): HybridVerifyResult {
   return { ok: true };
 }
 
+const POLICY_KEYS = new WeakMap<HybridPolicy, number>();
+let nextPolicyKey = 0;
+
+/** A number per policy object, for cache keys. Two policies never share one. */
+function policyKey(policy: HybridPolicy): number {
+  let key = POLICY_KEYS.get(policy);
+  if (key === undefined) {
+    nextPolicyKey += 1;
+    key = nextPolicyKey;
+    POLICY_KEYS.set(policy, key);
+  }
+  return key;
+}
+
 export type PqHalfResult =
   | { ok: true; inner: Record<string, unknown> }
   | { ok: false; code: Exclude<HybridVerifyResult, { ok: true }>["code"]; detail: string };
@@ -256,9 +270,11 @@ function verifyPqHalfInner(
     return { ok: false, code: "pq-signature-bad", detail: "pq-hex-too-long" };
   }
   const classicHex = ownData(wrapped.nested, "coseHex").value;
+  // The verdict depends on the pins, so the key names the policy: a cache
+  // shared across policies never hands one policy's verdict to another.
   const key =
     typeof classicHex === "string" && classicHex.length <= HYBRID_HEX_MAX
-      ? `${role}\u0000${classicHex}\u0000${wrapped.pqHex}`
+      ? `${policyKey(policy)}\u0000${role}\u0000${classicHex}\u0000${wrapped.pqHex}`
       : undefined;
   let result = key === undefined ? undefined : cache?.get(key);
   if (result === undefined) {

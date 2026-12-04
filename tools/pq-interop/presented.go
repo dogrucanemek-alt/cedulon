@@ -14,12 +14,13 @@ const nonceMinBytes = 16
 var hashText = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func checkPresented(role string, nested *jsonObject, payload []byte) error {
-	enc, ok := nested.get("encoding")
-	if !ok || enc.kind != jsStr || enc.s != "cose" {
-		if role == "checkpoint" {
-			return errors.New("checkpoint-encoding")
+	// `encoding` is an acceptance condition of a Spend Receipt and is not read
+	// on a checkpoint (core-06, Changes since -05).
+	if role != "checkpoint" {
+		enc, ok := nested.get("encoding")
+		if !ok || enc.kind != jsStr || enc.s != "cose" {
+			return errors.New("receipt-encoding")
 		}
-		return errors.New("receipt-encoding")
 	}
 	presented, ok := nested.get("claims")
 	if !ok || presented.kind != jsObj {

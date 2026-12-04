@@ -431,9 +431,8 @@ export function verifyHybridCheckpoint(evidence: unknown, policy: HybridPolicy):
 }
 
 function checkpointClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {
-  if (nested.encoding !== "cose") {
-    return { ok: false, code: "pq-suite-mismatch", detail: "checkpoint-encoding" };
-  }
+  // `encoding` is an acceptance condition of a Spend Receipt and is not read
+  // on a checkpoint (core-06, Changes since -05).
   const claims = nested.claims;
   if (claims === null || typeof claims !== "object" || Array.isArray(claims)) {
     return { ok: false, code: "pq-suite-mismatch", detail: "claims" };

@@ -661,7 +661,8 @@ describe("presented JSON agrees", () => {
         renameAt(renamed, [roleKey], key, flipped);
         // The carried key and the outer signature copy are unsigned surfaces
         // (core-06): renaming them away does not refuse the receipt.
-        const keep = key === "publicKeyPem" || key === "signature";
+        const keep =
+          key === "publicKeyPem" || key === "signature" || (key === "encoding" && doc.role === "checkpoint");
         add(`case-${key}-rename`, renamed, doc, keep ? true : false);
       }
       for (const key of ["hybrid", "pqCoseHex", roleKey]) {
@@ -675,7 +676,8 @@ describe("presented JSON agrees", () => {
       add("repeat-name-encoding-cose", encKeep, doc, true);
       const encDrop = clone(base);
       appendAt(encDrop, [roleKey], "encoding", str("json"));
-      add("repeat-name-encoding-json", encDrop, doc, false);
+      // `encoding` is not read on a checkpoint (core-06, Changes since -05).
+      add("repeat-name-encoding-json", encDrop, doc, doc.role === "checkpoint");
 
       if (doc.role === "receipt") {
         const amount = walk(base, [roleKey, "claims", "amount"]);
@@ -773,7 +775,8 @@ describe("presented JSON agrees", () => {
         const tree = clone(base);
         setAt(tree, [roleKey, key], obj());
         // A wrong type on the signature copy is still only an unsigned surface.
-        add(`type-unsigned-${key}`, tree, doc, key === "signature");
+        // `encoding` is not read on a checkpoint (core-06, Changes since -05).
+        add(`type-unsigned-${key}`, tree, doc, key === "signature" || (key === "encoding" && doc.role === "checkpoint"));
       }
 
       for (const key of ["hybrid", roleKey, "pqCoseHex"]) {

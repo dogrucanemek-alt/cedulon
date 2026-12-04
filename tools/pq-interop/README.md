@@ -21,8 +21,9 @@ An outer wrapper that also has `evidence` is still checked for its own
 members. Evidence and pin files share one reader: at most 262144 bytes,
 UTF-8 with no replacement, depth at most 64 counting the top-level value
 as 0, and a repeated name keeps the last value. A number is the IEEE-754
-value of its decimal, and overflow is ±infinity. Presented claims, encoding,
-and the receipt's base64 signature copy are checked the way Node checks them.
+value of its decimal, and overflow is ±infinity. Presented claims, and a
+receipt's encoding, are checked the way Node checks them. A checkpoint's
+encoding and a receipt's base64 signature copy are not acceptance conditions.
 Hex longer than 131072 characters is refused before it is scanned. Public
 PEM longer than 4096 characters is refused before it is parsed.
 

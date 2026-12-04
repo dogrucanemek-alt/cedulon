@@ -1603,7 +1603,7 @@ describe("hybrid audit corrections", () => {
     assert.ok(problems.some((problem) => problem.object === "receipts[0]" && problem.problem === "wrong-type"));
   });
 
-  it("reads evidence as own data and every other member once", () => {
+  it("reads each evidence list once, its entries as own data, and every other member once", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const gets: Record<string, number> = { receipts: 0, checkpoints: 0, settlements: 0, index: 0 };
@@ -1628,10 +1628,10 @@ describe("hybrid audit corrections", () => {
     );
     const report = auditClosed(input, opened.keys.policy);
     assert.equal(report.counts.receipts.matched, 1, JSON.stringify(report.findings));
-    // Evidence lists and their entries are read as own data, never through a
-    // get that could run caller code; any other member is read once, for the
-    // classic audit.
-    assert.deepEqual(gets, { receipts: 0, checkpoints: 0, settlements: 1, index: 0 });
+    // Each evidence list is read once, the way the classic audit reads it; its
+    // entries are read as own data, never through a get that could run caller
+    // code; any other member is read once, for the classic audit.
+    assert.deepEqual(gets, { receipts: 1, checkpoints: 1, settlements: 1, index: 0 });
   });
 
   it("does not scan or decode the classic envelope when the PQ half is over cap", () => {
@@ -2038,23 +2038,27 @@ describe("hybrid audit corrections", () => {
     const after = pqRuntimeAccounting();
     assert.equal(after.pqEvidenceVerifyCalls - before.pqEvidenceVerifyCalls, 1);
 
-    const extractBefore = pqRuntimeAccounting();
-    assert.throws(
-      () =>
-        auditClosed(
-          {
-            receipts: [opened.receipt],
-            checkpoints: [opened.checkpoint],
-            anchorCheckpoint: opened.anchor,
-            extract: { body: { settlements: Array.from({ length: 4097 }, () => ({ ref: "row" })) } },
-          },
-          policy,
-        ),
-      (err: unknown) => (err as { code?: string }).code === "audit-too-large",
-    );
-    const extractAfter = pqRuntimeAccounting();
-    assert.equal(extractAfter.classicEvidenceVerifyCalls, extractBefore.classicEvidenceVerifyCalls);
-    assert.equal(extractAfter.pqEvidenceVerifyCalls, extractBefore.pqEvidenceVerifyCalls);
+    // Every extract the classic caps count, before any signature is checked.
+    for (const member of ["extract", "nextExtract", "previousExtract"]) {
+      const extractBefore = pqRuntimeAccounting();
+      assert.throws(
+        () =>
+          auditClosed(
+            {
+              receipts: [opened.receipt],
+              checkpoints: [opened.checkpoint],
+              anchorCheckpoint: opened.anchor,
+              [member]: { body: { settlements: Array.from({ length: 4097 }, () => ({ ref: "row" })) } },
+            },
+            policy,
+          ),
+        (err: unknown) => (err as { code?: string }).code === "audit-too-large",
+        member,
+      );
+      const extractAfter = pqRuntimeAccounting();
+      assert.equal(extractAfter.classicEvidenceVerifyCalls, extractBefore.classicEvidenceVerifyCalls, member);
+      assert.equal(extractAfter.pqEvidenceVerifyCalls, extractBefore.pqEvidenceVerifyCalls, member);
+    }
   });
 
   it("keeps an own __proto__ member on the receipt as data and matches the classic audit", () => {
@@ -2084,6 +2088,86 @@ describe("hybrid audit corrections", () => {
     assert.equal(protoOk, true);
     assert.equal(dataOk, true);
     assert.equal(sameShape(hybrid, classic), true);
+    // The classic audit receives the caller's object itself, not a copy.
+    const created = createHybridPolicy(opened.keys.policy);
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const layer = prepareHybridLayer(input, created.policy, () => {});
+    assert.equal(layer.ok, true);
+    if (!layer.ok) return;
+    assert.equal(layer.classic.receipts[0], parsedInner);
+  });
+
+  it("reads inherited evidence lists and anchor the way the classic audit does", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const policy = opened.keys.policy;
+    const pinned = { publicKeyPem: classicPins(policy) };
+    const inherited = Object.assign(
+      Object.create({ receipts: [opened.receipt], checkpoints: [opened.checkpoint], anchorCheckpoint: opened.anchor }),
+      { settlements: [opened.settlement] },
+    );
+    const classic = audit({
+      receipts: [opened.receipt.receipt],
+      checkpoints: [opened.checkpoint.checkpoint],
+      anchorCheckpoint: opened.anchor.checkpoint,
+      settlements: [opened.settlement],
+      issuerTrust: pinned,
+    });
+    assert.equal(sameShape(auditClosed(inherited, policy), classic), true);
+
+    // A falsy anchor is no anchor, for the classic audit and the hybrid one.
+    const nullAnchor = {
+      receipts: [opened.receipt],
+      checkpoints: [opened.checkpoint],
+      anchorCheckpoint: null,
+      settlements: [opened.settlement],
+    };
+    assert.equal(sameShape(auditClosed(nullAnchor, policy), classicPreserved(nullAnchor, policy)), true);
+  });
+
+  it("judges an inherited or computed witness body once and hands the classic audit that value", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const witness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const anchored = anchorCheckpoint(log, opened.checkpoint.checkpoint);
+    const recordOnly: Record<string, unknown> = { ...anchored };
+    delete recordOnly.checkpoint;
+    // The classic body of a checkpoint this window does not present in hybrid
+    // form has no PQ half, wherever on the record it is found.
+    const fromProto = Object.assign(Object.create({ checkpoint: opened.checkpoint.checkpoint }), recordOnly);
+    let reads = 0;
+    const computed = { ...recordOnly };
+    Object.defineProperty(computed, "checkpoint", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return opened.checkpoint.checkpoint;
+      },
+    });
+    for (const [name, rec] of [["prototype", fromProto], ["getter", computed]] as const) {
+      const report = auditClosed(
+        {
+          receipts: [opened.receipt],
+          checkpoints: [],
+          inclusionReceipts: [rec],
+          witnessTrust: { publicKeyPem: witness.publicKeyPem },
+        },
+        opened.keys.policy,
+      );
+      assert.ok(
+        report.findings.some(
+          (finding) =>
+            finding.id === "inclusionReceipts[0].checkpoint" &&
+            finding.code === "pq-signature-missing" &&
+            finding.detail === "legacy-object",
+        ),
+        name,
+      );
+    }
+    assert.equal(reads, 1);
   });
 });
 

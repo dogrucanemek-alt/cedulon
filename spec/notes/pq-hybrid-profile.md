@@ -178,23 +178,35 @@ envelopes, including the anchor and attached witness checkpoint bodies, and
 excludes the witness COSE. Crossing it throws `audit-too-large` on the
 `hybrid-hex` axis before a decode.
 
-Each submitted object is verified once. That verdict is reused for
-attestation, settlement, the chain, totals, the anchor, and witness
-attribution. A refusal removes the object from those sets. A PQ refusal does
-not add a second classic signature, key, or chain finding for the same object.
-`classic-signature-bad` is the existing classic signature finding with detail
-`signature failed`. The four PQ codes are appended to finding-object version 1,
+The hybrid layer judges only the post-quantum half of each object: the
+wrapper, alg -50, the `cedulon-pair` header bound to the exact classic COSE
+bytes, the role, and the pinned pair named by both kids. Each distinct PQ half
+is verified once per policy. The classic object of an accepted wrapper goes,
+by reference, to the classic audit pinned to the policy's Ed25519 keys. A
+refused object is left out, with one PQ finding. The classic audit then
+answers every classic question as it does without a policy, so for evidence
+whose every PQ half verifies the hybrid report is the classic report. The two
+exceptions are an empty submission and the hex budget. PQ findings come first
+in the report. The four PQ codes are appended to finding-object version 1,
 after `presented-object-malformed`. The version stays 1. The published
 guarantee sentence is unchanged. A hybrid refusal still sets `guarantee` to
 conditional, including `pq-unsupported-runtime`.
 
-Witness envelopes and proofs stay classic. Issuer attribution needs a
-pair-verified checkpoint with the same classic statement hash, either the
-attached hybrid body or hybrid evidence already submitted. A classic body
-whose statement hash is already accepted is not a finding. An invalid attached
-body is a PQ finding and cannot attribute; the statement hash still proves
-classic membership. A classic body with no accepted pair is
-`pq-signature-missing` and is neither withholding nor equivocation.
+Witness envelopes and proofs stay classic. An attached hybrid body is judged
+like any checkpoint. An attached classic body stays only when its exact COSE
+bytes are those of a checkpoint whose PQ half verified in the same window; any
+other classic body is `pq-signature-missing` and is removed before the classic
+audit reads the record. Each body is read once, and the value judged is the
+value the classic audit receives.
+
+The input is data. Evidence lists are read once, the way the classic audit
+reads them. Wrapper members, and the classic `coseHex` a PQ half is bound to,
+are read only as own data properties; an accessor there refuses the wrapper.
+Accessors elsewhere in the caller's objects are read by the classic audit the
+way it reads them without a policy: evidence that arrives as JSON has none.
+After the classic audit, every object whose PQ half verified must still carry
+those COSE bytes, or the result is `presented-object-malformed` with detail
+`evidence-changed` and no verdict.
 
 `checkHybridPresentedForm` is form only. It does not probe and does not take
 pins, so it runs where ML-DSA verification does not. `checkPresentedForm` is
@@ -215,8 +227,11 @@ GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go run -C tools/pq-interop . verify -r
 protected header and payload, and does not trust `sigStructureHex`.
 `go-vector.json` carries that field as `00` on purpose.
 It applies Node's presented-object checks for receipts and checkpoints:
-encoding `cose`, hash grammar, canonical claim equality, the receipt nonce,
-and the receipt's base64 signature copy. A hex envelope longer than 131072
+hash grammar, canonical claim equality, the receipt nonce, and encoding
+`cose` on a receipt. As the core draft states (Changes since -05),
+`encoding` is not read on a checkpoint, and the receipt's base64
+signature copy is an unsigned surface, not an acceptance condition.
+A hex envelope longer than 131072
 characters is refused before the characters are scanned. A public PEM longer
 than 4096 characters is refused before PEM decode. The JSON number
 `1.0` is version 1. Evidence files and pin files are admitted as described
