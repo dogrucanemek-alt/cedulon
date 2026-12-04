@@ -91,6 +91,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Own data property. `out[key] = value` would turn an own `"__proto__"` into
+ * the object's prototype, the way `JSON.parse` and the Go reader do not.
+ */
+function setOwn(out: object, key: string, value: unknown): void {
+  Object.defineProperty(out, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 function throwHybridTooLarge(count: number): never {
   const err = new Error(
     `audit-too-large: hybrid-hex ${count} > ${HYBRID_AUDIT_HEX_BUDGET}; split the window`,
@@ -211,23 +224,6 @@ function canonicalKey(value: unknown): string | undefined {
   }
 }
 
-/** Keep the first copy of each canonical record. Holes and refused slots stay put. */
-function dedupeRecords(items: unknown[]): unknown[] {
-  const seen = new Set<string>();
-  const out: unknown[] = [];
-  for (const item of items) {
-    if (item === undefined || isOmitted(item)) {
-      out.push(item);
-      continue;
-    }
-    const key = canonicalKey(item);
-    if (key !== undefined && seen.has(key)) continue;
-    if (key !== undefined) seen.add(key);
-    out.push(item);
-  }
-  return out;
-}
-
 function presentOnChain(value: object, key: string): boolean {
   for (
     let cur: object | null = value;
@@ -292,16 +288,16 @@ function copyRecord(
           notes.push({ ...refusal, id: path });
           return OMITTED;
         }
-        out[key] = child;
+        setOwn(out, key, child);
         continue;
       }
       if (key === "receipt" || key === "checkpoint") {
         const copied = copyEvidenceElement(child, childPath, total, notes, depth + 1, stack);
-        if (copied !== OMITTED) out[key] = copied;
+        if (copied !== OMITTED) setOwn(out, key, copied);
         continue;
       }
       const copied = copyAny(child, childPath, total, notes, depth + 1, stack);
-      if (copied !== OMITTED) out[key] = copied;
+      if (copied !== OMITTED) setOwn(out, key, copied);
     }
     return out;
   } finally {
@@ -391,16 +387,16 @@ function copyInclusion(
           continue;
         }
         const copied = copyEvidenceElement(body, `${path}.checkpoint`, total, notes, 1, stack);
-        if (copied !== OMITTED) out.checkpoint = copied;
+        if (copied !== OMITTED) setOwn(out, "checkpoint", copied);
         continue;
       }
       if (key === "coseHex" && typeof value.coseHex === "string") {
         chargeHex(value.coseHex, total);
-        out.coseHex = value.coseHex;
+        setOwn(out, "coseHex", value.coseHex);
         continue;
       }
       const copied = copyAny(value[key], `${path}.${key}`, total, notes, 1, stack);
-      if (copied !== OMITTED) out[key] = copied;
+      if (copied !== OMITTED) setOwn(out, key, copied);
     }
     return out;
   } finally {
@@ -423,7 +419,7 @@ function copyEvidenceList(
     }
     out[i] = copyEvidenceElement(items[i], `${prefix}[${i}]`, total, notes, 0, stack);
   }
-  return dedupeRecords(out);
+  return out;
 }
 
 /**
@@ -450,13 +446,12 @@ export function readHybridInput(input: unknown, limits: HybridInputLimits): Hybr
   const total = { n: 0 };
   const notes: HybridNote[] = [];
   const stack = new WeakSet<object>();
-  const snapshot: Record<string, unknown> = {
-    receipts: copyEvidenceList(receipts.array, "receipts", total, notes, stack),
-    checkpoints: copyEvidenceList(checkpoints.array, "checkpoints", total, notes, stack),
-  };
+  const snapshot: Record<string, unknown> = {};
+  setOwn(snapshot, "receipts", copyEvidenceList(receipts.array, "receipts", total, notes, stack));
+  setOwn(snapshot, "checkpoints", copyEvidenceList(checkpoints.array, "checkpoints", total, notes, stack));
   if (Object.hasOwn(input, "anchorCheckpoint") && input.anchorCheckpoint !== undefined) {
     const copied = copyEvidenceElement(input.anchorCheckpoint, "anchor", total, notes, 0, stack);
-    if (copied !== OMITTED) snapshot.anchorCheckpoint = copied;
+    if (copied !== OMITTED) setOwn(snapshot, "anchorCheckpoint", copied);
   }
   if ("array" in inclusions) {
     const copied = new Array<unknown>(inclusions.array.length);
@@ -467,7 +462,7 @@ export function readHybridInput(input: unknown, limits: HybridInputLimits): Hybr
       }
       copied[i] = copyInclusion(inclusions.array[i], i, total, notes, stack);
     }
-    snapshot.inclusionReceipts = dedupeRecords(copied);
+    setOwn(snapshot, "inclusionReceipts", copied);
   }
   for (const key of PASS_THROUGH) {
     if (!Object.hasOwn(input, key)) continue;
@@ -477,11 +472,11 @@ export function readHybridInput(input: unknown, limits: HybridInputLimits): Hybr
       if (value === null || !Array.isArray(value)) return notArray("settlements");
       if (value.length > limits.maxSettlements) throwAuditCount("settlements", value.length, limits.maxSettlements);
       const copied = copyAny(value, "settlements", total, notes, 0, stack);
-      snapshot.settlements = dedupeRecords(copied as unknown[]);
+      setOwn(snapshot, "settlements", copied);
       continue;
     }
     const copied = copyAny(value, key, total, notes, 0, stack);
-    if (copied !== OMITTED) snapshot[key] = copied;
+    if (copied !== OMITTED) setOwn(snapshot, key, copied);
   }
   return { ok: true, input: snapshot as HybridAuditInput, notes };
 }
@@ -553,8 +548,10 @@ function snapshotEd(config: HybridPolicyConfig, key: "receiptPairs" | "checkpoin
 }
 
 /**
- * Verify each submitted issuer object once. Rejected objects are omitted from
- * the classic working set. A later inclusion of the same object reuses the verdict.
+ * Verify each distinct issuer object once and reuse that verdict. Rejected
+ * objects stay out of the classic working set. Accepted copies stay, one per
+ * presentation: the classic walk counts every row. A PQ finding is one per
+ * `(code, id)`.
  */
 export function prepareHybridEvidence(
   input: HybridAuditInput,
@@ -574,8 +571,18 @@ export function prepareHybridEvidence(
   const seenReceiptObj = new WeakMap<object, HybridVerifyResult>();
   const seenCheckpointObj = new WeakMap<object, HybridVerifyResult>();
   let forceConditional = false;
-
+  const seenPq = new Set<string>();
   const pushHard = (note: HybridNote): void => {
+    if (
+      note.code === "pq-signature-missing" ||
+      note.code === "pq-signature-bad" ||
+      note.code === "pq-suite-mismatch" ||
+      note.code === "pq-unsupported-runtime"
+    ) {
+      const key = `${note.code}\0${note.id}`;
+      if (seenPq.has(key)) return;
+      seenPq.add(key);
+    }
     findings.push(note);
     forceConditional = true;
   };
@@ -590,23 +597,23 @@ export function prepareHybridEvidence(
     }
   };
 
-  const judge = (evidence: unknown, role: Role): { result: HybridVerifyResult; fresh: boolean } => {
+  const judge = (evidence: unknown, role: Role): HybridVerifyResult => {
     const verify = role === "receipt" ? verifyHybridReceipt : verifyHybridCheckpoint;
-    if (!isRecord(evidence)) return { result: verify(evidence, policy), fresh: true };
+    if (!isRecord(evidence)) return verify(evidence, policy);
     const key = canonicalKey(evidence);
     const byKey = role === "receipt" ? seenReceiptKey : seenCheckpointKey;
     const byObj = role === "receipt" ? seenReceiptObj : seenCheckpointObj;
     if (key !== undefined) {
       const hit = byKey.get(key);
-      if (hit) return { result: hit, fresh: false };
+      if (hit) return hit;
     } else {
       const hit = byObj.get(evidence);
-      if (hit) return { result: hit, fresh: false };
+      if (hit) return hit;
     }
     const result = verify(evidence, policy);
     if (key !== undefined) byKey.set(key, result);
     else byObj.set(evidence, result);
-    return { result, fresh: true };
+    return result;
   };
 
   const warnReceipt = (signed: SignedReceipt): void => {
@@ -627,7 +634,6 @@ export function prepareHybridEvidence(
   };
 
   const acceptedReceipts: SignedReceipt[] = [];
-  const acceptedReceiptKeys = new Set<string>();
   let submittedReceipts = 0;
   for (let index = 0; index < input.receipts.length; index += 1) {
     const evidence = input.receipts[index];
@@ -638,18 +644,15 @@ export function prepareHybridEvidence(
       if (!result.ok) pushHard(refusalFinding(result, id, "receipt"));
       continue;
     }
-    const recordKey = canonicalKey(evidence);
-    if (recordKey !== undefined && acceptedReceiptKeys.has(recordKey)) continue;
-    if (recordKey !== undefined) acceptedReceiptKeys.add(recordKey);
     submittedReceipts += 1;
-    const { result, fresh } = judge(evidence, "receipt");
+    const result = judge(evidence, "receipt");
     if (!result.ok) {
-      if (fresh) pushHard(refusalFinding(result, id, "receipt"));
+      pushHard(refusalFinding(result, id, "receipt"));
       continue;
     }
     const inner = innerReceipt(evidence);
     if (!inner) {
-      if (fresh) pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
+      pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
       continue;
     }
     receipts.add(inner);
@@ -658,7 +661,6 @@ export function prepareHybridEvidence(
   }
 
   const acceptedCheckpoints: SignedCheckpoint[] = [];
-  const acceptedCheckpointKeys = new Set<string>();
   for (let index = 0; index < input.checkpoints.length; index += 1) {
     const evidence = input.checkpoints[index];
     const id = `checkpoints[${index}]`;
@@ -668,17 +670,14 @@ export function prepareHybridEvidence(
       if (!result.ok) pushHard(refusalFinding(result, id, "checkpoint"));
       continue;
     }
-    const recordKey = canonicalKey(evidence);
-    if (recordKey !== undefined && acceptedCheckpointKeys.has(recordKey)) continue;
-    if (recordKey !== undefined) acceptedCheckpointKeys.add(recordKey);
-    const { result, fresh } = judge(evidence, "checkpoint");
+    const result = judge(evidence, "checkpoint");
     if (!result.ok) {
-      if (fresh) pushHard(refusalFinding(result, id, "checkpoint"));
+      pushHard(refusalFinding(result, id, "checkpoint"));
       continue;
     }
     const inner = innerCheckpoint(evidence);
     if (!inner) {
-      if (fresh) pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
+      pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
       continue;
     }
     checkpoints.add(inner);
@@ -693,13 +692,13 @@ export function prepareHybridEvidence(
 
   let anchor: SignedCheckpoint | undefined;
   if (input.anchorCheckpoint !== undefined) {
-    const { result, fresh } = judge(input.anchorCheckpoint, "checkpoint");
+    const result = judge(input.anchorCheckpoint, "checkpoint");
     if (!result.ok) {
-      if (fresh) pushHard(refusalFinding(result, "anchor", "checkpoint"));
+      pushHard(refusalFinding(result, "anchor", "checkpoint"));
     } else {
       const inner = innerCheckpoint(input.anchorCheckpoint);
       if (!inner) {
-        if (fresh) pushHard({ code: "pq-suite-mismatch", id: "anchor", detail: "wrapper-role" });
+        pushHard({ code: "pq-suite-mismatch", id: "anchor", detail: "wrapper-role" });
       } else {
         anchor = inner;
         checkpoints.add(inner);
@@ -722,36 +721,26 @@ export function prepareHybridEvidence(
   let inclusions: InclusionReceipt[] | undefined;
   if (input.inclusionReceipts !== undefined) {
     const list = input.inclusionReceipts;
-    const seenInc = new Set<string>();
-    const skipInc = new Set<number>();
-    for (let index = 0; index < list.length; index += 1) {
-      const rec = list[index];
-      if (isOmitted(rec) || !isRecord(rec)) continue;
-      const key = canonicalKey(rec);
-      if (key === undefined) continue;
-      if (seenInc.has(key)) skipInc.add(index);
-      else seenInc.add(key);
-    }
     const wrappers: Array<{ index: number; rec: HybridInclusionReceipt; inner?: SignedCheckpoint }> = [];
     inclusions = [];
     for (let index = 0; index < list.length; index += 1) {
       const rec = list[index];
-      if (skipInc.has(index) || isOmitted(rec)) continue;
+      if (isOmitted(rec)) continue;
       if (!isRecord(rec)) {
         pushHard({ code: "pq-suite-mismatch", id: `inclusionReceipts[${index}]`, detail: "wrapper-type" });
         continue;
       }
       if (rec.checkpoint === undefined || !isWrapper(rec.checkpoint, "checkpoint")) continue;
       const id = `inclusionReceipts[${index}].checkpoint`;
-      const { result, fresh } = judge(rec.checkpoint, "checkpoint");
+      const result = judge(rec.checkpoint, "checkpoint");
       if (!result.ok) {
-        if (fresh) pushHard(refusalFinding(result, id, "checkpoint"));
+        pushHard(refusalFinding(result, id, "checkpoint"));
         wrappers.push({ index, rec });
         continue;
       }
       const inner = innerCheckpoint(rec.checkpoint);
       if (!inner) {
-        if (fresh) pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
+        pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
         wrappers.push({ index, rec });
         continue;
       }
@@ -762,7 +751,7 @@ export function prepareHybridEvidence(
     const wrapped = new Map(wrappers.map((row) => [row.index, row]));
     for (let index = 0; index < list.length; index += 1) {
       const rec = list[index];
-      if (skipInc.has(index) || isOmitted(rec)) continue;
+      if (isOmitted(rec)) continue;
       if (!isRecord(rec)) continue;
       const prior = wrapped.get(index);
       if (prior) {
@@ -792,15 +781,15 @@ export function prepareHybridEvidence(
         inclusions.push(stripBody(rec));
         continue;
       }
-      const { result, fresh } = judge(body, "checkpoint");
+      const result = judge(body, "checkpoint");
       if (!result.ok) {
-        if (fresh) pushHard(refusalFinding(result, id, "checkpoint"));
+        pushHard(refusalFinding(result, id, "checkpoint"));
         inclusions.push(stripBody(rec));
         continue;
       }
       const inner = innerCheckpoint(body);
       if (!inner) {
-        if (fresh) pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
+        pushHard({ code: "pq-suite-mismatch", id, detail: "wrapper-role" });
         inclusions.push(stripBody(rec));
         continue;
       }

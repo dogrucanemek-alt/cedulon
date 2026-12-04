@@ -331,6 +331,270 @@ function reportShape(report: AuditReport) {
   };
 }
 
+function sameShape(a: AuditReport, b: AuditReport): boolean {
+  return JSON.stringify(reportShape(a)) === JSON.stringify(reportShape(b));
+}
+
+function briefReport(report: AuditReport) {
+  return {
+    ok: report.ok,
+    guarantee: report.guarantee,
+    summary: report.summary,
+    findings: report.findings.map((finding) => [finding.code, finding.id, finding.detail]),
+    warnings: report.warnings.map((finding) => [finding.code, finding.id, finding.detail]),
+    counts: report.counts,
+  };
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Ed25519 halves of the pinned pairs. Classic has no hybrid policy object. */
+function classicPins(policy: HybridPolicyConfig): string[] {
+  const pins: string[] = [];
+  const seen = new Set<string>();
+  for (const pair of [...policy.receiptPairs, ...policy.checkpointPairs]) {
+    if (seen.has(pair.ed25519Spki)) continue;
+    seen.add(pair.ed25519Spki);
+    pins.push(pair.ed25519Spki);
+  }
+  return pins;
+}
+
+function stripToClassic(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => stripToClassic(item));
+  if (!isPlainRecord(value)) return value;
+  if (value.hybrid === 1 && isPlainRecord(value.receipt)) return stripToClassic(value.receipt);
+  if (value.hybrid === 1 && isPlainRecord(value.checkpoint)) return stripToClassic(value.checkpoint);
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    Object.defineProperty(out, key, {
+      value: stripToClassic(value[key]),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
+/** Classic audit of the same evidence, pinned to the Ed25519 halves. */
+function classicOf(input: unknown, policy: HybridPolicyConfig): AuditReport {
+  const stripped = stripToClassic(input);
+  if (!isPlainRecord(stripped)) throw new Error("classic input");
+  return audit({
+    ...(stripped as AuditInput),
+    issuerTrust: { publicKeyPem: classicPins(policy) },
+  });
+}
+
+const METAMORPHIC_SEED = 20261204;
+
+function rngOf(n: number): () => number {
+  let state = (METAMORPHIC_SEED + n) >>> 0;
+  return () => {
+    state |= 0;
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function orderItems<T>(items: T[], rng: () => number): T[] {
+  const out = items.slice();
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const swap = out[i]!;
+    out[i] = out[j]!;
+    out[j] = swap;
+  }
+  return out;
+}
+
+type CorpusRow = { kind: string; input: Record<string, unknown> };
+
+function metamorphicCorpus(opened: ReturnType<typeof openedWindow>): CorpusRow[] {
+  const witness = ed25519Pair();
+  const log = new MemoryTransparencyService(witness);
+  const keys = opened.checkpointKeys;
+  const prev = checkpointHash(opened.anchor.checkpoint);
+  const epoch1a = signHybridCheckpoint(buildCheckpointClaims(1, [], opened.start, opened.end, prev), keys.classic, keys.pq);
+  const epoch1b = signHybridCheckpoint(
+    buildCheckpointClaims(1, [], opened.start, opened.end + 1, prev),
+    keys.classic,
+    keys.pq,
+  );
+  const epoch2a = signHybridCheckpoint(
+    buildCheckpointClaims(2, [], opened.end, opened.end + 60_000, checkpointHash(epoch1a.checkpoint)),
+    keys.classic,
+    keys.pq,
+  );
+  const epoch2b = signHybridCheckpoint(
+    buildCheckpointClaims(2, [], opened.end, opened.end + 60_000, checkpointHash(epoch1b.checkpoint)),
+    keys.classic,
+    keys.pq,
+  );
+  const inc = (checkpoint: HybridCheckpoint) => ({
+    ...anchorCheckpoint(log, checkpoint.checkpoint),
+    checkpoint,
+  });
+  const inclusions = {
+    window: inc(opened.checkpoint),
+    anchor: inc(opened.anchor),
+    epoch1a: inc(epoch1a),
+    epoch1b: inc(epoch1b),
+    epoch2a: inc(epoch2a),
+    epoch2b: inc(epoch2b),
+  };
+  const witnessTrust = { publicKeyPem: witness.publicKeyPem };
+  const kinds = ["valid", "withheld", "equivocating", "mixed"] as const;
+  const inputs: CorpusRow[] = [];
+  for (let n = 0; n < 200; n += 1) {
+    const rng = rngOf(n);
+    const kind = kinds[n % 4]!;
+    if (kind === "valid") {
+      const listed = n % 8 === 0;
+      inputs.push({
+        kind,
+        input: {
+          receipts: [opened.receipt],
+          checkpoints: listed ? orderItems([opened.anchor, opened.checkpoint], rng) : [opened.checkpoint],
+          settlements: [opened.settlement],
+          inclusionReceipts: orderItems([inclusions.anchor, inclusions.window], rng),
+          witnessTrust,
+          ...(listed ? {} : { anchorCheckpoint: opened.anchor }),
+        },
+      });
+    } else if (kind === "withheld") {
+      inputs.push({
+        kind,
+        input: {
+          receipts: [],
+          checkpoints: [],
+          inclusionReceipts: orderItems([inclusions.window, inclusions.epoch2a], rng),
+          witnessTrust,
+        },
+      });
+    } else if (kind === "equivocating") {
+      inputs.push({
+        kind,
+        input: {
+          receipts: [],
+          checkpoints: [],
+          inclusionReceipts: orderItems(
+            [inclusions.epoch1a, inclusions.epoch1b, inclusions.epoch2a, inclusions.epoch2b],
+            rng,
+          ),
+          witnessTrust,
+        },
+      });
+    } else {
+      inputs.push({
+        kind,
+        input: {
+          receipts: [opened.receipt],
+          checkpoints: [opened.checkpoint],
+          settlements: [opened.settlement],
+          anchorCheckpoint: opened.anchor,
+          inclusionReceipts: orderItems(
+            [inclusions.window, inclusions.epoch1a, inclusions.epoch1b, inclusions.epoch2a],
+            rng,
+          ),
+          witnessTrust,
+        },
+      });
+    }
+  }
+  return inputs;
+}
+
+function multiplicityCases(opened: ReturnType<typeof openedWindow>): CorpusRow[] {
+  const { receipt, checkpoint, anchor, settlement } = opened;
+  return [
+    {
+      kind: "duplicated-settlement",
+      input: {
+        receipts: [receipt],
+        checkpoints: [checkpoint],
+        anchorCheckpoint: anchor,
+        settlements: [settlement, structuredClone(settlement)],
+      },
+    },
+    {
+      kind: "duplicated-receipt",
+      input: {
+        receipts: [receipt, structuredClone(receipt)],
+        checkpoints: [checkpoint],
+        anchorCheckpoint: anchor,
+        settlements: [settlement],
+      },
+    },
+    {
+      kind: "duplicated-checkpoint",
+      input: {
+        receipts: [receipt],
+        checkpoints: [checkpoint, structuredClone(checkpoint)],
+        anchorCheckpoint: anchor,
+        settlements: [settlement],
+      },
+    },
+    {
+      kind: "duplicated-anchor",
+      input: {
+        receipts: [],
+        checkpoints: [anchor, structuredClone(anchor)],
+      },
+    },
+  ];
+}
+
+function shuffleValue(value: unknown, rng: () => number): unknown {
+  if (Array.isArray(value)) {
+    const items = value.map((item) => shuffleValue(item, rng));
+    const shuffled = orderItems(items, rng);
+    if (shuffled.length > 1 && shuffled.every((item, index) => item === items[index])) {
+      const swap = shuffled[0];
+      shuffled[0] = shuffled[shuffled.length - 1]!;
+      shuffled[shuffled.length - 1] = swap;
+    }
+    return shuffled;
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) out[key] = shuffleValue((value as Record<string, unknown>)[key], rng);
+    return out;
+  }
+  return value;
+}
+
+function duplicateRecords(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    const copied = value.map((item) => duplicateRecords(item));
+    const extra = copied
+      .filter((item) => item !== null && typeof item === "object")
+      .map((item) => structuredClone(item));
+    return copied.concat(extra);
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) out[key] = duplicateRecords((value as Record<string, unknown>)[key]);
+    return out;
+  }
+  return value;
+}
+
+function plainRecords(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => plainRecords(item));
+  if (value !== null && typeof value === "object") {
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(value)) out[key] = plainRecords((value as Record<string, unknown>)[key]);
+    return out;
+  }
+  return value;
+}
+
 /** `packages/audit/src` at 9721373, stored as `.ts.txt` so the suite does not read a git object. */
 function stageBaseline(dest: string, dir = join(root, "tests", "fixtures", "audit-9721373")): void {
   for (const name of readdirSync(dir)) {
@@ -1107,14 +1371,16 @@ describe("hybrid audit corrections", () => {
       checkpoints: [],
       witnessTrust: { publicKeyPem: witness.publicKeyPem },
     };
-    const classicFirst = auditClosed({ ...base, inclusionReceipts: [classicInc, hybridInc] }, opened.keys.policy);
-    const hybridFirst = auditClosed({ ...base, inclusionReceipts: [hybridInc, classicInc] }, opened.keys.policy);
-    assert.equal(classicFirst.findings.some((finding) => finding.code === "pq-signature-missing"), false);
-    assert.equal(hybridFirst.findings.some((finding) => finding.code === "pq-signature-missing"), false);
-    const withheldOf = (report: AuditReport) => report.findings.filter((finding) => finding.code === "checkpoint-withheld");
-    assert.equal(withheldOf(classicFirst).length, 1);
-    assert.equal(withheldOf(hybridFirst).length, 1);
-    assert.deepEqual(reportShape(classicFirst), reportShape(hybridFirst));
+    for (const inclusionReceipts of [
+      [classicInc, hybridInc],
+      [hybridInc, classicInc],
+    ]) {
+      const input = { ...base, inclusionReceipts };
+      const report = auditClosed(input, opened.keys.policy);
+      assert.equal(report.findings.some((finding) => finding.code === "pq-signature-missing"), false);
+      assert.equal(report.findings.some((finding) => finding.code === "checkpoint-withheld"), true);
+      assert.deepEqual(reportShape(report), reportShape(classicOf(input, opened.keys.policy)));
+    }
   });
 
   it("attributes a hybrid body that another log carried for the pinned statement", () => {
@@ -1397,7 +1663,7 @@ describe("hybrid audit corrections", () => {
     assert.equal(report.findings.some((finding) => finding.code === "presented-object-malformed"), false);
   });
 
-  it("writes one withheld finding for a duplicated inclusion record", () => {
+  it("counts a duplicated inclusion record the way the classic audit does", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const witness = ed25519Pair();
@@ -1409,28 +1675,27 @@ describe("hybrid audit corrections", () => {
       checkpoints: [],
       witnessTrust: { publicKeyPem: witness.publicKeyPem },
     };
-    const once = auditClosed({ ...base, inclusionReceipts: [inc] }, opened.keys.policy);
-    const twice = auditClosed(
-      { ...base, inclusionReceipts: [inc, structuredClone(inc)] },
-      opened.keys.policy,
-    );
+    const onceInput = { ...base, inclusionReceipts: [inc] };
+    const twiceInput = { ...base, inclusionReceipts: [inc, structuredClone(inc)] };
+    const once = auditClosed(onceInput, opened.keys.policy);
+    const twice = auditClosed(twiceInput, opened.keys.policy);
+    assert.deepEqual(reportShape(once), reportShape(classicOf(onceInput, opened.keys.policy)));
+    assert.deepEqual(reportShape(twice), reportShape(classicOf(twiceInput, opened.keys.policy)));
     assert.equal(once.findings.filter((finding) => finding.code === "checkpoint-withheld").length, 1);
-    assert.deepEqual(reportShape(once), reportShape(twice));
+    assert.ok(twice.findings.filter((finding) => finding.code === "checkpoint-withheld").length > 1);
   });
 
-  it("keeps a duplicated epoch-0 checkpoint identical to the single copy", () => {
+  it("reports a duplicated epoch-0 checkpoint the way the classic audit does", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
-    const once = audit({ receipts: [], checkpoints: [opened.anchor] }, opened.keys.policy);
-    assert.equal(once.ok, true, JSON.stringify(once.findings));
-    const twice = audit(
-      { receipts: [], checkpoints: [opened.anchor, structuredClone(opened.anchor)] },
-      opened.keys.policy,
-    );
-    assert.deepEqual(reportShape(once), reportShape(twice));
+    const input = { receipts: [], checkpoints: [opened.anchor, structuredClone(opened.anchor)] };
+    const hybrid = audit(input, opened.keys.policy);
+    const classic = classicOf(input, opened.keys.policy);
+    assert.deepEqual(reportShape(hybrid), reportShape(classic));
+    assert.equal(classic.findings.some((finding) => finding.detail.includes("broken-link")), true);
   });
 
-  it("reports every equivocating epoch with an id that does not follow inclusion order", () => {
+  it("reports equivocation in the same order as the classic audit", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const witness = ed25519Pair();
@@ -1465,195 +1730,71 @@ describe("hybrid audit corrections", () => {
       checkpoints: [],
       witnessTrust: { publicKeyPem: witness.publicKeyPem },
     };
-    const first = auditClosed({ ...input, inclusionReceipts: forward }, opened.keys.policy);
-    const second = auditClosed({ ...input, inclusionReceipts: reverse }, opened.keys.policy);
-    assert.deepEqual(
-      first.findings.filter((finding) => finding.code === "equivocation").map((finding) => finding.id),
-      ["epoch-1", "epoch-2"],
-    );
-    assert.deepEqual(reportShape(first), reportShape(second));
+    const firstInput = { ...input, inclusionReceipts: forward };
+    const secondInput = { ...input, inclusionReceipts: reverse };
+    const first = auditClosed(firstInput, opened.keys.policy);
+    const second = auditClosed(secondInput, opened.keys.policy);
+    assert.deepEqual(reportShape(first), reportShape(classicOf(firstInput, opened.keys.policy)));
+    assert.deepEqual(reportShape(second), reportShape(classicOf(secondInput, opened.keys.policy)));
   });
 
-  it("keeps hybrid reports stable under shuffle, duplication and plain objects", { timeout: 180_000 }, () => {
+  it("keeps the hybrid report equal to the classic report for the metamorphic corpus and duplicated rows", { timeout: 180_000 }, () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
-    const witness = ed25519Pair();
-    const log = new MemoryTransparencyService(witness);
-    const keys = opened.checkpointKeys;
-    const prev = checkpointHash(opened.anchor.checkpoint);
-    const epoch1a = signHybridCheckpoint(buildCheckpointClaims(1, [], opened.start, opened.end, prev), keys.classic, keys.pq);
-    const epoch1b = signHybridCheckpoint(
-      buildCheckpointClaims(1, [], opened.start, opened.end + 1, prev),
-      keys.classic,
-      keys.pq,
-    );
-    const epoch2a = signHybridCheckpoint(
-      buildCheckpointClaims(2, [], opened.end, opened.end + 60_000, checkpointHash(epoch1a.checkpoint)),
-      keys.classic,
-      keys.pq,
-    );
-    const epoch2b = signHybridCheckpoint(
-      buildCheckpointClaims(2, [], opened.end, opened.end + 60_000, checkpointHash(epoch1b.checkpoint)),
-      keys.classic,
-      keys.pq,
-    );
-    const inc = (checkpoint: HybridCheckpoint) => ({
-      ...anchorCheckpoint(log, checkpoint.checkpoint),
-      checkpoint,
-    });
-    const inclusions = {
-      window: inc(opened.checkpoint),
-      anchor: inc(opened.anchor),
-      epoch1a: inc(epoch1a),
-      epoch1b: inc(epoch1b),
-      epoch2a: inc(epoch2a),
-      epoch2b: inc(epoch2b),
-    };
-    const witnessTrust = { publicKeyPem: witness.publicKeyPem };
-    const seed = 20261204;
-    const rngOf = (n: number) => {
-      let state = (seed + n) >>> 0;
-      return () => {
-        state |= 0;
-        state = (state + 0x6d2b79f5) | 0;
-        let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-        mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-        return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-      };
-    };
-    const order = <T>(items: T[], rng: () => number): T[] => {
-      const out = items.slice();
-      for (let i = out.length - 1; i > 0; i -= 1) {
-        const j = Math.floor(rng() * (i + 1));
-        const swap = out[i]!;
-        out[i] = out[j]!;
-        out[j] = swap;
+    const rows = [...metamorphicCorpus(opened), ...multiplicityCases(opened)];
+    assert.equal(rows.length, 204);
+    let failures = 0;
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index]!;
+      let hybrid: AuditReport;
+      let classic: AuditReport;
+      try {
+        hybrid = auditClosed(structuredClone(row.input), opened.keys.policy);
+        classic = classicOf(structuredClone(row.input), opened.keys.policy);
+      } catch (err) {
+        failures += 1;
+        if (failures <= 8) {
+          console.log(
+            JSON.stringify({ index, kind: row.kind, error: err instanceof Error ? err.message : String(err) }),
+          );
+        }
+        continue;
       }
-      return out;
-    };
-    const kinds = ["valid", "withheld", "equivocating", "mixed"] as const;
-    const inputs: Array<{ kind: (typeof kinds)[number]; input: Record<string, unknown> }> = [];
-    for (let n = 0; n < 200; n += 1) {
-      const rng = rngOf(n);
-      const kind = kinds[n % 4]!;
-      if (kind === "valid") {
-        const listed = n % 8 === 0;
-        inputs.push({
-          kind,
-          input: {
-            receipts: [opened.receipt],
-            checkpoints: listed ? order([opened.anchor, opened.checkpoint], rng) : [opened.checkpoint],
-            settlements: [opened.settlement],
-            inclusionReceipts: order([inclusions.anchor, inclusions.window], rng),
-            witnessTrust,
-            ...(listed ? {} : { anchorCheckpoint: opened.anchor }),
-          },
-        });
-      } else if (kind === "withheld") {
-        inputs.push({
-          kind,
-          input: {
-            receipts: [],
-            checkpoints: [],
-            inclusionReceipts: order([inclusions.window, inclusions.epoch2a], rng),
-            witnessTrust,
-          },
-        });
-      } else if (kind === "equivocating") {
-        inputs.push({
-          kind,
-          input: {
-            receipts: [],
-            checkpoints: [],
-            inclusionReceipts: order(
-              [inclusions.epoch1a, inclusions.epoch1b, inclusions.epoch2a, inclusions.epoch2b],
-              rng,
-            ),
-            witnessTrust,
-          },
-        });
-      } else {
-        inputs.push({
-          kind,
-          input: {
-            receipts: [opened.receipt],
-            checkpoints: [opened.checkpoint],
-            settlements: [opened.settlement],
-            anchorCheckpoint: opened.anchor,
-            inclusionReceipts: order(
-              [inclusions.window, inclusions.epoch1a, inclusions.epoch1b, inclusions.epoch2a],
-              rng,
-            ),
-            witnessTrust,
-          },
-        });
+      if (!sameShape(hybrid, classic)) {
+        failures += 1;
+        if (failures <= 8) {
+          console.log(JSON.stringify({ index, kind: row.kind, hybrid: briefReport(hybrid), classic: briefReport(classic) }));
+        }
       }
     }
-    assert.equal(inputs.length, 200);
+    console.log(`pq classic differential inputs: ${rows.length}`);
+    assert.equal(failures, 0);
+  });
 
-    const shuffleValue = (value: unknown, rng: () => number): unknown => {
-      if (Array.isArray(value)) {
-        const items = value.map((item) => shuffleValue(item, rng));
-        const shuffled = order(items, rng);
-        if (shuffled.length > 1 && shuffled.every((item, index) => item === items[index])) {
-          const swap = shuffled[0];
-          shuffled[0] = shuffled[shuffled.length - 1]!;
-          shuffled[shuffled.length - 1] = swap;
-        }
-        return shuffled;
-      }
-      if (value !== null && typeof value === "object") {
-        const out: Record<string, unknown> = {};
-        for (const key of Object.keys(value)) out[key] = shuffleValue((value as Record<string, unknown>)[key], rng);
-        return out;
-      }
-      return value;
-    };
-    const duplicateRecords = (value: unknown): unknown => {
-      if (Array.isArray(value)) {
-        const copied = value.map((item) => duplicateRecords(item));
-        const extra = copied
-          .filter((item) => item !== null && typeof item === "object")
-          .map((item) => structuredClone(item));
-        return copied.concat(extra);
-      }
-      if (value !== null && typeof value === "object") {
-        const out: Record<string, unknown> = {};
-        for (const key of Object.keys(value)) out[key] = duplicateRecords((value as Record<string, unknown>)[key]);
-        return out;
-      }
-      return value;
-    };
-    const plain = (value: unknown): unknown => {
-      if (Array.isArray(value)) return value.map((item) => plain(item));
-      if (value !== null && typeof value === "object") {
-        const out = Object.create(null) as Record<string, unknown>;
-        for (const key of Object.keys(value)) out[key] = plain((value as Record<string, unknown>)[key]);
-        return out;
-      }
-      return value;
-    };
-    const brief = (report: AuditReport) => ({
-      ok: report.ok,
-      guarantee: report.guarantee,
-      summary: report.summary,
-      findings: report.findings.map((finding) => [finding.code, finding.id, finding.detail]),
-      warnings: report.warnings.map((finding) => [finding.code, finding.id, finding.detail]),
-      counts: report.counts,
-    });
+  it("checks shuffle only where classic is order-invariant, and duplication against the classic report", { timeout: 180_000 }, () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const inputs = metamorphicCorpus(opened);
+    assert.equal(inputs.length, 200);
+    const policy = opened.keys.policy;
     let failures = 0;
+    let shuffleChecked = 0;
+    let shuffleInvariant = 0;
     for (let index = 0; index < inputs.length; index += 1) {
       const row = inputs[index]!;
-      const base = auditClosed(row.input, opened.keys.policy);
+      const baseHybrid = auditClosed(structuredClone(row.input), policy);
+      const baseClassic = classicOf(structuredClone(row.input), policy);
       const variants = {
         shuffle: shuffleValue(structuredClone(row.input), rngOf(10_000 + index)),
         duplicate: duplicateRecords(structuredClone(row.input)),
-        plain: plain(structuredClone(row.input)),
+        plain: plainRecords(structuredClone(row.input)),
       };
       for (const mutation of ["shuffle", "duplicate", "plain"] as const) {
-        let variant: AuditReport;
+        let hybrid: AuditReport;
+        let classic: AuditReport;
         try {
-          variant = auditClosed(variants[mutation], opened.keys.policy);
+          hybrid = auditClosed(structuredClone(variants[mutation]), policy);
+          classic = classicOf(structuredClone(variants[mutation]), policy);
         } catch (err) {
           failures += 1;
           console.log(
@@ -1662,21 +1803,83 @@ describe("hybrid audit corrections", () => {
               kind: row.kind,
               mutation,
               error: err instanceof Error ? err.message : String(err),
-              base: brief(base),
+              base: briefReport(baseHybrid),
             }),
           );
           continue;
         }
-        try {
-          assert.deepEqual(reportShape(variant), reportShape(base));
-        } catch {
+        if (mutation === "plain") {
+          if (!sameShape(hybrid, baseHybrid)) {
+            failures += 1;
+            console.log(
+              JSON.stringify({ index, kind: row.kind, mutation, base: briefReport(baseHybrid), variant: briefReport(hybrid) }),
+            );
+          }
+          continue;
+        }
+        if (!sameShape(hybrid, classic)) {
           failures += 1;
-          console.log(JSON.stringify({ index, kind: row.kind, mutation, base: brief(base), variant: brief(variant) }));
+          if (failures <= 8) {
+            console.log(
+              JSON.stringify({ index, kind: row.kind, mutation, hybrid: briefReport(hybrid), classic: briefReport(classic) }),
+            );
+          }
+        }
+        if (mutation === "shuffle") {
+          shuffleChecked += 1;
+          if (sameShape(baseClassic, classic)) {
+            shuffleInvariant += 1;
+            if (!sameShape(hybrid, baseHybrid)) {
+              failures += 1;
+              console.log(
+                JSON.stringify({
+                  index,
+                  kind: row.kind,
+                  mutation: "shuffle-invariant",
+                  base: briefReport(baseHybrid),
+                  variant: briefReport(hybrid),
+                }),
+              );
+            }
+          }
         }
       }
     }
     console.log(`pq metamorphic inputs: ${inputs.length}`);
+    console.log(`pq shuffle invariant: ${shuffleInvariant} of ${shuffleChecked}`);
     assert.equal(failures, 0);
+  });
+
+  it("keeps an own __proto__ member on the receipt as data and matches the classic audit", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const text = JSON.stringify(opened.receipt.receipt);
+    const parsedInner = JSON.parse(`{"__proto__":{"admin":true},${text.slice(1)}`) as Record<string, unknown>;
+    assert.equal(Object.getPrototypeOf(parsedInner), Object.prototype);
+    assert.equal(Object.hasOwn(parsedInner, "__proto__"), true);
+    const input = {
+      receipts: [{ ...opened.receipt, receipt: parsedInner }],
+      checkpoints: [opened.checkpoint],
+      anchorCheckpoint: opened.anchor,
+      settlements: [opened.settlement],
+    };
+    const read = readHybridInput(input, SNAPSHOT_LIMITS);
+    assert.equal(read.ok, true);
+    if (!read.ok) return;
+    const copied = (read.input.receipts[0] as { receipt?: object }).receipt;
+    assert.ok(copied);
+    const desc = Object.getOwnPropertyDescriptor(copied, "__proto__");
+    const protoOk = Object.getPrototypeOf(copied) === Object.prototype && Object.hasOwn(copied, "__proto__");
+    const dataOk =
+      desc !== undefined &&
+      desc.get === undefined &&
+      desc.enumerable === true &&
+      JSON.stringify(desc.value) === JSON.stringify({ admin: true });
+    const hybrid = auditClosed(input, opened.keys.policy);
+    const classic = classicOf(input, opened.keys.policy);
+    assert.equal(protoOk, true);
+    assert.equal(dataOk, true);
+    assert.equal(sameShape(hybrid, classic), true);
   });
 });
 
