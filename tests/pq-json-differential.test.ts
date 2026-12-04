@@ -263,6 +263,38 @@ function nestedArrays(n: number): J {
   return value;
 }
 
+/** 63 arrays under the role object put the innermost array at depth 64. */
+const IGNORED_ARRAYS_AT_DEPTH_64 = 63;
+
+function emptyNestedArrays(n: number): J {
+  let value: J = { t: "arr", v: [] };
+  for (let i = 1; i < n; i += 1) value = { t: "arr", v: [value] };
+  return value;
+}
+
+function pushIgnoredDepthEdges(cases: DiffCase[], doc: Doc): void {
+  const empty = fromValue(doc.value);
+  appendAt(empty, [doc.role], "extra", emptyNestedArrays(IGNORED_ARRAYS_AT_DEPTH_64));
+  pushCase(
+    cases,
+    `depth-ignored-empty-64-${doc.name}`,
+    Buffer.from(emit(empty), "utf8"),
+    doc.pins,
+    doc.role,
+    true,
+  );
+  const zero = fromValue(doc.value);
+  appendAt(zero, [doc.role], "extra", nestedArrays(IGNORED_ARRAYS_AT_DEPTH_64));
+  pushCase(
+    cases,
+    `depth-ignored-zero-65-${doc.name}`,
+    Buffer.from(emit(zero), "utf8"),
+    doc.pins,
+    doc.role,
+    false,
+  );
+}
+
 function insertIgnored(doc: Buffer, role: Role, raw: Buffer): Buffer {
   const needle = Buffer.from(`"${role}":{`);
   const at = doc.indexOf(needle);
@@ -320,6 +352,24 @@ function padPin(raw: Buffer, total: number, name: string): string {
 
 function pushCase(cases: DiffCase[], name: string, bytes: Buffer, pins: string, role: Role, expect?: boolean): void {
   cases.push({ name, bytes, pins, role, expect });
+}
+
+function presentedInputKey(evidence: Buffer, pinBytes: Buffer, role: Role): string {
+  const evidenceHash = createHash("sha256").update(evidence).digest("hex");
+  const pinHash = createHash("sha256").update(pinBytes).digest("hex");
+  return `${evidenceHash}\0${pinHash}\0${role}`;
+}
+
+function distinctPresented(cases: DiffCase[]): DiffCase[] {
+  const distinct: DiffCase[] = [];
+  const seen = new Set<string>();
+  for (const item of cases) {
+    const key = presentedInputKey(item.bytes, readFileSync(item.pins), item.role);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    distinct.push(item);
+  }
+  return distinct;
 }
 
 function addByteCases(cases: DiffCase[], docs: Doc[], goPins: string, pins: PinFile, vectorBytes: Buffer): void {
@@ -428,6 +478,7 @@ function addByteCases(cases: DiffCase[], docs: Doc[], goPins: string, pins: PinF
     pushCase(cases, `bom-leading-${doc.name}`, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), compact]), doc.pins, doc.role, false);
     pushCase(cases, `bom-ignored-${doc.name}`, insertIgnored(compact, doc.role, Buffer.from([0xef, 0xbb, 0xbf])), doc.pins, doc.role, true);
     if (doc.role === "receipt") {
+      pushIgnoredDepthEdges(cases, doc);
       for (const seq of UTF8_SEQUENCES) {
         if (!seq.name.includes("overlong") && seq.name !== "utf8-invalid-cont") continue;
         const replaced = replacePayer(compact, Buffer.from(seq.bytes));
@@ -452,6 +503,7 @@ function addByteCases(cases: DiffCase[], docs: Doc[], goPins: string, pins: PinF
         pushCase(cases, `depth-signed-${n}-${doc.name}`, Buffer.from(emit(tree), "utf8"), doc.pins, doc.role, false);
       }
     } else {
+      pushIgnoredDepthEdges(cases, doc);
       for (const n of [60, 61, 62, 63, 64]) {
         const tree = fromValue(doc.value);
         appendAt(tree, ["checkpoint"], "extra", nestedArrays(n));
@@ -467,6 +519,35 @@ function addByteCases(cases: DiffCase[], docs: Doc[], goPins: string, pins: PinF
     }
   }
 }
+
+describe("presented JSON input identity", () => {
+  it("counts one input when two pin files have the same bytes", () => {
+    mkdirSync(buildDir, { recursive: true });
+    const evidence = Buffer.from('{"hybrid":1}\n');
+    const pin = Buffer.from('{"ed25519SpkiPem":"a","mlDsa87SpkiPem":"b"}\n');
+    const left = join(buildDir, "pq-a6-pins-a.json");
+    const right = join(buildDir, "pq-a6-pins-b.json");
+    writeFileSync(left, pin);
+    writeFileSync(right, pin);
+    const counted = distinctPresented([
+      { name: "pins-a", bytes: evidence, pins: left, role: "receipt" },
+      { name: "pins-b", bytes: evidence, pins: right, role: "receipt" },
+    ]);
+    assert.equal(counted.length, 1);
+    const withRole = distinctPresented([
+      { name: "pins-a", bytes: evidence, pins: left, role: "receipt" },
+      { name: "pins-b", bytes: evidence, pins: right, role: "receipt" },
+      { name: "pins-a-checkpoint", bytes: evidence, pins: left, role: "checkpoint" },
+    ]);
+    assert.equal(withRole.length, 2);
+    const withEvidence = distinctPresented([
+      { name: "pins-a", bytes: evidence, pins: left, role: "receipt" },
+      { name: "pins-b", bytes: evidence, pins: right, role: "receipt" },
+      { name: "other", bytes: Buffer.from('{"hybrid":2}\n'), pins: left, role: "receipt" },
+    ]);
+    assert.equal(withEvidence.length, 2);
+  });
+});
 
 describe("presented JSON agrees", () => {
   it("Go and TypeScript give the same answer on each byte input", { timeout: 900_000 }, (t) => {
@@ -750,14 +831,7 @@ describe("presented JSON agrees", () => {
 
     addByteCases(cases, docs, goPins, goPinsJson, vectorBytes);
 
-    const distinct: DiffCase[] = [];
-    const seen = new Set<string>();
-    for (const item of cases) {
-      const key = `${createHash("sha256").update(item.bytes).digest("hex")}\0${item.pins}\0${item.role}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      distinct.push(item);
-    }
+    const distinct = distinctPresented(cases);
     console.log(`pq json differential inputs: ${distinct.length}`);
     assert.ok(distinct.length >= 500, `distinct inputs ${distinct.length}`);
     for (const tag of TAGS) {

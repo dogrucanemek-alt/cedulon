@@ -418,7 +418,14 @@ export function signHybridCheckpoint(
   return hybrid;
 }
 
-/** Evidence verification. Malformed input and a missing runtime return a result. */
+/**
+ * Evidence verification of an object the caller has already parsed.
+ * Malformed input and a missing runtime return a result. The size, UTF-8,
+ * depth, and top-level shape checks apply to evidence presented as bytes
+ * or a file. TypeScript reads those bytes through `readPresentedJson`.
+ * A byte limit cannot apply to an object. Read a file through
+ * `readPresentedJson` before calling this function.
+ */
 export function verifyHybridCheckpoint(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
   return verifyHybridEnvelope(evidence, policy, "checkpoint", (payload, nested) => checkpointClaimsOk(payload, nested));
 }

@@ -1313,6 +1313,12 @@ describe("hybrid audit corrections", () => {
     assert.equal("takeOverCapHexTouches" in cosePublic, false);
   });
 
+  it("does not export the presented JSON bounds", () => {
+    assert.equal("PRESENTED_JSON_MAX_BYTES" in cosePublic, false);
+    assert.equal("PRESENTED_JSON_MAX_DEPTH" in cosePublic, false);
+    assert.equal(typeof cosePublic.readPresentedJson, "function");
+  });
+
   it("does not count a hole as submitted evidence", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());

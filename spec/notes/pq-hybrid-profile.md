@@ -100,6 +100,12 @@ characters. `issuerId` is 1 to 256 characters with no C0 control and no DEL.
 An evidence file and a pin file are one JSON text. Both verifiers admit the
 raw bytes before any member is used.
 
+The size, the UTF-8 check, the depth, and the top-level shape apply to
+evidence presented as bytes or a file. TypeScript reads those bytes through
+`readPresentedJson`. `verifyHybridReceipt` and `verifyHybridCheckpoint` take
+an object the caller has already parsed. A byte limit cannot apply to an
+object. Read a file through `readPresentedJson` before those functions.
+
 The file is at most 262144 bytes. A longer file is refused, and no member of
 it is read.
 
@@ -111,9 +117,9 @@ text is refused.
 The top-level value is depth 0. Each value inside an array or object is one
 level deeper than the array or object that contains it. A value whose depth
 is greater than 64 is refused, including a value inside a member the verifier
-does not read. An ignored array nested directly under the role object is
-refused when that nesting is deeper than 62, because the innermost value is
-then deeper than 64.
+does not read. Sixty-three ignored arrays nested directly under the role
+object, the innermost one empty, put that array at depth 64, and it is
+accepted. A 0 inside that array is depth 65 and is refused.
 
 A repeated member name keeps the last value, in an evidence file and in a
 pin file.
