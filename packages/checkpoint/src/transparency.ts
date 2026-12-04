@@ -7,7 +7,6 @@ import {
   decodeCoseSign1,
   encodeCbor,
   mapGet,
-  noteOverCapHexTouch,
   sameSpkiKey,
   signCoseSign1,
   verifyCoseSign1,
@@ -293,7 +292,6 @@ export function rfc9162VerifyInclusion(
  * the receipt without it. Anything the regex refuses is not bytes.
  */
 export function strictHexBytes(hex: unknown): Buffer | null {
-  if (typeof hex === "string") noteOverCapHexTouch(hex.length);
   if (typeof hex !== "string" || !LOWER_HEX_RE.test(hex)) {
     return null;
   }

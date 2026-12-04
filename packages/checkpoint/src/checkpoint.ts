@@ -10,7 +10,6 @@ import {
   decodeCoseSign1,
   encodeCbor,
   hexToBytes,
-  noteOverCapHexTouch,
   mapGet,
   asSigner,
   sameSpkiKey,
@@ -61,8 +60,6 @@ export type SignedCheckpoint = {
 };
 
 export function sha256Hex(data: string | Buffer): string {
-  if (typeof data === "string") noteOverCapHexTouch(data.length);
-  else noteOverCapHexTouch(data.length, "bytes");
   return createHash("sha256").update(data).digest("hex");
 }
 

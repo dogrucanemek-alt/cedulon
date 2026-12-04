@@ -193,7 +193,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "usage: pq-interop generate|verify|checksum\n")
+	fmt.Fprintf(os.Stderr, "usage: pq-interop generate|verify|checksum\nverify -receipt file -pins file -role receipt|checkpoint [-vector]\n")
 }
 
 func generate(args []string) int {
@@ -343,7 +343,7 @@ func generate(args []string) int {
 		return fail(err)
 	}
 	// The lying sigStructureHex must not be what verification uses.
-	if err := verifyFiles(filepath.Join(*out, "go-vector.json"), filepath.Join(*out, "go-pins.json"), "receipt"); err != nil {
+	if err := verifyFiles(filepath.Join(*out, "go-vector.json"), filepath.Join(*out, "go-pins.json"), "receipt", true); err != nil {
 		return fail(fmt.Errorf("vector envelope: %w", err))
 	}
 	fmt.Printf("wrote %s\n", *out)
@@ -523,6 +523,7 @@ func verifyCmd(args []string) int {
 	receipt := fs.String("receipt", "", "hybrid receipt JSON")
 	pins := fs.String("pins", "", "pinned public keys JSON")
 	role := fs.String("role", "receipt", "receipt or checkpoint")
+	vector := fs.Bool("vector", false, "file is the vector format; its evidence member is the hybrid wrapper")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -530,7 +531,7 @@ func verifyCmd(args []string) int {
 		usage()
 		return 2
 	}
-	if err := verifyFiles(*receipt, *pins, *role); err != nil {
+	if err := verifyFiles(*receipt, *pins, *role, *vector); err != nil {
 		fmt.Fprintf(os.Stderr, "pq-interop: %s\n", err.Error())
 		return 1
 	}
@@ -538,7 +539,7 @@ func verifyCmd(args []string) int {
 	return 0
 }
 
-func verifyFiles(receiptPath, pinsPath, role string) error {
+func verifyFiles(receiptPath, pinsPath, role string, vector bool) error {
 	receiptRaw, err := os.ReadFile(receiptPath)
 	if err != nil {
 		return err
@@ -547,15 +548,15 @@ func verifyFiles(receiptPath, pinsPath, role string) error {
 	if err != nil {
 		return err
 	}
-	var pins pinsJSON
-	if err := json.Unmarshal(pinsRaw, &pins); err != nil {
+	pins, err := parsePins(pinsRaw)
+	if err != nil {
 		return err
 	}
-	return verifyRaw(receiptRaw, pins, role)
+	return verifyRaw(receiptRaw, pins, role, vector)
 }
 
-func verifyRaw(receiptRaw []byte, pins pinsJSON, role string) error {
-	pqText, nested, err := loadHybrid(receiptRaw, role)
+func verifyRaw(receiptRaw []byte, pins pinsJSON, role string, vector bool) error {
+	pqText, nested, err := loadHybrid(receiptRaw, role, vector)
 	if err != nil {
 		return err
 	}
@@ -615,14 +616,21 @@ func verifyRaw(receiptRaw []byte, pins pinsJSON, role string) error {
 	return nil
 }
 
-func loadHybrid(raw []byte, role string) (string, *jsonObject, error) {
-	root, err := parseJSON(raw)
-	if err != nil || root.kind != jsObj {
+func loadHybrid(raw []byte, role string, vector bool) (string, *jsonObject, error) {
+	root, err := parsePresented(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	if root.kind != jsObj {
 		return "", nil, errors.New("presented")
 	}
-	doc := presentedValue(root)
-	if doc.kind != jsObj {
-		return "", nil, errors.New("presented")
+	doc := root
+	if vector {
+		ev, ok := root.obj.get("evidence")
+		if !ok || ev.kind != jsObj {
+			return "", nil, errors.New("presented")
+		}
+		doc = ev
 	}
 	if err := checkWrapper(doc.obj, role); err != nil {
 		return "", nil, err
@@ -756,27 +764,28 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 		role   string
 		detail string
 		ok     bool
+		vector bool
 	}{
-		{"crit-content-type.json", pinsPath, "receipt", "", true},
-		{"neg-noncanonical-head.json", pinsPath, "receipt", "cbor-non-deterministic", false},
-		{"neg-noncanonical-length.json", pinsPath, "receipt", "cbor-non-deterministic", false},
-		{"neg-truncated-array.json", pinsPath, "receipt", "cbor-too-large", false},
-		{"neg-truncated-map.json", pinsPath, "receipt", "cbor-too-large", false},
-		{"neg-truncated-string.json", pinsPath, "receipt", "cbor-too-large", false},
-		{"neg-crit-unknown.json", pinsPath, "receipt", "cose-protected-header", false},
-		{"neg-wrapper-version.json", pinsPath, "receipt", "wrapper-version", false},
-		{"neg-wrapper-members.json", pinsPath, "receipt", "wrapper-members", false},
-		{"neg-claims-amount.json", pinsPath, "receipt", "claims", false},
-		{"neg-receipt-encoding.json", pinsPath, "receipt", "receipt-encoding", false},
-		{"neg-signature-copy.json", pinsPath, "receipt", "signature-copy", false},
-		{"neg-checkpoint-claims.json", pinsPath, "checkpoint", "claims", false},
-		{"neg-pq-hex-too-long.json", pinsPath, "receipt", "pq-hex-too-long", false},
-		{"neg-outer-evidence.json", pinsPath, "receipt", "wrapper-members", false},
-		{"hybrid-one-point-zero.json", pinsPath, "receipt", "", true},
-		{"go-hybrid-receipt.json", boundPins, "receipt", "spki-bound", false},
+		{"crit-content-type.json", pinsPath, "receipt", "", true, false},
+		{"neg-noncanonical-head.json", pinsPath, "receipt", "cbor-non-deterministic", false, true},
+		{"neg-noncanonical-length.json", pinsPath, "receipt", "cbor-non-deterministic", false, true},
+		{"neg-truncated-array.json", pinsPath, "receipt", "cbor-too-large", false, true},
+		{"neg-truncated-map.json", pinsPath, "receipt", "cbor-too-large", false, true},
+		{"neg-truncated-string.json", pinsPath, "receipt", "cbor-too-large", false, true},
+		{"neg-crit-unknown.json", pinsPath, "receipt", "cose-protected-header", false, true},
+		{"neg-wrapper-version.json", pinsPath, "receipt", "wrapper-version", false, true},
+		{"neg-wrapper-members.json", pinsPath, "receipt", "wrapper-members", false, true},
+		{"neg-claims-amount.json", pinsPath, "receipt", "claims", false, true},
+		{"neg-receipt-encoding.json", pinsPath, "receipt", "receipt-encoding", false, true},
+		{"neg-signature-copy.json", pinsPath, "receipt", "signature-copy", false, true},
+		{"neg-checkpoint-claims.json", pinsPath, "checkpoint", "claims", false, true},
+		{"neg-pq-hex-too-long.json", pinsPath, "receipt", "pq-hex-too-long", false, true},
+		{"neg-outer-evidence.json", pinsPath, "receipt", "wrapper-members", false, false},
+		{"hybrid-one-point-zero.json", pinsPath, "receipt", "", true, false},
+		{"go-hybrid-receipt.json", boundPins, "receipt", "spki-bound", false, false},
 	}
 	for _, c := range checks {
-		err := verifyFiles(filepath.Join(out, c.file), c.pins, c.role)
+		err := verifyFiles(filepath.Join(out, c.file), c.pins, c.role, c.vector)
 		if c.ok {
 			if err != nil {
 				return fmt.Errorf("%s: %w", c.file, err)
@@ -828,7 +837,7 @@ func writePresentedVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Priv
 	if err != nil {
 		return err
 	}
-	if err := verifyRaw(good, pins, "checkpoint"); err != nil {
+	if err := verifyRaw(good, pins, "checkpoint", false); err != nil {
 		return fmt.Errorf("checkpoint positive: %w", err)
 	}
 	if err := writeNegativeMap(filepath.Join(out, "neg-checkpoint-claims.json"), "checkpoint-claims", "pq-suite-mismatch", "claims", pins, checkpointEvidence(classicCP, pqCP, pins, 1)); err != nil {

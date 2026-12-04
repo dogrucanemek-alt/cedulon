@@ -1,10 +1,12 @@
 /**
- * One presented JSON text, two readers. Go is built here with the local
- * toolchain and compared with verifyHybridReceipt / verifyHybridCheckpoint.
- * The assertion is accept or refuse, not the refusal string.
+ * One presented file, two readers. Each case is raw bytes. TypeScript admits
+ * them with readPresentedJson (fatal UTF-8, size, depth) and then the hybrid
+ * verifier. Go is built here and sees the same bytes. The assertion is accept
+ * or refuse, not the refusal string.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -12,12 +14,17 @@ import { fileURLToPath } from "node:url";
 import { createHybridPolicy, pemPqSigner, pemSigner, type HybridPolicy } from "@cedulon/cose";
 import { verifyHybridCheckpoint } from "@cedulon/checkpoint";
 import { signHybridReceipt, verifyHybridReceipt } from "@cedulon/receipts";
-import { PQ_V1, ed25519Pair, mlDsa87Pair, readJson, receiptClaims, type PinFile } from "./pq-fixtures.ts";
+import {
+  PRESENTED_JSON_MAX_BYTES,
+  PRESENTED_JSON_MAX_DEPTH,
+  readPresentedJson,
+} from "../packages/cose/src/presented-json.ts";
+import { PQ_V1, ed25519Pair, mlDsa87Pair, receiptClaims, type PinFile } from "./pq-fixtures.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const goDir = join(root, "tools", "pq-interop");
 const buildDir = join(root, "build");
-const casePath = join(buildDir, "pq-a4-case.json");
+const casePath = join(buildDir, "pq-a5-case.json");
 const SEED = 20261204;
 
 const TAGS = [
@@ -36,6 +43,16 @@ const TAGS = [
   "nested-evidence",
   "whitespace",
   "reorder",
+  "utf8-invalid",
+  "utf8-overlong",
+  "bom",
+  "depth-ignored",
+  "depth-signed",
+  "num-huge",
+  "num-mantissa",
+  "pin-repeat",
+  "evidence-shape",
+  "size-limit",
 ];
 
 const RECEIPT_CLAIMS = [
@@ -76,14 +93,14 @@ type J =
 type Doc = {
   name: string;
   value: unknown;
-  raw?: string;
+  rawBytes?: Buffer;
   pins: string;
   role: Role;
 };
 
 type DiffCase = {
   name: string;
-  text: string;
+  bytes: Buffer;
   pins: string;
   role: Role;
   expect?: boolean;
@@ -227,8 +244,232 @@ function pemBody(pem: string): string {
   return lines.slice(1, -1).join("");
 }
 
+const UTF8_SEQUENCES: Array<{ name: string; bytes: number[] }> = [
+  { name: "utf8-invalid-cont", bytes: [0x80] },
+  { name: "utf8-invalid-trunc2", bytes: [0xc2] },
+  { name: "utf8-invalid-trunc3", bytes: [0xe2, 0x82] },
+  { name: "utf8-invalid-ff", bytes: [0xff] },
+  { name: "utf8-invalid-fe", bytes: [0xfe] },
+  { name: "utf8-invalid-surrogate", bytes: [0xed, 0xa0, 0x80] },
+  { name: "utf8-overlong-nul", bytes: [0xc0, 0x80] },
+  { name: "utf8-overlong-slash", bytes: [0xc0, 0xaf] },
+  { name: "utf8-overlong-3", bytes: [0xe0, 0x80, 0x80] },
+  { name: "utf8-overlong-4", bytes: [0xf0, 0x80, 0x80, 0x80] },
+];
+
+function nestedArrays(n: number): J {
+  let value: J = num("0");
+  for (let i = 0; i < n; i += 1) value = { t: "arr", v: [value] };
+  return value;
+}
+
+function insertIgnored(doc: Buffer, role: Role, raw: Buffer): Buffer {
+  const needle = Buffer.from(`"${role}":{`);
+  const at = doc.indexOf(needle);
+  if (at < 0) throw new Error(`insert ${role}`);
+  const cut = at + needle.length;
+  return Buffer.concat([doc.subarray(0, cut), Buffer.from(`"z":"`), raw, Buffer.from(`",`), doc.subarray(cut)]);
+}
+
+function replacePayer(doc: Buffer, raw: Buffer): Buffer | undefined {
+  const key = Buffer.from(`"payer":"`);
+  const at = doc.indexOf(key);
+  if (at < 0) return undefined;
+  const start = at + key.length;
+  const end = doc.indexOf(0x22, start);
+  if (end < 0) return undefined;
+  return Buffer.concat([doc.subarray(0, start), raw, doc.subarray(end)]);
+}
+
+function padRole(compact: string, role: Role, total: number): Buffer {
+  const needle = `"${role}":{`;
+  const at = compact.indexOf(needle);
+  if (at < 0) throw new Error(`pad ${role}`);
+  const cut = at + needle.length;
+  const prefix = compact.slice(0, cut);
+  const suffix = compact.slice(cut);
+  const overhead = Buffer.byteLength(`${prefix}"pad":"",${suffix}`, "utf8");
+  const fill = total - overhead;
+  if (fill < 0) throw new Error(`pad fill ${fill}`);
+  const bytes = Buffer.from(`${prefix}"pad":"${"a".repeat(fill)}",${suffix}`, "utf8");
+  if (bytes.length !== total) throw new Error(`pad ${bytes.length} != ${total}`);
+  return bytes;
+}
+
+function pinFile(raw: Buffer, extra: string, name: string): string {
+  const text = raw.toString("utf8").trimEnd();
+  if (!text.endsWith("}")) throw new Error("pin");
+  const path = join(buildDir, name);
+  writeFileSync(path, `${text.slice(0, -1)},${extra}}\n`);
+  return path;
+}
+
+function padPin(raw: Buffer, total: number, name: string): string {
+  const text = raw.toString("utf8").trimEnd();
+  if (!text.endsWith("}")) throw new Error("pin");
+  const prefix = text.slice(0, -1);
+  const overhead = Buffer.byteLength(`${prefix},"pad":""}\n`, "utf8");
+  const fill = total - overhead;
+  if (fill < 0) throw new Error(`pin fill ${fill}`);
+  const path = join(buildDir, name);
+  writeFileSync(path, `${prefix},"pad":"${"b".repeat(fill)}"}\n`);
+  const written = readFileSync(path);
+  if (written.length !== total) throw new Error(`pin size ${written.length} != ${total}`);
+  return path;
+}
+
+function pushCase(cases: DiffCase[], name: string, bytes: Buffer, pins: string, role: Role, expect?: boolean): void {
+  cases.push({ name, bytes, pins, role, expect });
+}
+
+function addByteCases(cases: DiffCase[], docs: Doc[], goPins: string, pins: PinFile, vectorBytes: Buffer): void {
+  const pinRaw = readFileSync(goPins);
+  const receiptFile = readFileSync(join(PQ_V1, "go-hybrid-receipt.json"));
+  pushCase(cases, "pin-repeat-null", receiptFile, pinFile(pinRaw, `"ed25519SpkiPem":null`, "pq-a5-pin-null.json"), "receipt", false);
+  pushCase(
+    cases,
+    "pin-repeat-same",
+    receiptFile,
+    pinFile(pinRaw, `"ed25519SpkiPem":${JSON.stringify(pins.ed25519SpkiPem)}`, "pq-a5-pin-same.json"),
+    "receipt",
+    true,
+  );
+  pushCase(cases, "pin-repeat-pq-null", receiptFile, pinFile(pinRaw, `"mlDsa87SpkiPem":null`, "pq-a5-pin-pq-null.json"), "receipt", false);
+  pushCase(cases, "pin-repeat-number", receiptFile, pinFile(pinRaw, `"ed25519SpkiPem":0`, "pq-a5-pin-number.json"), "receipt", false);
+  const firstNull = join(buildDir, "pq-a5-pin-first-null.json");
+  const pinText = pinRaw.toString("utf8").trimEnd();
+  writeFileSync(firstNull, `{"ed25519SpkiPem":null,${pinText.slice(1)}\n`);
+  pushCase(cases, "pin-repeat-first-null", receiptFile, firstNull, "receipt", true);
+  pushCase(cases, "size-limit-pin-at", receiptFile, padPin(pinRaw, PRESENTED_JSON_MAX_BYTES, "pq-a5-pin-at.json"), "receipt", true);
+  pushCase(cases, "size-limit-pin-over", receiptFile, padPin(pinRaw, PRESENTED_JSON_MAX_BYTES + 1, "pq-a5-pin-over.json"), "receipt", false);
+
+  const go = docs.find((doc) => doc.name === "go-hybrid");
+  if (go === undefined) throw new Error("go-hybrid");
+  const compactGo = emit(fromValue(go.value));
+  pushCase(cases, "evidence-shape-vector", vectorBytes, goPins, "receipt", false);
+  pushCase(
+    cases,
+    "evidence-shape-only",
+    Buffer.concat([Buffer.from(`{"evidence":`), Buffer.from(compactGo, "utf8"), Buffer.from(`}`)]),
+    goPins,
+    "receipt",
+    false,
+  );
+  pushCase(
+    cases,
+    "evidence-shape-claims",
+    Buffer.concat([Buffer.from(`{"claims":{},"evidence":`), Buffer.from(compactGo, "utf8"), Buffer.from(`}`)]),
+    goPins,
+    "receipt",
+    false,
+  );
+  pushCase(cases, "size-limit-at-go-hybrid", padRole(compactGo, "receipt", PRESENTED_JSON_MAX_BYTES), go.pins, "receipt", true);
+  pushCase(cases, "size-limit-over-go-hybrid", padRole(compactGo, "receipt", PRESENTED_JSON_MAX_BYTES + 1), go.pins, "receipt", false);
+
+  const checkpoint = docs.find((doc) => doc.name === "checkpoint");
+  if (checkpoint !== undefined) {
+    const compactCp = emit(fromValue(checkpoint.value));
+    pushCase(cases, "size-limit-at-checkpoint", padRole(compactCp, "checkpoint", PRESENTED_JSON_MAX_BYTES), checkpoint.pins, "checkpoint", true);
+    pushCase(
+      cases,
+      "size-limit-over-checkpoint",
+      padRole(compactCp, "checkpoint", PRESENTED_JSON_MAX_BYTES + 1),
+      checkpoint.pins,
+      "checkpoint",
+      false,
+    );
+  }
+
+  for (let i = 0; i < 40; i += 1) {
+    const tree = fromValue(go.value);
+    appendAt(tree, ["receipt"], "n", num(String(i)));
+    pushCase(cases, `ignored-num-${i}-go-hybrid`, Buffer.from(emit(tree), "utf8"), go.pins, "receipt", true);
+  }
+
+  const overflow = `0.${"0".repeat(9999)}1e100000`;
+  const cancel = `0.${"0".repeat(100000)}1e100001`;
+  const cancel20 = `0.${"0".repeat(20000)}1e20001`;
+  const under = `1${"0".repeat(9999)}e-100000`;
+  const numberForms: Array<[string, string, boolean]> = [
+    ["num-huge-1e100000", "1e100000", false],
+    ["num-huge-neg", "-1e100000", false],
+    ["num-huge-tiny", "1e-100000", false],
+    ["num-huge-neg-tiny", "-1e-100000", false],
+    ["num-mantissa-overflow", overflow, false],
+    ["num-mantissa-cancel", cancel, true],
+    ["num-mantissa-cancel-20k", cancel20, true],
+    ["num-mantissa-under", under, false],
+    ["num-mantissa-zeros", `1.${"0".repeat(80)}`, true],
+    ["num-mantissa-ones", `1.${"1".repeat(40)}`, false],
+    ["num-mantissa-neg-overflow", `-${overflow}`, false],
+  ];
+  for (const doc of docs) {
+    if (doc.role !== "receipt" && doc.role !== "checkpoint") continue;
+    for (const [name, raw, expect] of numberForms) {
+      const tree = fromValue(doc.value);
+      setAt(tree, ["hybrid"], num(raw));
+      const bytes = Buffer.from(emit(tree), "utf8");
+      const admitted = bytes.length <= PRESENTED_JSON_MAX_BYTES ? expect : false;
+      pushCase(cases, `${name}-${doc.name}`, bytes, doc.pins, doc.role, admitted);
+    }
+  }
+  const stampTree = fromValue(go.value);
+  setAt(stampTree, ["receipt", "claims", "timestampMs"], num(overflow));
+  pushCase(cases, "num-mantissa-timestamp-go-hybrid", Buffer.from(emit(stampTree), "utf8"), go.pins, "receipt", false);
+  const hugeStamp = fromValue(go.value);
+  setAt(hugeStamp, ["receipt", "claims", "timestampMs"], num("1e100000"));
+  pushCase(cases, "num-huge-timestamp-go-hybrid", Buffer.from(emit(hugeStamp), "utf8"), go.pins, "receipt", false);
+
+  for (const doc of docs) {
+    const compact = Buffer.from(emit(fromValue(doc.value)), "utf8");
+    for (const seq of UTF8_SEQUENCES) {
+      pushCase(cases, `${seq.name}-ignored-${doc.name}`, insertIgnored(compact, doc.role, Buffer.from(seq.bytes)), doc.pins, doc.role, false);
+    }
+    pushCase(cases, `bom-leading-${doc.name}`, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), compact]), doc.pins, doc.role, false);
+    pushCase(cases, `bom-ignored-${doc.name}`, insertIgnored(compact, doc.role, Buffer.from([0xef, 0xbb, 0xbf])), doc.pins, doc.role, true);
+    if (doc.role === "receipt") {
+      for (const seq of UTF8_SEQUENCES) {
+        if (!seq.name.includes("overlong") && seq.name !== "utf8-invalid-cont") continue;
+        const replaced = replacePayer(compact, Buffer.from(seq.bytes));
+        if (replaced === undefined) continue;
+        pushCase(cases, `${seq.name}-signed-${doc.name}`, replaced, doc.pins, doc.role, false);
+      }
+      for (const n of [60, 61, 62, 63, 64]) {
+        const tree = fromValue(doc.value);
+        appendAt(tree, ["receipt"], "extra", nestedArrays(n));
+        pushCase(
+          cases,
+          `depth-ignored-${n}-${doc.name}`,
+          Buffer.from(emit(tree), "utf8"),
+          doc.pins,
+          doc.role,
+          n + 2 <= PRESENTED_JSON_MAX_DEPTH,
+        );
+      }
+      for (const n of [59, 61, 62, 64]) {
+        const tree = fromValue(doc.value);
+        setAt(tree, ["receipt", "claims", "payer"], nestedArrays(n));
+        pushCase(cases, `depth-signed-${n}-${doc.name}`, Buffer.from(emit(tree), "utf8"), doc.pins, doc.role, false);
+      }
+    } else {
+      for (const n of [60, 61, 62, 63, 64]) {
+        const tree = fromValue(doc.value);
+        appendAt(tree, ["checkpoint"], "extra", nestedArrays(n));
+        pushCase(
+          cases,
+          `depth-ignored-${n}-${doc.name}`,
+          Buffer.from(emit(tree), "utf8"),
+          doc.pins,
+          doc.role,
+          n + 2 <= PRESENTED_JSON_MAX_DEPTH,
+        );
+      }
+    }
+  }
+}
+
 describe("presented JSON agrees", () => {
-  it("Go and TypeScript give the same answer on each mutation", { timeout: 600_000 }, (t) => {
+  it("Go and TypeScript give the same answer on each byte input", { timeout: 900_000 }, (t) => {
     const looked = spawnSync("go", ["version"], { encoding: "utf8" });
     if (looked.error && (looked.error as NodeJS.ErrnoException).code === "ENOENT") {
       t.skip("Go is not installed");
@@ -239,7 +480,7 @@ describe("presented JSON agrees", () => {
     mkdirSync(join(buildDir, "go-cache"), { recursive: true });
     mkdirSync(join(buildDir, "go-mod"), { recursive: true });
     mkdirSync(join(buildDir, "go-tmp"), { recursive: true });
-    const bin = join(buildDir, process.platform === "win32" ? "pq-interop-a4.exe" : "pq-interop-a4");
+    const bin = join(buildDir, process.platform === "win32" ? "pq-interop-a5.exe" : "pq-interop-a5");
     const goEnv = {
       ...process.env,
       GOTOOLCHAIN: "local",
@@ -261,20 +502,29 @@ describe("presented JSON agrees", () => {
 
     const goPins = join(PQ_V1, "go-pins.json");
     const nodePins = join(PQ_V1, "node-pins.json");
+    const fileDoc = (name: string, file: string, pins: string, role: Role): Doc => {
+      const rawBytes = readFileSync(join(PQ_V1, file));
+      return { name, value: readPresentedJson(rawBytes), rawBytes, pins, role };
+    };
     const docs: Doc[] = [
-      { name: "go-hybrid", value: readJson("go-hybrid-receipt.json"), raw: readFileSync(join(PQ_V1, "go-hybrid-receipt.json"), "utf8"), pins: goPins, role: "receipt" },
-      { name: "node-hybrid", value: readJson("node-hybrid-receipt.json"), raw: readFileSync(join(PQ_V1, "node-hybrid-receipt.json"), "utf8"), pins: nodePins, role: "receipt" },
-      { name: "crit", value: readJson("crit-content-type.json"), raw: readFileSync(join(PQ_V1, "crit-content-type.json"), "utf8"), pins: goPins, role: "receipt" },
-      { name: "one-point-zero", value: readJson("hybrid-one-point-zero.json"), raw: readFileSync(join(PQ_V1, "hybrid-one-point-zero.json"), "utf8"), pins: goPins, role: "receipt" },
-      { name: "go-vector", value: (readJson("go-vector.json") as { evidence: unknown }).evidence, pins: goPins, role: "receipt" },
+      fileDoc("go-hybrid", "go-hybrid-receipt.json", goPins, "receipt"),
+      fileDoc("node-hybrid", "node-hybrid-receipt.json", nodePins, "receipt"),
+      fileDoc("crit", "crit-content-type.json", goPins, "receipt"),
+      fileDoc("one-point-zero", "hybrid-one-point-zero.json", goPins, "receipt"),
     ];
-    const checkpoint = structuredClone((readJson("neg-checkpoint-claims.json") as { evidence: { checkpoint: { claims: { receiptCount: number } } } }).evidence);
+    const vectorBytes = readFileSync(join(PQ_V1, "go-vector.json"));
+    const vectorValue = readPresentedJson(vectorBytes) as { evidence: unknown };
+    docs.push({ name: "go-vector", value: vectorValue.evidence, pins: goPins, role: "receipt" });
+    const checkpointEnv = readPresentedJson(readFileSync(join(PQ_V1, "neg-checkpoint-claims.json"))) as {
+      evidence: { checkpoint: { claims: { receiptCount: number } } };
+    };
+    const checkpoint = structuredClone(checkpointEnv.evidence);
     checkpoint.checkpoint.claims.receiptCount = 0;
     docs.push({ name: "checkpoint", value: checkpoint, pins: goPins, role: "checkpoint" });
 
     const ed = ed25519Pair();
     const pq = mlDsa87Pair();
-    const fffdPins = join(buildDir, "pq-a4-fffd-pins.json");
+    const fffdPins = join(buildDir, "pq-a5-fffd-pins.json");
     writeFileSync(fffdPins, `${JSON.stringify({ ed25519SpkiPem: ed.publicKeyPem, mlDsa87SpkiPem: pq.publicKeyPem })}\n`);
     const fffd = signHybridReceipt(
       receiptClaims({ payer: "\uFFFD" }),
@@ -286,7 +536,13 @@ describe("presented JSON agrees", () => {
     const cases: DiffCase[] = [];
     const add = (name: string, tree: J, doc: Doc, expect?: boolean, gap = ""): void => {
       const text = gap === "" ? emit(tree) : `\n${emit(tree, gap)}\n`;
-      cases.push({ name: `${name}-${doc.name}`, text, pins: doc.pins, role: doc.role, expect });
+      cases.push({
+        name: `${name}-${doc.name}`,
+        bytes: Buffer.from(text, "utf8"),
+        pins: doc.pins,
+        role: doc.role,
+        expect,
+      });
     };
 
     for (const doc of docs) {
@@ -294,8 +550,14 @@ describe("presented JSON agrees", () => {
       const roleKey = doc.role;
       const claims = doc.role === "receipt" ? RECEIPT_CLAIMS : CHECKPOINT_CLAIMS;
       add("identity", base, doc, true);
-      if (doc.raw !== undefined) {
-        cases.push({ name: `identity-raw-${doc.name}`, text: doc.raw, pins: doc.pins, role: doc.role, expect: true });
+      if (doc.rawBytes !== undefined) {
+        cases.push({
+          name: `identity-raw-${doc.name}`,
+          bytes: doc.rawBytes,
+          pins: doc.pins,
+          role: doc.role,
+          expect: true,
+        });
       }
 
       const encoding = clone(base);
@@ -444,11 +706,11 @@ describe("presented JSON agrees", () => {
       add("reorder", reverseAll(base), doc, true);
     }
 
-    const outer = fromValue(readJson("neg-outer-evidence.json"));
+    const outer = fromValue(readPresentedJson(readFileSync(join(PQ_V1, "neg-outer-evidence.json"))));
     deleteAt(outer, ["hybrid"]);
     cases.push({
       name: "delete-wrapper-outer-hybrid",
-      text: emit(outer),
+      bytes: Buffer.from(emit(outer), "utf8"),
       pins: goPins,
       role: "receipt",
       expect: false,
@@ -465,15 +727,15 @@ describe("presented JSON agrees", () => {
       setAt(tree, ["receipt", "claims", key], value);
       cases.push({
         name: `seed-${i}-type-signed-${key}`,
-        text: emit(tree),
+        bytes: Buffer.from(emit(tree), "utf8"),
         pins: doc.pins,
         role: "receipt",
       });
     }
 
-    const goPinsJson = JSON.parse(readFileSync(goPins, "utf8")) as PinFile;
-    const barePath = join(buildDir, "pq-a4-spki-bare.json");
-    const leadPath = join(buildDir, "pq-a4-spki-lead.json");
+    const goPinsJson = readPresentedJson(readFileSync(goPins)) as PinFile;
+    const barePath = join(buildDir, "pq-a5-spki-bare.json");
+    const leadPath = join(buildDir, "pq-a5-spki-lead.json");
     writeFileSync(
       barePath,
       `${JSON.stringify({ ed25519SpkiPem: pemBody(goPinsJson.ed25519SpkiPem), mlDsa87SpkiPem: pemBody(goPinsJson.mlDsa87SpkiPem) })}\n`,
@@ -482,12 +744,22 @@ describe("presented JSON agrees", () => {
       leadPath,
       `${JSON.stringify({ ed25519SpkiPem: `# test\n${goPinsJson.ed25519SpkiPem}`, mlDsa87SpkiPem: goPinsJson.mlDsa87SpkiPem })}\n`,
     );
-    const goRaw = readFileSync(join(PQ_V1, "go-hybrid-receipt.json"), "utf8");
-    cases.push({ name: "spki-bare-base64", text: goRaw, pins: barePath, role: "receipt", expect: true });
-    cases.push({ name: "spki-leading-text", text: goRaw, pins: leadPath, role: "receipt", expect: false });
+    const goRaw = readFileSync(join(PQ_V1, "go-hybrid-receipt.json"));
+    cases.push({ name: "spki-bare-base64", bytes: goRaw, pins: barePath, role: "receipt", expect: true });
+    cases.push({ name: "spki-leading-text", bytes: goRaw, pins: leadPath, role: "receipt", expect: false });
 
-    console.log(`pq json differential mutations: ${cases.length}`);
-    assert.ok(cases.length >= 500, `mutations ${cases.length}`);
+    addByteCases(cases, docs, goPins, goPinsJson, vectorBytes);
+
+    const distinct: DiffCase[] = [];
+    const seen = new Set<string>();
+    for (const item of cases) {
+      const key = `${createHash("sha256").update(item.bytes).digest("hex")}\0${item.pins}\0${item.role}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      distinct.push(item);
+    }
+    console.log(`pq json differential inputs: ${distinct.length}`);
+    assert.ok(distinct.length >= 500, `distinct inputs ${distinct.length}`);
     for (const tag of TAGS) {
       assert.equal(cases.some((item) => item.name.includes(tag)), true, tag);
     }
@@ -498,7 +770,18 @@ describe("presented JSON agrees", () => {
       if (cached !== undefined) return cached;
       let pins: PinFile;
       try {
-        pins = JSON.parse(readFileSync(pinsPath, "utf8")) as PinFile;
+        const parsed = readPresentedJson(readFileSync(pinsPath));
+        if (
+          parsed === null ||
+          typeof parsed !== "object" ||
+          Array.isArray(parsed) ||
+          typeof (parsed as PinFile).ed25519SpkiPem !== "string" ||
+          typeof (parsed as PinFile).mlDsa87SpkiPem !== "string"
+        ) {
+          policies.set(pinsPath, null);
+          return null;
+        }
+        pins = parsed as PinFile;
       } catch {
         policies.set(pinsPath, null);
         return null;
@@ -515,19 +798,19 @@ describe("presented JSON agrees", () => {
     };
 
     const bad: string[] = [];
-    for (const item of cases) {
+    for (const item of distinct) {
       let ts = false;
       try {
         const policy = policyFor(item.pins);
         if (policy !== null) {
-          const evidence = JSON.parse(item.text) as unknown;
+          const evidence = readPresentedJson(item.bytes);
           const result = item.role === "checkpoint" ? verifyHybridCheckpoint(evidence, policy) : verifyHybridReceipt(evidence, policy);
           ts = result.ok;
         }
       } catch {
         ts = false;
       }
-      writeFileSync(casePath, item.text);
+      writeFileSync(casePath, item.bytes);
       const ran = spawnSync(bin, ["verify", "-receipt", casePath, "-pins", item.pins, "-role", item.role], {
         encoding: "utf8",
         env: goEnv,
@@ -541,6 +824,34 @@ describe("presented JSON agrees", () => {
         console.error(line);
       }
     }
-    assert.equal(bad.length, 0, bad.slice(0, 30).join("\n"));
+    console.error(`pq json differential disagreements: ${bad.length}`);
+    assert.equal(bad.length, 0, `${bad.length} disagreements\n${bad.slice(0, 40).join("\n")}`);
+
+    const vectorPath = join(PQ_V1, "go-vector.json");
+    const bareVector = spawnSync(bin, ["verify", "-receipt", vectorPath, "-pins", goPins, "-role", "receipt"], {
+      encoding: "utf8",
+      env: goEnv,
+      timeout: 30_000,
+    });
+    assert.notEqual(bareVector.status, 0, bareVector.stdout);
+    const flagged = spawnSync(bin, ["verify", "-vector", "-receipt", vectorPath, "-pins", goPins, "-role", "receipt"], {
+      encoding: "utf8",
+      env: goEnv,
+      timeout: 30_000,
+    });
+    assert.equal(flagged.status, 0, flagged.stderr);
+    const longFlag = spawnSync(
+      bin,
+      ["verify", "-vector", "-receipt", join(PQ_V1, "neg-pq-hex-too-long.json"), "-pins", goPins, "-role", "receipt"],
+      { encoding: "utf8", env: goEnv, timeout: 30_000 },
+    );
+    assert.notEqual(longFlag.status, 0);
+    assert.match(`${longFlag.stderr}\n${longFlag.stdout}`, /pq-hex-too-long/);
+    const nodeOk = spawnSync(
+      bin,
+      ["verify", "-receipt", join(PQ_V1, "node-hybrid-receipt.json"), "-pins", nodePins, "-role", "receipt"],
+      { encoding: "utf8", env: goEnv, timeout: 30_000 },
+    );
+    assert.equal(nodeOk.status, 0, nodeOk.stderr);
   });
 });

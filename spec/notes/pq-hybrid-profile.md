@@ -95,6 +95,43 @@ Ed25519 SPKI DER is 44 bytes. ML-DSA-87 SPKI DER is 2614 bytes, OID
 the whole prefix, not an OID substring. Private PEM text is capped at 512
 characters. `issuerId` is 1 to 256 characters with no C0 control and no DEL.
 
+## Presented files
+
+An evidence file and a pin file are one JSON text. Both verifiers admit the
+raw bytes before any member is used.
+
+The file is at most 262144 bytes. A longer file is refused, and no member of
+it is read.
+
+The bytes are UTF-8. An ill-formed sequence, including an overlong form, is
+refused. The decoder does not replace those bytes with U+FFFD. A leading
+EF BB BF is U+FEFF. It is not stripped and it is not JSON whitespace, so the
+text is refused.
+
+The top-level value is depth 0. Each value inside an array or object is one
+level deeper than the array or object that contains it. A value whose depth
+is greater than 64 is refused, including a value inside a member the verifier
+does not read. An ignored array nested directly under the role object is
+refused when that nesting is deeper than 62, because the innermost value is
+then deeper than 64.
+
+A repeated member name keeps the last value, in an evidence file and in a
+pin file.
+
+A number is the IEEE-754 binary64 value of its decimal, the same value
+`JSON.parse` produces. An exponent that overflows that format is ±infinity.
+A non-finite number used as a version or a claim is refused. -0 and 0 are
+one claim value.
+
+The top-level value of an evidence file is the hybrid wrapper. The Go CLI
+does not read an `evidence` member of that wrapper. `-vector` selects the
+vector format: the file's `evidence` member is the hybrid wrapper, and the
+other members of the vector file are not wrapper members. A hybrid wrapper
+that also has an `evidence` member is refused for that extra member.
+
+A pin file uses the same reader. `ed25519SpkiPem` and `mlDsa87SpkiPem` are
+strings. The PEM and base64 bounds apply after the file has been admitted.
+
 ## Probes
 
 Verification and signing each run one capability probe per process and cache
@@ -175,9 +212,12 @@ It applies Node's presented-object checks for receipts and checkpoints:
 encoding `cose`, hash grammar, canonical claim equality, the receipt nonce,
 and the receipt's base64 signature copy. A hex envelope longer than 131072
 characters is refused before the characters are scanned. A public PEM longer
-than 4096 characters is refused before PEM decode. The outer wrapper's member
-set is checked when an `evidence` member is also present. The JSON number
-`1.0` is version 1.
+than 4096 characters is refused before PEM decode. The JSON number
+`1.0` is version 1. Evidence files and pin files are admitted as described
+in Presented files, before a member is used. `node-hybrid-receipt.json` is
+the hybrid wrapper. `go-vector.json` and a `neg-*.json` file whose top level
+is the vector envelope are read with `-vector`. `neg-outer-evidence.json` is
+the hybrid wrapper plus an `evidence` member, and it is read without `-vector`.
 Negatives in `interop/pq/v1/neg-*.json` include valid signatures over the
 offending input (wrong context, COSE -48, COSE -49, the checkpoint content
 type, a digest that does not match, and `crit` naming label 99) and

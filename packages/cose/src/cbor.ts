@@ -32,6 +32,11 @@ const MT_MAP = 5;
 // it would make the decoded text a different value than the bytes.
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+/** Ill-formed UTF-8 throws. A leading EF BB BF stays U+FEFF; it is not stripped. */
+export function decodeUtf8Fatal(bytes: Uint8Array): string {
+  return utf8Decoder.decode(bytes);
+}
+
 export function encodeCbor(value: CborVal): Uint8Array {
   return Buffer.concat(encodeParts(value));
 }
@@ -315,31 +320,7 @@ export function bytesToHex(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("hex");
 }
 
-let overCapHexTouchCount = 0;
-
-/**
- * A hex string or decoded buffer past the COSE byte cap reached a scanner or a digest.
- * Callers that bound the length first never increment this.
- */
-export function noteOverCapHexTouch(size: number, unit: "chars" | "bytes" = "chars"): void {
-  const chars = unit === "bytes" ? size * 2 : size;
-  if (chars > 2 * CBOR_MAX_BYTES) overCapHexTouchCount += 1;
-}
-
-/** How many over-cap scanner or digest touches have been noted. Does not reset. */
-export function overCapHexTouches(): number {
-  return overCapHexTouchCount;
-}
-
-/** Returns how many over-cap touches have been noted since the previous take, then resets. */
-export function takeOverCapHexTouches(): number {
-  const noted = overCapHexTouchCount;
-  overCapHexTouchCount = 0;
-  return noted;
-}
-
 export function hexToBytes(hex: string): Uint8Array {
-  noteOverCapHexTouch(hex.length);
   if (hex.length % 2 !== 0) {
     throw new Error("hex-odd");
   }

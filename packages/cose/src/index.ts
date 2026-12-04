@@ -11,9 +11,6 @@ export {
   decodeCbor,
   encodeCbor,
   hexToBytes,
-  noteOverCapHexTouch,
-  overCapHexTouches,
-  takeOverCapHexTouches,
   isCborMap,
   mapGet,
   NAMED_DECODE_REFUSALS,
@@ -72,3 +69,8 @@ export {
   type HybridRole,
 } from "./pq-policy.ts";
 export { pqProbeStatus, pqRuntimeAccounting } from "./pq-probe.ts";
+export {
+  PRESENTED_JSON_MAX_BYTES,
+  PRESENTED_JSON_MAX_DEPTH,
+  readPresentedJson,
+} from "./presented-json.ts";

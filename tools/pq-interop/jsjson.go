@@ -87,7 +87,7 @@ func (p *jsParser) skip() {
 }
 
 func (p *jsParser) value(depth int) (jsVal, error) {
-	if depth > 64 {
+	if depth > presentedJSONMaxDepth {
 		return jsVal{}, errors.New("json")
 	}
 	if p.i >= len(p.s) {
@@ -334,29 +334,148 @@ func (p *jsParser) number() (jsVal, error) {
 		}
 	}
 	token := p.s[start:p.i]
-	f, err := strconv.ParseFloat(token, 64)
+	f, err := jsonFloat(token)
 	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return jsVal{}, errors.New("json")
 	}
 	return jsVal{kind: jsNum, n: f}, nil
 }
 
-// presentedValue is the hybrid object. A vector file has no wrapper members
-// and one evidence member; that member is the document. An object that already
-// has wrapper members is itself, even when hybrid is absent and evidence is
-// present, so the outer keys are judged before any nested object is read.
-func presentedValue(v jsVal) jsVal {
+// presentedJSONMaxBytes is the whole evidence file and the whole pin file.
+// 262144 leaves room for one hex field at the 131072-character envelope cap
+// and refuses a second copy of that cap. presentedJSONMaxDepth counts the
+// top-level value as 0. A value deeper than 64 is refused wherever it sits.
+const (
+	presentedJSONMaxBytes = 262144
+	presentedJSONMaxDepth = 64
+)
+
+// parsePresented admits raw file bytes before any member is used.
+func parsePresented(raw []byte) (jsVal, error) {
+	if len(raw) > presentedJSONMaxBytes {
+		return jsVal{}, errors.New("presented-too-large")
+	}
+	if !utf8.Valid(raw) {
+		return jsVal{}, errors.New("presented-utf8")
+	}
+	v, err := parseJSON(raw)
+	if err != nil {
+		return jsVal{}, errors.New("presented")
+	}
+	return v, nil
+}
+
+// parsePins uses the evidence reader. A repeated name keeps the last value.
+// The two pin members must be strings; PEM bounds apply after this.
+func parsePins(raw []byte) (pinsJSON, error) {
+	v, err := parsePresented(raw)
+	if err != nil {
+		return pinsJSON{}, err
+	}
 	if v.kind != jsObj {
-		return v
+		return pinsJSON{}, errors.New("pins")
 	}
-	o := v.obj
-	if o.has("hybrid") || o.has("receipt") || o.has("checkpoint") || o.has("pqCoseHex") {
-		return v
+	ed, ok := v.obj.get("ed25519SpkiPem")
+	if !ok || ed.kind != jsStr {
+		return pinsJSON{}, errors.New("pins")
 	}
-	if ev, ok := o.get("evidence"); ok {
-		return ev
+	pq, ok := v.obj.get("mlDsa87SpkiPem")
+	if !ok || pq.kind != jsStr {
+		return pinsJSON{}, errors.New("pins")
 	}
-	return v
+	return pinsJSON{Ed25519SpkiPem: ed.s, MlDsa87SpkiPem: pq.s}, nil
+}
+
+// jsonFloat is the number JSON.parse produces. strconv.ParseFloat stops
+// adding exponent digits once the exponent reaches 10000, so a long run of
+// zeros and a larger exponent can become a finite double. Scale to the true
+// power of ten, then parse that short token. Overflow is ±Inf.
+func jsonFloat(token string) (float64, error) {
+	neg := false
+	i := 0
+	if len(token) > 0 && token[0] == '-' {
+		neg = true
+		i++
+	}
+	intStart := i
+	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+		i++
+	}
+	intDigits := token[intStart:i]
+	fracDigits := ""
+	if i < len(token) && token[i] == '.' {
+		i++
+		fracStart := i
+		for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+			i++
+		}
+		fracDigits = token[fracStart:i]
+	}
+	expMag := 0
+	expNeg := false
+	if i < len(token) && (token[i] == 'e' || token[i] == 'E') {
+		i++
+		if i < len(token) && (token[i] == '+' || token[i] == '-') {
+			expNeg = token[i] == '-'
+			i++
+		}
+		for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+			if expMag > 100_000_000 {
+				expMag = 100_000_001
+			} else {
+				expMag = expMag*10 + int(token[i]-'0')
+			}
+			i++
+		}
+	}
+	exp := expMag
+	if expNeg {
+		exp = -expMag
+	}
+	digits := intDigits + fracDigits
+	exp10 := int64(exp) - int64(len(fracDigits))
+	cut := 0
+	for cut < len(digits) && digits[cut] == '0' {
+		cut++
+	}
+	digits = digits[cut:]
+	sign := ""
+	if neg {
+		sign = "-"
+	}
+	if len(digits) == 0 {
+		return strconv.ParseFloat(sign+"0", 64)
+	}
+	sciExp := exp10 + int64(len(digits)) - 1
+	if sciExp > 10000 {
+		return strconv.ParseFloat(sign+"1e9999", 64)
+	}
+	if sciExp < -10000 {
+		return strconv.ParseFloat(sign+"1e-9999", 64)
+	}
+	if len(digits) > 800 {
+		sticky := false
+		for _, c := range digits[800:] {
+			if c != '0' {
+				sticky = true
+				break
+			}
+		}
+		digits = digits[:800]
+		if sticky {
+			digits += "1"
+		}
+	}
+	var b strings.Builder
+	b.WriteString(sign)
+	b.WriteByte(digits[0])
+	if len(digits) > 1 {
+		b.WriteByte('.')
+		b.WriteString(digits[1:])
+	}
+	b.WriteByte('e')
+	b.WriteString(strconv.FormatInt(sciExp, 10))
+	return strconv.ParseFloat(b.String(), 64)
 }
 
 func looksClassicJS(o *jsonObject) bool {

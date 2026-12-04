@@ -14,17 +14,24 @@ a declared array, map, or string that exceeds the remaining input before
 allocating, accepts a protected `crit` header on the same terms as Node
 (labels 1, 3, and 4, each present once), and requires wrapper version 1
 with only the role member and `pqCoseHex`. The JSON number 1.0 is version 1.
+The top-level value is the hybrid wrapper. The CLI does not read an
+`evidence` member unless `-vector` is set. With `-vector`, that member is
+the hybrid wrapper and the other vector members are not wrapper members.
 An outer wrapper that also has `evidence` is still checked for its own
-members. Presented claims, encoding, and the receipt's base64 signature copy
-are checked the way Node checks them. Hex longer than 131072 characters is
-refused before it is scanned. Public PEM longer than 4096 characters is
-refused before it is parsed.
+members. Evidence and pin files share one reader: at most 262144 bytes,
+UTF-8 with no replacement, depth at most 64 counting the top-level value
+as 0, and a repeated name keeps the last value. A number is the IEEE-754
+value of its decimal, and overflow is ±infinity. Presented claims, encoding,
+and the receipt's base64 signature copy are checked the way Node checks them.
+Hex longer than 131072 characters is refused before it is scanned. Public
+PEM longer than 4096 characters is refused before it is parsed.
 
 From the repository root, with the module cache kept inside this worktree:
 
 ```text
 GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . generate -out ../../interop/pq/v1 -probe-ts ../../packages/cose/src/pq-probe-vector.ts
 GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . verify -receipt ../../interop/pq/v1/node-hybrid-receipt.json -pins ../../interop/pq/v1/node-pins.json -role receipt
+GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . verify -vector -receipt ../../interop/pq/v1/go-vector.json -pins ../../interop/pq/v1/go-pins.json -role receipt
 GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . checksum -dir ../../interop/pq/v1
 ```
 

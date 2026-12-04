@@ -25,8 +25,12 @@ import {
   type PqSigner,
   type Signer,
 } from "@cedulon/cose";
-import * as cose from "@cedulon/cose";
+import * as cosePublic from "@cedulon/cose";
 import {
+  AUDIT_MAX_CHECKPOINTS,
+  AUDIT_MAX_INCLUSIONS,
+  AUDIT_MAX_RECEIPTS,
+  AUDIT_MAX_SETTLEMENTS,
   FINDING_CODES,
   FINDING_OBJECT_VERSION,
   HYBRID_AUDIT_HEX_BUDGET,
@@ -55,6 +59,7 @@ import {
   type SpendReceiptClaims,
 } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
+import { readHybridInput } from "../packages/audit/src/hybrid-audit.ts";
 import { TEST_HASH } from "./hash-fixtures.ts";
 import {
   ed25519Pair,
@@ -67,13 +72,29 @@ import {
   PQ_RUNTIME,
 } from "./pq-fixtures.ts";
 
-function overCapHexTouches(): number {
-  const fn = (cose as { overCapHexTouches?: () => number }).overCapHexTouches;
-  if (typeof fn !== "function") throw new Error("overCapHexTouches missing");
-  return fn();
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const SNAPSHOT_LIMITS = {
+  maxReceipts: AUDIT_MAX_RECEIPTS,
+  maxCheckpoints: AUDIT_MAX_CHECKPOINTS,
+  maxInclusions: AUDIT_MAX_INCLUSIONS,
+  maxSettlements: AUDIT_MAX_SETTLEMENTS,
+};
+
+function containsOverCapHex(value: unknown): boolean {
+  if (typeof value === "string") return value.length > HYBRID_HEX_MAX;
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((item) => containsOverCapHex(item));
+  return Object.values(value).some((item) => containsOverCapHex(item));
 }
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+/** The boundary snapshot refuses the field. Later passes receive the snapshot, not the caller's hex. */
+function assertSnapshotOmitsOverCap(input: unknown, detail: string): void {
+  const read = readHybridInput(input, SNAPSHOT_LIMITS);
+  assert.equal(read.ok, true);
+  if (!read.ok) return;
+  assert.equal(containsOverCapHex(read.input), false);
+  assert.ok(read.notes.some((note) => note.detail === detail));
+}
 const HYBRID_HEX_MAX = 2 * CBOR_MAX_BYTES;
 const auditClosed = audit as (input: unknown, policy?: unknown) => AuditReport;
 const CLASSIC_SIGNATURE = new Set([
@@ -1022,6 +1043,12 @@ describe("classic audit matches commit 9721373", () => {
 });
 
 describe("hybrid audit corrections", () => {
+  it("does not export a hex-touch counter", () => {
+    assert.equal("noteOverCapHexTouch" in cosePublic, false);
+    assert.equal("overCapHexTouches" in cosePublic, false);
+    assert.equal("takeOverCapHexTouches" in cosePublic, false);
+  });
+
   it("does not count a hole as submitted evidence", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
@@ -1138,17 +1165,14 @@ describe("hybrid audit corrections", () => {
     const witness = ed25519Pair();
     const log = new MemoryTransparencyService(witness);
     const anchored = anchorCheckpoint(log, opened.checkpoint.checkpoint);
-    const touches = overCapHexTouches();
-    const report = audit(
-      {
-        receipts: [opened.receipt],
-        checkpoints: [opened.checkpoint],
-        inclusionReceipts: [{ ...anchored, checkpoint: { ...opened.checkpoint.checkpoint, coseHex: "aa".repeat(65_537) } }],
-        witnessTrust: { publicKeyPem: witness.publicKeyPem },
-      },
-      opened.keys.policy,
-    );
-    assert.equal(overCapHexTouches(), touches);
+    const input = {
+      receipts: [opened.receipt],
+      checkpoints: [opened.checkpoint],
+      inclusionReceipts: [{ ...anchored, checkpoint: { ...opened.checkpoint.checkpoint, coseHex: "aa".repeat(65_537) } }],
+      witnessTrust: { publicKeyPem: witness.publicKeyPem },
+    };
+    assertSnapshotOmitsOverCap(input, "classic-hex-too-long");
+    const report = audit(input, opened.keys.policy);
     assert.ok(
       report.findings.some(
         (finding) =>
@@ -1302,18 +1326,15 @@ describe("hybrid audit corrections", () => {
         return Reflect.get(target, prop, receiver);
       },
     });
-    const touches = overCapHexTouches();
+    const input = {
+      receipts: [{ ...opened.receipt, receipt: nested, pqCoseHex: "aa".repeat(65_537) }],
+      checkpoints: [],
+    };
+    assertSnapshotOmitsOverCap(input, "pq-hex-too-long");
     const before = pqRuntimeAccounting();
-    const report = auditClosed(
-      {
-        receipts: [{ ...opened.receipt, receipt: nested, pqCoseHex: "aa".repeat(65_537) }],
-        checkpoints: [],
-      },
-      opened.keys.policy,
-    );
+    const report = auditClosed(input, opened.keys.policy);
     const after = pqRuntimeAccounting();
     assert.equal(reads, 0);
-    assert.equal(overCapHexTouches(), touches);
     assert.equal(after.classicEvidenceVerifyCalls, before.classicEvidenceVerifyCalls);
     assert.equal(after.pqEvidenceVerifyCalls, before.pqEvidenceVerifyCalls);
     assert.ok(
@@ -1329,17 +1350,14 @@ describe("hybrid audit corrections", () => {
     const witness = ed25519Pair();
     const log = new MemoryTransparencyService(witness);
     const anchored = anchorCheckpoint(log, opened.checkpoint.checkpoint);
-    const touches = overCapHexTouches();
-    const report = audit(
-      {
-        receipts: [opened.receipt],
-        checkpoints: [opened.checkpoint],
-        inclusionReceipts: [{ ...anchored, coseHex: "aa".repeat(65_537), checkpoint: opened.checkpoint }],
-        witnessTrust: { publicKeyPem: witness.publicKeyPem },
-      },
-      opened.keys.policy,
-    );
-    assert.equal(overCapHexTouches(), touches);
+    const input = {
+      receipts: [opened.receipt],
+      checkpoints: [opened.checkpoint],
+      inclusionReceipts: [{ ...anchored, coseHex: "aa".repeat(65_537), checkpoint: opened.checkpoint }],
+      witnessTrust: { publicKeyPem: witness.publicKeyPem },
+    };
+    assertSnapshotOmitsOverCap(input, "classic-hex-too-long");
+    const report = audit(input, opened.keys.policy);
     assert.ok(
       report.findings.some(
         (finding) =>
