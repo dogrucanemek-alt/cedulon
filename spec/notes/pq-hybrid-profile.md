@@ -184,7 +184,7 @@ bytes, the role, and the pinned pair named by both kids. Each distinct PQ half
 is verified once per policy. The classic object of an accepted wrapper goes,
 by reference, to the classic audit pinned to the policy's Ed25519 keys. A
 refused object is left out, with one PQ finding. The classic audit then
-answers every classic question as it does without a policy, so for evidence
+answers every classic question as it does without a policy, so for data
 whose every PQ half verifies the hybrid report is the classic report. The two
 exceptions are an empty submission and the hex budget. PQ findings come first
 in the report. The four PQ codes are appended to finding-object version 1,
@@ -199,14 +199,14 @@ other classic body is `pq-signature-missing` and is removed before the classic
 audit reads the record. Each body is read once, and the value judged is the
 value the classic audit receives.
 
-The input is data. Evidence lists are read once, the way the classic audit
-reads them. Wrapper members, and the classic `coseHex` a PQ half is bound to,
-are read only as own data properties; an accessor there refuses the wrapper.
-Accessors elsewhere in the caller's objects are read by the classic audit the
-way it reads them without a policy: evidence that arrives as JSON has none.
-After the classic audit, every object whose PQ half verified must still carry
-those COSE bytes, or the result is `presented-object-malformed` with detail
-`evidence-changed` and no verdict.
+The hybrid audit takes data, and checks it before anything else: plain
+objects (prototype `Object.prototype` or `null`), arrays, and primitives, each
+member an own data property, with no proxy, accessor, or function. JSON input
+always passes. Any other input is `presented-object-malformed` with detail
+`not-data`, before any member is read, so no caller code runs during the
+audit and every value read is the value judged. An inclusion record or body
+that is not an object carries no checkpoint and is read the way the classic
+audit reads it.
 
 `checkHybridPresentedForm` is form only. It does not probe and does not take
 pins, so it runs where ML-DSA verification does not. `checkPresentedForm` is

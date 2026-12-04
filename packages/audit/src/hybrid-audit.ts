@@ -1,3 +1,4 @@
+import { types } from "node:util";
 import { CBOR_MAX_BYTES, verifyPqHalf, type HybridPolicy, type HybridVerifyResult, type PqHalfResult } from "@cedulon/cose";
 import {
   statementHashOfCheckpoint,
@@ -55,8 +56,6 @@ export type HybridLayer =
       classic: AuditInput;
       findings: HybridFinding[];
       submittedReceipts: number;
-      /** False when an object the PQ half was verified for no longer carries those COSE bytes. */
-      unchanged: () => boolean;
     };
 
 type Role = "receipt" | "checkpoint";
@@ -86,6 +85,55 @@ function presentOnChain(value: object, key: string): boolean {
 
 function malformed(id: string, detail: string): { ok: false; finding: Malformed } {
   return { ok: false, finding: { code: "presented-object-malformed", id, detail } };
+}
+
+/** Bounds on the data walk: nesting depth and objects visited. */
+const DATA_DEPTH_MAX = 256;
+const DATA_OBJECTS_MAX = 4_000_000;
+
+function throwDataTooLarge(axis: string, count: number, max: number): never {
+  const err = new Error(`audit-too-large: hybrid-${axis} ${count} > ${max}; split the window`) as Error & {
+    code: string;
+  };
+  err.code = "audit-too-large";
+  stampIntentionalThrow(err);
+  throw err;
+}
+
+/**
+ * The hybrid audit takes data: plain objects (prototype `Object.prototype` or
+ * `null`), arrays, and primitives, each member an own data property. No proxy,
+ * accessor, function or other prototype is accepted, so no caller code runs
+ * while the audit reads, and every value read is the value judged. JSON input
+ * always passes. Symbol-keyed members are not read by the audit and only
+ * need to be data.
+ */
+function isPlainData(root: unknown): boolean {
+  const seen = new Set<object>();
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }];
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!;
+    if (typeof value === "function") return false;
+    if (value === null || typeof value !== "object") continue;
+    if (types.isProxy(value)) return false;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    if (seen.size > DATA_OBJECTS_MAX) throwDataTooLarge("objects", seen.size, DATA_OBJECTS_MAX);
+    if (depth > DATA_DEPTH_MAX) throwDataTooLarge("depth", depth, DATA_DEPTH_MAX);
+    const proto = Object.getPrototypeOf(value) as unknown;
+    if (Array.isArray(value)) {
+      if (proto !== Array.prototype) return false;
+      if (value.length > DATA_OBJECTS_MAX) throwDataTooLarge("objects", value.length, DATA_OBJECTS_MAX);
+    } else if (proto !== Object.prototype && proto !== null) {
+      return false;
+    }
+    for (const key of Reflect.ownKeys(value)) {
+      const desc = Object.getOwnPropertyDescriptor(value, key)!;
+      if (!("value" in desc)) return false;
+      if (typeof key === "string") stack.push({ value: desc.value, depth: depth + 1 });
+    }
+  }
+  return true;
 }
 
 function throwHybridTooLarge(count: number): never {
@@ -129,11 +177,6 @@ function withMember(rec: Record<string, unknown>, key: string, value: unknown, k
     Object.defineProperty(out, key, { value, writable: true, enumerable: true, configurable: true });
   }
   return out;
-}
-
-function isOwnData(value: object, key: string): boolean {
-  const desc = Object.getOwnPropertyDescriptor(value, key);
-  return desc !== undefined && "value" in desc;
 }
 
 /** The record without its body, an inherited `checkpoint` shadowed by own undefined data. */
@@ -203,6 +246,8 @@ export function prepareHybridLayer(
   assertBounds: (input: AuditInput) => void,
 ): HybridLayer {
   if (!isRecord(input)) throw new TypeError("hybrid audit input is not an object");
+  // Data first: after this check nothing the audit reads can run caller code.
+  if (!isPlainData(input)) return malformed("input", "not-data");
   if (presentOnChain(input, "issuerTrust")) return malformed("issuerTrust", "hybrid-issuer-trust");
   if (presentOnChain(input, "profile")) return malformed("profile", "hybrid-profile");
   const receipts = memberList(input, "receipts");
@@ -250,21 +295,19 @@ export function prepareHybridLayer(
     receiptItems.length === 0 &&
     checkpointItems.length === 0 &&
     anchor === undefined &&
-    inclusionItems.every((rec, index) => isRecord(rec) && inclusionBodies[index] === undefined);
+    inclusionBodies.every((body) => !isRecord(body));
   if (empty) return malformed("input", "hybrid-evidence-empty");
 
   chargeHexBudget([...receiptItems, ...checkpointItems, anchor, ...inclusionBodies]);
 
   const cache = new Map<string, HybridVerifyResult>();
   const findings: HybridFinding[] = [];
-  const verified: Array<{ holder: Record<string, unknown>; hex: unknown }> = [];
   const take = (evidence: unknown, role: Role, id: string): Record<string, unknown> | undefined => {
     const verdict = verifyPqHalf(evidence, policy, role, cache);
     if (!verdict.ok) {
       findings.push(findingOf(verdict, id));
       return undefined;
     }
-    verified.push({ holder: verdict.inner, hex: ownData(verdict.inner, "coseHex") });
     return verdict.inner;
   };
 
@@ -301,23 +344,14 @@ export function prepareHybridLayer(
     const entries: Array<Record<string, unknown> | undefined> = new Array(inclusionItems.length);
     const classicBodies: number[] = [];
     inclusionItems.forEach((rec, index) => {
-      if (!isRecord(rec)) {
-        findings.push({ code: "pq-suite-mismatch", id: `inclusionReceipts[${index}]`, detail: "wrapper-type" });
-        return;
-      }
+      // A record or body that is not an object carries no checkpoint. The
+      // classic audit reads it as it would without a policy.
       const body = inclusionBodies[index];
-      if (body === undefined) {
-        // An inherited or computed member that answered undefined here must
-        // not answer something else to the classic audit.
-        entries[index] = "checkpoint" in rec && !isOwnData(rec, "checkpoint") ? stripBody(rec) : rec;
+      if (!isRecord(rec) || !isRecord(body)) {
+        entries[index] = rec as Record<string, unknown> | undefined;
         return;
       }
       const id = `inclusionReceipts[${index}].checkpoint`;
-      if (!isRecord(body)) {
-        findings.push({ code: "pq-suite-mismatch", id, detail: "wrapper-type" });
-        entries[index] = stripBody(rec);
-        return;
-      }
       if (!isWrapperShape(body)) {
         classicBodies.push(index);
         return;
@@ -336,8 +370,7 @@ export function prepareHybridLayer(
       const hex = ownData(body, "coseHex");
       const hash = hashOfHex(hex);
       if (hash !== null && verifiedCheckpointHashes.has(hash)) {
-        verified.push({ holder: body, hex });
-        entries[index] = isOwnData(rec, "checkpoint") ? rec : withMember(rec, "checkpoint", body, true);
+        entries[index] = rec;
         continue;
       }
       findings.push(
@@ -347,7 +380,7 @@ export function prepareHybridLayer(
       );
       entries[index] = stripBody(rec);
     }
-    classic.inclusionReceipts = entries.filter((entry): entry is Record<string, unknown> => entry !== undefined);
+    classic.inclusionReceipts = entries;
   }
 
   classic.receipts = classicReceipts;
@@ -359,6 +392,5 @@ export function prepareHybridLayer(
     classic: classic as unknown as AuditInput,
     findings,
     submittedReceipts,
-    unchanged: () => verified.every((row) => ownData(row.holder, "coseHex") === row.hex),
   };
 }

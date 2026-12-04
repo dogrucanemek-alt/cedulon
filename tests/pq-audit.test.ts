@@ -98,6 +98,13 @@ function assertLayerOmitsOverCap(input: unknown, config: HybridPolicyConfig, det
   assert.ok(layer.findings.some((finding) => finding.detail === detail));
 }
 const HYBRID_HEX_MAX = 2 * CBOR_MAX_BYTES;
+
+function assertNotData(report: AuditReport): void {
+  assert.deepEqual(
+    report.findings.map((finding) => [finding.code, finding.id, finding.detail]),
+    [["presented-object-malformed", "input", "not-data"]],
+  );
+}
 const auditClosed = audit as (input: unknown, policy?: unknown) => AuditReport;
 const CLASSIC_SIGNATURE = new Set([
   "receipt-chain-break",
@@ -1397,16 +1404,9 @@ describe("hybrid audit corrections", () => {
       { receipts: [], checkpoints: [], inclusionReceipts: new Array(1) },
       policy,
     );
+    // A hole carries no checkpoint: with nothing else presented the window is empty.
     assert.equal(inclusionHole.ok, false);
-    assert.equal(inclusionHole.findings.some((finding) => finding.detail === "hybrid-evidence-empty"), false);
-    assert.ok(
-      inclusionHole.findings.some(
-        (finding) =>
-          finding.id === "inclusionReceipts[0]" &&
-          finding.code === "pq-suite-mismatch" &&
-          finding.detail === "wrapper-type",
-      ),
-    );
+    assert.equal(inclusionHole.findings.some((finding) => finding.detail === "hybrid-evidence-empty"), true);
   });
 
   it("attributes the same checkpoint whether the classic inclusion body is first or second", () => {
@@ -1522,15 +1522,9 @@ describe("hybrid audit corrections", () => {
       receipts: [opened.receipt],
       checkpoints: [opened.checkpoint],
     });
-    const inheritedReport = auditClosed(inherited, opened.keys.policy);
-    assert.deepEqual(
-      inheritedReport.findings.map((finding) => [finding.code, finding.id, finding.detail]),
-      [["presented-object-malformed", "profile", "hybrid-profile"]],
-    );
-    const both = Object.assign(Object.create({ issuerTrust: undefined, profile: undefined }), {
-      receipts: [opened.receipt],
-      checkpoints: [opened.checkpoint],
-    });
+    // An input whose prototype is not Object.prototype is not data.
+    assertNotData(auditClosed(inherited, opened.keys.policy));
+    const both = { receipts: [opened.receipt], checkpoints: [opened.checkpoint], issuerTrust: undefined, profile: undefined };
     assert.equal(auditClosed(both, opened.keys.policy).findings[0]?.detail, "hybrid-issuer-trust");
   });
 
@@ -1550,14 +1544,9 @@ describe("hybrid audit corrections", () => {
     const checkpoints = new Array(1);
     Object.setPrototypeOf(checkpoints, proto);
     const report = auditClosed({ receipts: [], checkpoints }, opened.keys.policy);
+    // An array whose prototype is not Array.prototype is not data; the getter never runs.
     assert.equal(reads, 0);
-    assert.equal(report.ok, false);
-    assert.ok(
-      report.findings.some(
-        (finding) =>
-          finding.id === "checkpoints[0]" && finding.code === "pq-suite-mismatch" && finding.detail === "wrapper-type",
-      ),
-    );
+    assertNotData(report);
   });
 
   it("refuses an array-like receipt list before it reads or verifies", () => {
@@ -1579,8 +1568,11 @@ describe("hybrid audit corrections", () => {
     assert.equal(elementReads, 0);
     assert.equal(after.classicEvidenceVerifyCalls, before.classicEvidenceVerifyCalls);
     assert.equal(after.pqEvidenceVerifyCalls, before.pqEvidenceVerifyCalls);
+    // A proxy is not data: refused before any member is read.
+    assertNotData(report);
+    const arrayLike = auditClosed({ receipts: { length: 0 }, checkpoints: [opened.checkpoint] }, opened.keys.policy);
     assert.deepEqual(
-      report.findings.map((finding) => [finding.code, finding.id, finding.detail]),
+      arrayLike.findings.map((finding) => [finding.code, finding.id, finding.detail]),
       [["presented-object-malformed", "receipts", "not-array"]],
     );
   });
@@ -1603,7 +1595,7 @@ describe("hybrid audit corrections", () => {
     assert.ok(problems.some((problem) => problem.object === "receipts[0]" && problem.problem === "wrong-type"));
   });
 
-  it("reads each evidence list once, its entries as own data, and every other member once", () => {
+  it("refuses a proxy input before it reads any member", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const gets: Record<string, number> = { receipts: 0, checkpoints: 0, settlements: 0, index: 0 };
@@ -1627,11 +1619,9 @@ describe("hybrid audit corrections", () => {
       },
     );
     const report = auditClosed(input, opened.keys.policy);
-    assert.equal(report.counts.receipts.matched, 1, JSON.stringify(report.findings));
-    // Each evidence list is read once, the way the classic audit reads it; its
-    // entries are read as own data, never through a get that could run caller
-    // code; any other member is read once, for the classic audit.
-    assert.deepEqual(gets, { receipts: 1, checkpoints: 1, settlements: 1, index: 0 });
+    // A proxy is not data: the audit refuses it before it reads any member.
+    assertNotData(report);
+    assert.deepEqual(gets, { receipts: 0, checkpoints: 0, settlements: 0, index: 0 });
   });
 
   it("does not scan or decode the classic envelope when the PQ half is over cap", () => {
@@ -1653,14 +1643,14 @@ describe("hybrid audit corrections", () => {
       receipts: [{ ...opened.receipt, receipt: nested, pqCoseHex: "aa".repeat(65_537) }],
       checkpoints: [],
     };
-    assertLayerOmitsOverCap(input, opened.keys.policy, "pq-hex-too-long");
-    reads = 0;
+    // A proxy anywhere in the input is not data and is refused unread.
+    assertNotData(auditClosed(input, opened.keys.policy));
+    assert.equal(reads, 0);
+    const plain = { receipts: [{ ...opened.receipt, pqCoseHex: "aa".repeat(65_537) }], checkpoints: [] };
+    assertLayerOmitsOverCap(plain, opened.keys.policy, "pq-hex-too-long");
     const before = pqRuntimeAccounting();
-    const report = auditClosed(input, opened.keys.policy);
+    const report = auditClosed(plain, opened.keys.policy);
     const after = pqRuntimeAccounting();
-    // The hex budget reads the classic string's length once. Nothing scans,
-    // decodes or hashes it, and neither signature is verified.
-    assert.equal(reads, 1);
     assert.equal(after.classicEvidenceVerifyCalls, before.classicEvidenceVerifyCalls);
     assert.equal(after.pqEvidenceVerifyCalls, before.pqEvidenceVerifyCalls);
     assert.ok(
@@ -1689,32 +1679,25 @@ describe("hybrid audit corrections", () => {
     assert.equal(sameShape(report, classicPreserved(input, opened.keys.policy)), true);
   });
 
-  it("names a null inclusion checkpoint at its position", () => {
+  it("reads a null inclusion checkpoint the way the classic audit does", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const witness = ed25519Pair();
     const log = new MemoryTransparencyService(witness);
     const anchored = anchorCheckpoint(log, opened.checkpoint.checkpoint);
-    const report = auditClosed(
-      {
+    for (const inclusionReceipts of [[{ ...anchored, checkpoint: null }], [null]]) {
+      const input = {
         receipts: [opened.receipt],
         checkpoints: [opened.checkpoint],
         anchorCheckpoint: opened.anchor,
         settlements: [opened.settlement],
-        inclusionReceipts: [{ ...anchored, checkpoint: null }],
+        inclusionReceipts,
         witnessTrust: { publicKeyPem: witness.publicKeyPem },
-      },
-      opened.keys.policy,
-    );
-    assert.ok(
-      report.findings.some(
-        (finding) =>
-          finding.id === "inclusionReceipts[0].checkpoint" &&
-          finding.code === "pq-suite-mismatch" &&
-          finding.detail === "wrapper-type",
-      ),
-    );
-    assert.equal(report.findings.some((finding) => finding.code === "presented-object-malformed"), false);
+      };
+      const report = auditClosed(input, opened.keys.policy);
+      assert.equal(report.findings.some((finding) => finding.code.startsWith("pq-")), false);
+      assert.equal(sameShape(report, classicPreserved(input, opened.keys.policy)), true);
+    }
   });
 
   it("counts a duplicated inclusion record the way the classic audit does", () => {
@@ -2098,23 +2081,16 @@ describe("hybrid audit corrections", () => {
     assert.equal(layer.classic.receipts[0], parsedInner);
   });
 
-  it("reads inherited evidence lists and anchor the way the classic audit does", () => {
+  it("refuses inherited evidence lists as not data, and reads a falsy anchor as the classic audit does", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const policy = opened.keys.policy;
-    const pinned = { publicKeyPem: classicPins(policy) };
     const inherited = Object.assign(
       Object.create({ receipts: [opened.receipt], checkpoints: [opened.checkpoint], anchorCheckpoint: opened.anchor }),
       { settlements: [opened.settlement] },
     );
-    const classic = audit({
-      receipts: [opened.receipt.receipt],
-      checkpoints: [opened.checkpoint.checkpoint],
-      anchorCheckpoint: opened.anchor.checkpoint,
-      settlements: [opened.settlement],
-      issuerTrust: pinned,
-    });
-    assert.equal(sameShape(auditClosed(inherited, policy), classic), true);
+    // An input whose prototype is not Object.prototype is not data.
+    assertNotData(auditClosed(inherited, policy));
 
     // A falsy anchor is no anchor, for the classic audit and the hybrid one.
     const nullAnchor = {
@@ -2126,7 +2102,7 @@ describe("hybrid audit corrections", () => {
     assert.equal(sameShape(auditClosed(nullAnchor, policy), classicPreserved(nullAnchor, policy)), true);
   });
 
-  it("judges an inherited or computed witness body once and hands the classic audit that value", () => {
+  it("refuses an inherited or computed witness body as not data, unread", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());
     const witness = ed25519Pair();
@@ -2157,17 +2133,10 @@ describe("hybrid audit corrections", () => {
         },
         opened.keys.policy,
       );
-      assert.ok(
-        report.findings.some(
-          (finding) =>
-            finding.id === "inclusionReceipts[0].checkpoint" &&
-            finding.code === "pq-signature-missing" &&
-            finding.detail === "legacy-object",
-        ),
-        name,
-      );
+      // Another prototype, or an accessor, is not data: refused, and the getter never runs.
+      assert.equal(report.findings[0]?.detail, "not-data", name);
     }
-    assert.equal(reads, 1);
+    assert.equal(reads, 0);
   });
 });
 

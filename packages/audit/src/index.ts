@@ -2083,14 +2083,7 @@ function runHybridAudit(input: unknown, policy: unknown): AuditReport {
   }
   const layer = prepareHybridLayer(input, created.policy, assertAuditBounds);
   if (!layer.ok) return refusedReport(layer.finding);
-  const report = auditDetailed(layer.classic).report;
-  // The input must not change during the call. If an object whose PQ half
-  // verified no longer carries those COSE bytes, the classic verdict was not
-  // about the bytes the PQ half covers, and no verdict is given.
-  if (!layer.unchanged()) {
-    return refusedReport({ code: "presented-object-malformed", id: "input", detail: "evidence-changed" });
-  }
-  return withHybridFindings(report, layer.findings, layer.submittedReceipts);
+  return withHybridFindings(auditDetailed(layer.classic).report, layer.findings, layer.submittedReceipts);
 }
 
 /**
