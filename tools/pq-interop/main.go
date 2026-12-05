@@ -463,7 +463,6 @@ func provenance(edSPKI, pqSPKI []byte) string {
 		"characters. Expected Node refusals are the `expected` member when",
 		"that member is present.",
 		"",
-		"",
 	}, "\n")
 }
 

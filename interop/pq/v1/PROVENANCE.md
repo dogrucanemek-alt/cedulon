@@ -60,4 +60,3 @@ so the character cap refuses it before a CBOR size check.
 `neg-spki-bound-pins.json` prefixes the Ed25519 PEM with 4096 `#`
 characters. Expected Node refusals are the `expected` member when
 that member is present.
-
