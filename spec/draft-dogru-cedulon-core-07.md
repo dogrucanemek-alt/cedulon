@@ -3530,7 +3530,7 @@ The codes of Appendix B are the core algorithm's.
 - The re-submission of an indeterminate payment no longer releases the nonce or the allowance when the rail answers "failed". The payment stays indeterminate until a verified rail extract resolves it, or a later idempotent retry answers "settled" and the receipt is recorded (`MUST-T12-4`).
 - A nonce that appears on more than one settled receipt of the issuer is reported as `duplicate-nonce` (`MUST-T10-21`). The check runs with the repeated-ref check, before the time sieve. Receipts that also share one ref are reported only as `duplicate-ref`.
 - The coverage statement in -06 said every requirement added in the posted series was covered red-then-green, with the reversal branch of `MUST-T12-4` as the one exception. That sentence was wrong: the -06 tree's re-submission path released a payment in doubt when the rail answered "failed".
-- Optional hybrid Ed25519 + ML-DSA-87 signatures are specified in {{CEDULON-PQ}}. An audit without a hybrid policy is unchanged. The four codes it adds follow the codes of this document.
+- Optional hybrid Ed25519 + ML-DSA-87 signatures are specified in {{CEDULON-PQ}}. An audit called without a policy argument, or with the classic policy, is unchanged. The four codes it adds follow the codes of this document.
 
 # Changes since -05 {#changes-05}
 
