@@ -103,10 +103,9 @@ function throwDataTooLarge(axis: string, count: number, max: number): never {
 /**
  * The hybrid audit takes data: plain objects (prototype `Object.prototype` or
  * `null`), arrays, and primitives, each member an own data property. No proxy,
- * accessor, function or other prototype is accepted, so no caller code runs
- * while the audit reads, and every value read is the value judged. JSON input
- * always passes. Symbol-keyed members are not read by the audit and only
- * need to be data.
+ * accessor, function, symbol key or other prototype is accepted, so no caller
+ * code runs while the audit reads, and every value read is the value judged.
+ * JSON input within the walk bounds always passes.
  */
 function isPlainData(root: unknown): boolean {
   const seen = new Set<object>();
@@ -131,7 +130,8 @@ function isPlainData(root: unknown): boolean {
     for (const key of Reflect.ownKeys(value)) {
       const desc = Object.getOwnPropertyDescriptor(value, key)!;
       if (!("value" in desc)) return false;
-      if (typeof key !== "string") continue;
+      // JSON has no symbol keys.
+      if (typeof key !== "string") return false;
       // A JSON array has indices and `length`, nothing named: a named member
       // could later be read by name without its PQ half being judged.
       if (array && key !== "length" && !isArrayIndex(key)) return false;
@@ -254,9 +254,9 @@ export function prepareHybridLayer(
   policy: HybridPolicy,
   assertBounds: (input: AuditInput) => void,
 ): HybridLayer {
-  if (!isRecord(input)) throw new TypeError("hybrid audit input is not an object");
   // Data first: after this check nothing the audit reads can run caller code.
   if (!isPlainData(input)) return malformed("input", "not-data");
+  if (!isRecord(input)) throw new TypeError("hybrid audit input is not an object");
   if (presentOnChain(input, "issuerTrust")) return malformed("issuerTrust", "hybrid-issuer-trust");
   if (presentOnChain(input, "profile")) return malformed("profile", "hybrid-profile");
   const receipts = memberList(input, "receipts");

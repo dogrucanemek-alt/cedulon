@@ -99,6 +99,23 @@ function assertLayerOmitsOverCap(input: unknown, config: HybridPolicyConfig, det
 }
 const HYBRID_HEX_MAX = 2 * CBOR_MAX_BYTES;
 
+/** A proxy whose handler counts every trap call of any kind. */
+function countingProxy<T extends object>(target: T): { proxy: T; traps: () => number } {
+  let calls = 0;
+  const handler = new Proxy(
+    {},
+    {
+      get(_handler, trap) {
+        return (...args: unknown[]) => {
+          calls += 1;
+          return (Reflect as unknown as Record<string, (...a: unknown[]) => unknown>)[String(trap)]!(...args);
+        };
+      },
+    },
+  ) as ProxyHandler<T>;
+  return { proxy: new Proxy(target, handler), traps: () => calls };
+}
+
 function assertNotData(report: AuditReport): void {
   assert.deepEqual(
     report.findings.map((finding) => [finding.code, finding.id, finding.detail]),
@@ -1697,6 +1714,13 @@ describe("hybrid audit corrections", () => {
       const report = auditClosed(input, opened.keys.policy);
       assert.equal(report.findings.some((finding) => finding.code.startsWith("pq-")), false);
       assert.equal(sameShape(report, classicPreserved(input, opened.keys.policy)), true);
+      const created = createHybridPolicy(opened.keys.policy);
+      if (!created.ok) assert.fail(created.code);
+      const layer = prepareHybridLayer(input, created.policy, () => {});
+      assert.equal(layer.ok, true);
+      if (!layer.ok) return;
+      // The record goes to the classic audit as presented, the same value.
+      assert.equal(layer.classic.inclusionReceipts?.[0], inclusionReceipts[0]);
     }
   });
 
@@ -2163,6 +2187,26 @@ describe("hybrid audit corrections", () => {
         ),
       );
     }
+    const named = Object.assign([], { note: "x" });
+    const symbolKeyed: unknown[] = [];
+    Object.defineProperty(symbolKeyed, Symbol("k"), { value: 1, enumerable: true });
+    for (const extra of [named, symbolKeyed]) {
+      assertNotData(auditClosed({ receipts: [opened.receipt], checkpoints: [], extra }, opened.keys.policy));
+    }
+  });
+
+  it("touches a proxy with no trap at all, at the root, as a list, in a list, or as an array root", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const root = countingProxy({ receipts: [opened.receipt], checkpoints: [opened.checkpoint] });
+    assertNotData(auditClosed(root.proxy, opened.keys.policy));
+    const asList = countingProxy({ length: 0 });
+    assertNotData(auditClosed({ receipts: asList.proxy, checkpoints: [opened.checkpoint] }, opened.keys.policy));
+    const inList = countingProxy({ ...opened.receipt });
+    assertNotData(auditClosed({ receipts: [inList.proxy], checkpoints: [] }, opened.keys.policy));
+    const arrayRoot = countingProxy([] as unknown[]);
+    assertNotData(auditClosed(arrayRoot.proxy, opened.keys.policy));
+    assert.deepEqual([root.traps(), asList.traps(), inList.traps(), arrayRoot.traps()], [0, 0, 0, 0]);
   });
 });
 
