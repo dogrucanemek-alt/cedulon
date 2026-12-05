@@ -42,3 +42,26 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run test:pre-release
       - run: npm run test:interop-scitt
+
+  pq:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+      - name: refuse root
+        run: |
+          test "$(id -u)" != "0"
+          echo "uid=$(id -u) user=$(id -un)"
+      - name: require Node 24.6 or newer
+        run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if (!(maj>24 || (maj===24 && min>=6))) { console.error(process.version); process.exit(1); }"
+      - run: npm ci --ignore-scripts
+      - run: npm run test:pq
+        env:
+          CEDULON_REQUIRE_PQ: "1"

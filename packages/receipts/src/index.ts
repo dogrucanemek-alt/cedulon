@@ -5,7 +5,9 @@ import {
   CTY_RECEIPT,
   asMap,
   asSigner,
+  assertHybridPayloadBound,
   cborMap,
+  createHybridPolicy,
   decodeCbor,
   decodeCoseSign1,
   encodeCbor,
@@ -13,7 +15,12 @@ import {
   mapGet,
   sameSpkiKey,
   signCoseSign1,
+  signPqCoseSign1,
   verifyCoseSign1,
+  verifyHybridEnvelope,
+  type HybridPolicy,
+  type HybridVerifyResult,
+  type PqSigner,
   type Signer,
 } from "@cedulon/cose";
 
@@ -259,6 +266,28 @@ export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: 
   }
 }
 
+/** Sign `payload`. Callers encode the claims once and pass those bytes. */
+function signedCoseReceipt(claims: SpendReceiptClaims, payload: Uint8Array, signer: Signer): SignedReceipt {
+  const cose = signCoseSign1(payload, signer, CTY_RECEIPT);
+  const msg = decodeCoseSign1(cose);
+  return {
+    claims,
+    signature: Buffer.from(msg.signature).toString("base64"),
+    publicKeyPem: signer.publicKeyPem,
+    encoding: "cose",
+    coseHex: Buffer.from(cose).toString("hex"),
+  };
+}
+
+function prepareReceipt(claims: SpendReceiptClaims, payload: Uint8Array, signer: Signer): SignedReceipt {
+  assertClaimConsistency(claims);
+  // Label -70009 is a CBOR uint; the deprecated JSON encoding has no such type.
+  if (!isUintClaim(claims.timestampMs)) {
+    throw new Error("malformed-timestampMs");
+  }
+  return signedCoseReceipt(claims, payload, signer);
+}
+
 export function signReceiptCose(
   claims: SpendReceiptClaims,
   privateKeyPem: string,
@@ -271,21 +300,10 @@ export function signReceiptCose(
   publicKeyPem?: string,
 ): SignedReceipt {
   const signer = asSigner(key, publicKeyPem);
-  assertClaimConsistency(claims);
-  // Label -70009 is a CBOR uint; the deprecated JSON encoding has no such type.
   if (!isUintClaim(claims.timestampMs)) {
     throw new Error("malformed-timestampMs");
   }
-  const payload = claimsToCbor(claims);
-  const cose = signCoseSign1(payload, signer, CTY_RECEIPT);
-  const msg = decodeCoseSign1(cose);
-  return {
-    claims,
-    signature: Buffer.from(msg.signature).toString("base64"),
-    publicKeyPem: signer.publicKeyPem,
-    encoding: "cose",
-    coseHex: Buffer.from(cose).toString("hex"),
-  };
+  return prepareReceipt(claims, claimsToCbor(claims), signer);
 }
 
 export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
@@ -598,6 +616,103 @@ export function makeDisputeBundle(input: {
     acceptanceCriteriaHash: input.acceptanceCriteriaHash,
     matchesAcceptance: deliveryHash === input.acceptanceCriteriaHash,
   };
+}
+
+export type { HybridVerifyResult } from "@cedulon/cose";
+
+/** Classic receipt plus the ML-DSA-87 COSE_Sign1 that binds its bytes. */
+export type HybridReceipt = {
+  hybrid: 1;
+  receipt: SignedReceipt;
+  pqCoseHex: string;
+};
+
+/**
+ * Sign the classic receipt, then the PQ half over those exact bytes.
+ * Returned only after both halves verify under the signers' public keys.
+ * A failure throws a named error and publishes nothing.
+ */
+export function signHybridReceipt(
+  claims: SpendReceiptClaims,
+  classicSigner: Signer,
+  pqSigner: PqSigner,
+): HybridReceipt {
+  const payload = claimsToCbor(claims);
+  assertHybridPayloadBound(payload);
+  const receipt = prepareReceipt(claims, payload, classicSigner);
+  if (!receipt.coseHex) {
+    throw new Error("pq-suite-mismatch");
+  }
+  const pq = signPqCoseSign1(hexToBytes(receipt.coseHex), pqSigner, CTY_RECEIPT);
+  const hybrid: HybridReceipt = {
+    hybrid: 1,
+    receipt,
+    pqCoseHex: Buffer.from(pq).toString("hex"),
+  };
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "signing-self-check",
+    receiptPairs: [{ ed25519Spki: classicSigner.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
+    checkpointPairs: [{ ed25519Spki: classicSigner.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
+  });
+  if (!created.ok) {
+    throw new Error(created.code);
+  }
+  const verified = verifyHybridReceipt(hybrid, created.policy);
+  if (!verified.ok) {
+    throw new Error("pq-signer-failed");
+  }
+  return hybrid;
+}
+
+/**
+ * Evidence verification of an object the caller has already parsed.
+ * Malformed input and a missing runtime return a result. The size, UTF-8,
+ * depth, and top-level shape checks apply to evidence presented as bytes
+ * or a file. TypeScript reads those bytes through `readPresentedJson`.
+ * A byte limit cannot apply to an object. Read a file through
+ * `readPresentedJson` before calling this function.
+ */
+export function verifyHybridReceipt(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
+  return verifyHybridEnvelope(evidence, policy, "receipt", (payload, nested) => receiptClaimsOk(payload, nested));
+}
+
+function receiptClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {
+  if (nested.encoding !== "cose") {
+    return { ok: false, code: "pq-suite-mismatch", detail: "receipt-encoding" };
+  }
+  const claims = nested.claims;
+  if (claims === null || typeof claims !== "object" || Array.isArray(claims)) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+  }
+  const presented = claims as SpendReceiptClaims;
+  if (presented.noManifest !== (presented.manifestHash === null)) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "no-manifest" };
+  }
+  const policyHash = hashClaimRefusal("policyHash", presented.policyHash);
+  if (policyHash) {
+    return { ok: false, code: "pq-suite-mismatch", detail: policyHash };
+  }
+  const manifest = hashClaimRefusal("manifestHash", presented.manifestHash, true);
+  if (manifest) {
+    return { ok: false, code: "pq-suite-mismatch", detail: manifest };
+  }
+  const prev = hashClaimRefusal("prevReceiptHash", presented.prevReceiptHash, true);
+  if (prev) {
+    return { ok: false, code: "pq-suite-mismatch", detail: prev };
+  }
+  try {
+    const decoded = claimsFromCbor(payload);
+    if (canonical(decoded) !== canonical(presented)) {
+      return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+    }
+    if (!isValidNonce(decoded.nonce)) {
+      return { ok: false, code: "pq-suite-mismatch", detail: "nonce-too-short" };
+    }
+  } catch {
+    return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+  }
+  return null;
 }
 
 export function verifyDisputeBundle(bundle: DisputeEvidenceBundle): boolean {

@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import {
   coseDecodeRefusalHex,
+  createHybridPolicy,
   decodeCoseSign1,
   decodeProtectedHeader,
   hexToBytes,
   kidFromPublicKeyPem,
   sameSpkiKey,
   toSpkiDer,
+  type HybridPolicyConfig,
 } from "@cedulon/cose";
 import {
   applyInclusionProof,
@@ -69,6 +71,7 @@ import {
   withIntentionalThrowScope,
 } from "./intentional-throw.ts";
 import { runWindows, type WindowInput, type WindowsInput, type WindowsReport } from "./windows.ts";
+import { prepareHybridLayer, type HybridAuditInput, type HybridFinding } from "./hybrid-audit.ts";
 
 export { DEFAULT_CLOCK_SKEW_MS };
 export {
@@ -79,7 +82,12 @@ export {
   type ReconciliationProfile,
 } from "./profile.ts";
 export { DECISION_PROFILE } from "./profiles/decision.ts";
-export { checkPresentedForm, type PresentedFormProblem } from "./presented-form.ts";
+export { checkHybridPresentedForm, checkPresentedForm, type PresentedFormProblem } from "./presented-form.ts";
+export {
+  HYBRID_AUDIT_HEX_BUDGET,
+  type HybridAuditInput,
+  type HybridInclusionReceipt,
+} from "./hybrid-audit.ts";
 
 export const FINDING_CODES = [
   "settlement-without-receipt",
@@ -140,6 +148,10 @@ export const FINDING_CODES = [
   "effect-mismatch",
   "effect-class-mismatch",
   "presented-object-malformed",
+  "pq-signature-missing",
+  "pq-signature-bad",
+  "pq-suite-mismatch",
+  "pq-unsupported-runtime",
 ] as const;
 
 export type FindingCode = (typeof FINDING_CODES)[number];
@@ -2027,8 +2039,108 @@ function expectedWindowState(start: unknown, end: unknown): "absent" | "valid" |
   return "valid";
 }
 
-export function audit(input: AuditInput): AuditReport {
-  return auditDetailed(input).report;
+function enumerableKeys(value: object): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (
+    let cur: object | null = value;
+    cur !== null && cur !== Object.prototype;
+    cur = Object.getPrototypeOf(cur) as object | null
+  ) {
+    for (const key of Object.keys(cur)) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+function isExactClassicPolicy(policy: unknown): policy is { mode: "classic" } {
+  if (policy === null || typeof policy !== "object" || Array.isArray(policy)) return false;
+  const mode = Object.getOwnPropertyDescriptor(policy, "mode");
+  if (mode === undefined || mode.enumerable !== true || mode.value !== "classic") return false;
+  const keys = enumerableKeys(policy);
+  return keys.length === 1 && keys[0] === "mode";
+}
+
+function refusedReport(finding: Finding): AuditReport {
+  const findings = [finding];
+  // The published guarantee sentence names the classic set. A hybrid runtime
+  // refusal is not in that sentence; it still leaves the report conditional.
+  const guarantee =
+    finding.code.startsWith("pq-") || reportGuarantee([], findings) === "conditional"
+      ? "conditional"
+      : "unconditional";
+  return {
+    ok: false,
+    findings,
+    warnings: [],
+    guarantee,
+    summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
+    counts: emptyAuditCounts(),
+  };
+}
+
+/**
+ * The classic report with the post-quantum findings in front. With no PQ
+ * finding the classic report is returned as it is: the hybrid audit of
+ * evidence whose every PQ half verifies is the classic audit of that evidence.
+ */
+function withHybridFindings(report: AuditReport, pq: HybridFinding[], submittedReceipts: number): AuditReport {
+  if (pq.length === 0) return report;
+  const findings: Finding[] = [...pq, ...report.findings];
+  return {
+    ...report,
+    ok: false,
+    findings,
+    guarantee: "conditional",
+    summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
+    counts: { ...report.counts, receipts: { ...report.counts.receipts, submitted: submittedReceipts } },
+  };
+}
+
+/**
+ * A thin layer over the classic audit. The hybrid layer judges only the
+ * post-quantum half of each object, hands the classic object of every accepted
+ * one to the classic audit pinned to the policy's Ed25519 keys, leaves the
+ * refused ones out, and puts its findings in front of the classic report.
+ */
+function runHybridAudit(input: unknown, policy: unknown): AuditReport {
+  const created = createHybridPolicy(policy as HybridPolicyConfig);
+  if (!created.ok) {
+    if (created.code === "hybrid-pin-invalid") {
+      return refusedReport({ code: "trust-key-unreadable", id: "issuer", detail: "hybrid-pin-invalid" });
+    }
+    if (created.code === "pq-unsupported-runtime") {
+      return refusedReport({ code: "pq-unsupported-runtime", id: "runtime", detail: "pq-unsupported-runtime" });
+    }
+    return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
+  }
+  const layer = prepareHybridLayer(input, created.policy, assertAuditBounds);
+  if (!layer.ok) return refusedReport(layer.finding);
+  return withHybridFindings(auditDetailed(layer.classic).report, layer.findings, layer.submittedReceipts);
+}
+
+/**
+ * Classic evidence stays on the one-argument call, or on `{ mode: "classic" }`.
+ * A hybrid window passes `HybridPolicyConfig`. Any other policy fails closed.
+ * `auditWindows`, MCP, x402 and the CLI keep the classic entry.
+ */
+export function audit(input: HybridAuditInput, policy: HybridPolicyConfig): AuditReport;
+export function audit(input: AuditInput, policy?: { mode: "classic" }): AuditReport;
+export function audit(input: AuditInput | HybridAuditInput, policy?: unknown): AuditReport {
+  if (policy !== undefined && !isExactClassicPolicy(policy)) {
+    return withIntentionalThrowScope(() => {
+      try {
+        return runHybridAudit(input, policy);
+      } catch (err) {
+        if (isIntentionalThrow(err)) throw err;
+        return safetyNetReport();
+      }
+    });
+  }
+  return auditDetailed(input as AuditInput).report;
 }
 
 /**

@@ -10,6 +10,10 @@ const claims = buildCheckpointClaims(1, receipts, startMs, endMs, null);
 const checkpoint = signCheckpoint(claims, privateKeyPem, publicKeyPem);
 ```
 
+`signHybridCheckpoint` / `verifyHybridCheckpoint` add an ML-DSA-87 COSE_Sign1
+over those same classic bytes. `checkpointHash` remains SHA-256 of the classic
+`coseHex`. Inclusion proofs are unchanged and do not cover `pqCoseHex`.
+
 ## Inclusion receipts
 
 New receipts from `MemoryTransparencyService.register` use the RFC 9162

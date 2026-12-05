@@ -161,7 +161,11 @@
             "effect-against-refusal",
             "effect-mismatch",
             "effect-class-mismatch",
-            "presented-object-malformed"
+            "presented-object-malformed",
+            "pq-signature-missing",
+            "pq-signature-bad",
+            "pq-suite-mismatch",
+            "pq-unsupported-runtime"
           ]
         },
         "id": { "type": "string", "minLength": 1 },
