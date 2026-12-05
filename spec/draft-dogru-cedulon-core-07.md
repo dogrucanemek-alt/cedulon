@@ -3569,7 +3569,7 @@ The codes of Appendix B are the core algorithm's.
 - The escrow actor and an x402 STARK proof are not profile fields of the objects this document defines. A rail MAY still add a carrier-specific member inside the signed extract, including `escrowActor` on the body and `starkProof` on a row.
 - Durable T12 applies when persistence is enabled.
 - Hosted Linux and macOS refuse to run as root; the Windows workflow does not check that; the 1086 figure is commit 068861e.
-- The posted series is not all in 0.9.0; private packages sit beside the nine public packages at 0.18.0 on npm.
+- The posted series is not all in 0.9.0; private packages sit beside the nine public packages at 0.19.0 on npm.
 - Appendix A's `policyHash` is SHA-256 of the raw ASCII string, and the key is the RFC 8032 Section 7.1 TEST 1 seed.
 - The countersignature is a separate Sign1, not RFC 9338 label 11 or label 12.
 - The one-to-one comparison reads no amount as a number.
@@ -3670,9 +3670,7 @@ Coverage:
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
-  draft-dogru-cedulon-checkpoint-02. That Internet-Draft is not in the
-  IETF archive. The two drafts are submitted together, and this
-  revision does not claim that post.
+  draft-dogru-cedulon-checkpoint-02, which is in the IETF archive.
 
 Licensing:
 : Apache-2.0.
@@ -3696,13 +3694,13 @@ ought to announce.
 Note on distribution: the posted series {{CEDULON-DT}} is not all in
 the packages at version 0.9.0. That series itself places the extended
 `MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
-and the nine workspace packages are prepared at 0.19.0 as this
+and the nine workspace packages are prepared at 0.20.0 as this
 revision is written and are not a published npm release; npm serves
-those nine at 0.18.0. Private packages
+those nine at 0.19.0. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those nine
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: every behaviour the 0.19.0 section of
+working tree, with one limit: every behaviour the 0.20.0 section of
 the companion repository's `docs/UPGRADING.md` lists is in this
 working tree and in no published version yet. That section is the
 list. This sentence does not repeat it.
@@ -3787,7 +3785,7 @@ Coverage:
   rail, and the body does not move money.
 
 Version compatibility:
-: Verax 0.9.0 depends on `@cedulon/*` 0.16.0. Those packages are
+: Verax 0.11.0 depends on `@cedulon/*` 0.16.0. Those packages are
   not claimed to implement a posted revision: 0.14.0, 0.15.0 and
   0.16.0 each changed verifier behaviour after draft-dogru-cedulon-09
   was posted, as the upgrade notes of the Cedulon repository record,
@@ -3809,7 +3807,7 @@ Contact:
 
 URL:
 : <https://github.com/verax-ai/verax>. The packages `@verax-ai/body`,
-  `@verax-ai/proxy` and `@verax-ai/inventory` are on npm at 0.9.0
+  `@verax-ai/proxy` and `@verax-ai/inventory` are on npm at 0.11.0
   (<https://www.npmjs.com/package/@verax-ai/body>,
   <https://www.npmjs.com/package/@verax-ai/proxy>,
   <https://www.npmjs.com/package/@verax-ai/inventory>). The MCP

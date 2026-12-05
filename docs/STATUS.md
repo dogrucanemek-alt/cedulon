@@ -52,6 +52,61 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.20.0` is prepared in this tree and is not a published npm release; the tag
+publishes it, and this paragraph is brought up to what was published once the
+registry answers. `CedulonSession.retryIndeterminate` keeps an indeterminate
+payment indeterminate when an idempotent rail answers "failed": the journal
+stays `indeterminate`, the reason is `rail-failed-unverified`, and the nonce
+and the allowance are not returned. A first `submitExternal` that the rail
+answers "failed" before the record is lost still returns the reserve
+(`rail-failed`); that payment never became indeterminate. The payment leaves
+`indeterminate` when a later idempotent retry answers "settled" and the
+receipt is recorded, or when `resolveIndeterminate` accepts a rail extract
+that verifies under the supplied rail key. A row named `x402-<nonce>` whose
+amount and currency match records the receipt when the extract window covers
+at least one submission since the reserve, including when a later failed
+retry sits outside that window. A row timestamped before a later reservation
+of the same nonce is `evidence-mismatch` and leaves the payment
+indeterminate; a first use of the nonce can settle on a named row
+timestamped before the reserve. Absence of the name releases the reserve
+only when the window covers every submission since the reserve; a window
+that does not is `window-not-covering`. `audit` and `auditWindows` report
+`duplicate-nonce` when one nonce is on more than one settled
+receipt and those receipts do not all carry the same non-null ref. The
+window check runs with the repeated-ref check, before the time sieve, so a
+pair outside the extract window is still reported. Under a usable issuer pin
+it fails the audit; with no usable issuer pin it is a warning and does not
+by itself fail the audit. A clash inside one window of a run is that
+window's finding. A clash whose settled receipts sit in more than one window
+is one finding on the run, and the window reports do not repeat it. Receipts
+that share one non-null ref are reported only as `duplicate-ref`, including
+across windows when the settlement-row check has not already named that ref.
+Hybrid Ed25519 and ML-DSA-87 signatures are opt-in. The entry points are
+`createHybridPolicy`, `pemPqSigner`, `signPqCoseSign1` and
+`verifyHybridEnvelope` in `@cedulon/cose`, `signHybridReceipt` and
+`verifyHybridReceipt` in `@cedulon/receipts`, `signHybridCheckpoint` and
+`verifyHybridCheckpoint` in `@cedulon/checkpoint`, and `audit` called with a
+hybrid policy plus `checkHybridPresentedForm` in `@cedulon/audit`. `audit`
+with no policy argument, or with `{ mode: "classic" }`, is unchanged.
+`auditWindows` takes no hybrid policy. The MCP server and the demo CLI call
+`audit` with one argument. The x402 adapter does not call `audit`.
+`verifyCoseSign1` stays Ed25519. `verifyReceipt` and `verifyCheckpoint` are
+not the hybrid entry points. The four codes appended after
+`presented-object-malformed` are `pq-signature-missing`, `pq-signature-bad`,
+`pq-suite-mismatch` and `pq-unsupported-runtime`. The finding-object version
+stays 1. A report that contains one of those four is not successful, and its
+guarantee is conditional. `docs/UPGRADING.md` describes each change in its
+own paragraph. The launchers `cedulon` and `cedulon-mcp` move to 1.7.0 and
+depend on `^0.20.0`. `release.yml` publishes the nine `@cedulon/*` packages
+and does not publish the launchers; 1.7.0 is a separate publish. A `^0.19.0`
+range does not accept 0.20.0, so 1.6.0 keeps installing 0.19.0. Unchanged, and named
+here because the gate reads this version's own paragraph: `audit()` reports
+`manifest-terms-mismatch` with the split 0.6.0 introduced, where with a usable issuer pin the departure is a
+finding that fails the audit, and without a pin the same departure is a
+warning that does not by itself fail it; and `requestHash` is still the
+SHA-256 of the six-field canonical document in lowercase hex, the digest the
+posted core-04 names in Section 9 (MUST-T6-1).
+
 `0.19.0` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `b0ef2d8`, and it is what an
 installed package now answers. Measured from the published packages rather
@@ -986,7 +1041,7 @@ window. `@cedulon/x402-adapter` is used for its types; there is no
 live x402 rail.
 
 The packages `@verax-ai/body`, `@verax-ai/proxy` and
-`@verax-ai/inventory` are on npm at 0.9.0
+`@verax-ai/inventory` are on npm at 0.11.0
 (<https://www.npmjs.com/package/@verax-ai/body>,
 <https://www.npmjs.com/package/@verax-ai/proxy>,
 <https://www.npmjs.com/package/@verax-ai/inventory>). The MCP
@@ -1004,7 +1059,7 @@ one amount. A tenant boundary has not been exercised with two live
 customers. License: Apache-2.0. Contact: the author of
 draft-dogru-cedulon.
 
-Version compatibility: Verax 0.9.0 depends on `@cedulon/*` 0.16.0.
+Version compatibility: Verax 0.11.0 depends on `@cedulon/*` 0.16.0.
 Those packages are not claimed to implement a posted revision: 0.14.0,
 0.15.0 and 0.16.0 each changed verifier behaviour after
 draft-dogru-cedulon-09 was posted, as `docs/UPGRADING.md` records, and

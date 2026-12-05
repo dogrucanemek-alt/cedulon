@@ -895,7 +895,6 @@ describe("crlf-guard", () => {
     }
     for (const expected of [
       "draft-dogru-cedulon-core-07.md",
-      "draft-dogru-cedulon-checkpoint-02.md",
       "draft-dogru-cedulon-resolution-00.md",
       "draft-dogru-cedulon-10.md",
     ]) {
@@ -906,6 +905,7 @@ describe("crlf-guard", () => {
     }
     for (const posted of [
       "draft-dogru-cedulon-checkpoint-01.md",
+      "draft-dogru-cedulon-checkpoint-02.md",
       "draft-dogru-cedulon-threats-00.md",
       "draft-dogru-cedulon-core-05.md",
       "draft-dogru-cedulon-decision-profile-04.md",

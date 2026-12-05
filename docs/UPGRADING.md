@@ -4,6 +4,102 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## 0.20.0: a failed re-submission stays indeterminate, a repeated nonce is named, and hybrid signatures are opt-in
+
+These changes came out of a payment the issuer cannot see completed, a nonce
+used on more than one settled receipt, and an optional second signature.
+They change what `retryIndeterminate` does when the rail answers "failed",
+what `audit` and `auditWindows` report for a repeated nonce, and what
+`audit` reports when it is called with a hybrid policy. An audit called
+without a policy argument, or with `{ mode: "classic" }`, is unchanged.
+Each paragraph below describes one change.
+
+`CedulonSession.retryIndeterminate`, on a rail with `idempotentSubmit`
+true, no longer treats a `"failed"` answer as authenticated evidence.
+0.19.0 released the nonce and the allowance and journalled `failed`, with
+reason `rail-failed`. This tree leaves the payment `indeterminate`, writes
+no `failed` row, and returns `rail-failed-unverified`. The nonce stays
+reserved, so a later `spend` of it is `replay-nonce`, and an amount that
+fits only if that reserve had been returned is still refused. A second
+session opened on the same state file sees the same phase, nonce and
+allowance. A first `submitExternal` that the rail answers `"failed"` before
+the record is lost is still `rail-failed` and still returns the reserve;
+that payment never became indeterminate (`MUST-T12-4` is the re-submission).
+
+The payment leaves `indeterminate` in two ways. An idempotent retry that
+answers `"settled"` records the receipt. `resolveIndeterminate` accepts a
+rail extract only when that extract verifies under the supplied rail key;
+anything else is `evidence-unverified` and the journal is unchanged. A row
+named `x402-<nonce>` whose amount and currency match records the receipt
+when the window covers at least one submission since the reserve, including
+a later failed retry that sits outside the window, so the earlier row is
+not hidden. A row timestamped before a later reservation of the same nonce
+does not qualify: the result is `evidence-mismatch`, the journal is
+unchanged, and the reserve stays. A first use of the nonce can settle on a
+named row timestamped before the reserve. Absence of the name releases the
+reserve and journals `failed` only when the window covers every submission
+since the reserve. A window that covers only the failed retry, and has no
+row, is `window-not-covering` and the payment stays indeterminate.
+
+`audit` reports `duplicate-nonce` when one nonce is on more
+than one settled receipt and those receipts do not all carry the same
+non-null ref. Two settled receipts with null refs are `duplicate-nonce`.
+Three settled receipts whose refs are not all the same ref are
+`duplicate-nonce`. The check runs with the repeated-ref check, on the
+receipts a usable issuer pin accepts, or on the submitted set when no
+usable pin is held, and it runs before the time sieve: a pair outside the
+extract window is still reported. Under a usable issuer pin the finding
+fails the audit. With no usable issuer pin the same clash is a warning
+(`severity` `warn`) and does not by itself fail the audit. `auditWindows`
+keeps a clash inside one window on that window. A clash whose settled
+receipts sit in more than one window is one finding on the run, and the
+window reports do not repeat it. When every receipt in the nonce group
+carries the same non-null ref, `duplicate-ref` is the report and
+`duplicate-nonce` is not added. The same run-level rule reports a receipt
+ref shared across windows as `duplicate-ref` when the settlement-row check
+has not already named that ref. Under a usable issuer pin that code fails
+the run; with no usable issuer pin it is a warning on the run.
+
+Hybrid Ed25519 and ML-DSA-87 signatures are opt-in. `createHybridPolicy`,
+`pemPqSigner`, `signPqCoseSign1` and `verifyHybridEnvelope` are the
+`@cedulon/cose` entry points. `verifyCoseSign1` stays Ed25519 and returns
+false for algorithm -50. `signHybridReceipt` and `verifyHybridReceipt` are
+the `@cedulon/receipts` entry points; `verifyReceipt`, `receiptHash`,
+`publicAnchorEncoding` and `scittAnchorStub` still cover only the classic
+COSE bytes. `signHybridCheckpoint` and `verifyHybridCheckpoint` are the
+`@cedulon/checkpoint` entry points; `checkpointHash` remains SHA-256 of the
+classic `coseHex`, and inclusion proofs do not cover `pqCoseHex`. `audit`
+takes a hybrid policy as its second argument. `checkHybridPresentedForm`
+walks the wrapper. `audit` with no policy argument, or with
+`{ mode: "classic" }`, is the classic audit. `auditWindows` takes no hybrid
+policy. The MCP server and the demo CLI call `audit` with one argument. The
+x402 adapter does not call `audit`. The four codes appended after
+`presented-object-malformed`, in that order, are `pq-signature-missing`,
+`pq-signature-bad`, `pq-suite-mismatch` and `pq-unsupported-runtime`. The
+finding-object version stays 1. A report that contains one of them is not
+successful, and its guarantee is conditional. A policy whose pins do not
+read is `trust-key-unreadable` with detail `hybrid-pin-invalid`. A policy
+argument that is not a hybrid policy and not the classic policy is
+`presented-object-malformed` with detail `hybrid-policy-invalid`. A process
+that cannot verify ML-DSA-87 returns `pq-unsupported-runtime` and does not
+read the evidence. A PQ half that names no configured pair is
+`issuer-key-mismatch`, which is a code of the classic audit, not a fifth
+appended code.
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.7.0 and depend on
+`^0.20.0`. `release.yml` publishes the nine `@cedulon/*` packages and does
+not publish the launchers; 1.7.0 is a separate publish, and 1.6.0 stays on
+the `0.19.x` range. A `^0.19.0` range does not accept 0.20.0, so 1.6.0 keeps
+installing 0.19.0.
+
+Unchanged, and repeated here because the gate reads each version's own
+section: `audit()` reports `manifest-terms-mismatch` with the split 0.6.0
+introduced, where with a usable issuer pin the departure is a finding that
+fails the audit, and without a pin the same departure is a warning that
+does not by itself fail it; and `requestHash` is still the SHA-256 of the
+six-field canonical document in lowercase hex, the digest the posted core-04
+names in Section 9 (MUST-T6-1).
+
 ## 0.19.0: attested counts follow a usable pin, an unpinned witness warns, and a null rail ref is its own finding
 
 These changes came out of separating what a usable issuer pin attests from
