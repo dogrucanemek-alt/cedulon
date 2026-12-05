@@ -206,8 +206,8 @@ HashML-DSA is not this signature.
 
 ## Evidence checks
 
-The TypeScript verifier requires the object `createHybridPolicy`
-returns. A plain object, including one whose fields would be a valid
+The TypeScript verifier requires the `HybridPolicy` that a successful
+`createHybridPolicy` call returns in its `policy` member. A plain object, including one whose fields would be a valid
 configuration, is `hybrid-policy-invalid` with detail `policy`, and
 the verification probe of {{probe}} does not run. After that object
 and that probe, the checks below run in this order. A failure returns
@@ -324,7 +324,10 @@ other own enumerable string key is `hybrid-policy-invalid` with
 detail `config-shape`. A non-enumerable key or a symbol key is not
 that check.
 
-The checks run in this order. A failure returns at that step.
+For a configuration of plain data, the checks run in this order and a
+failure returns at that step. A property getter that throws is outside
+this order: its exception propagates out of `createHybridPolicy` as
+thrown.
 
 1. A value that is not an object, a `mode` that is not an own property
    or is other than `hybrid` (including `pq-only`), or an `issuerId`
@@ -482,9 +485,11 @@ does not take pins, so it runs where ML-DSA-87 verification does not.
 
 # Runtime probe {#probe}
 
-Verification and signing each run one capability probe per process.
-The result is cached, whether it succeeded or failed. A later call in
-that process does not probe again.
+In the TypeScript implementation, verification and signing each run
+one capability probe per loaded instance of the module. The result is
+cached, whether it succeeded or failed, and a later call through that
+instance does not probe again. The Go runner does not probe; it
+verifies the signatures directly.
 
 The verification probe uses the ML-DSA-87 public key, message, and
 signature compiled into the implementation. It does not read a fixture

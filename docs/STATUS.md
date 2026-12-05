@@ -54,73 +54,18 @@ official MCP SDK.
 
 `0.20.0` is prepared in this tree and is not a published npm release. A push
 of a `v*` tag starts the publish job in `release.yml`. `npm publish` runs
-after the tag matches the version of every package under `packages/` and `npm run test:pre-release`
-succeeds, and this paragraph is brought up to what was published once the
-registry answers. `CedulonSession.retryIndeterminate` keeps an indeterminate
-payment indeterminate when an idempotent rail answers "failed": the journal
-stays `indeterminate`, the reason is `rail-failed-unverified`, and the nonce
-and the allowance are not returned. A first `submitExternal` that the rail
-answers "failed" before the record is lost still returns the reserve
-(`rail-failed`); that payment never became indeterminate. The payment leaves
-`indeterminate` when a later idempotent retry answers "settled" and the
-receipt is recorded, or when `resolveIndeterminate` verifies a rail extract
-under a `railKeyPem` that is a non-empty string. Evidence that is not an
-object, a missing extract, or a `railKeyPem` that is not a non-empty string
-is `evidence-unverified` at run time; the journal is unchanged and the
-reserve stays. The row compared is the first settlement whose ref is
-`x402-<nonce>` and which passes the time condition. Amount and currency are
-read from that row, and a later row does not repair them. The time condition
-applies when the nonce has an earlier reservation: the timestamp is not
-before that reserve. A row from the earlier reservation is skipped when a
-later row of the same name passes, and that later row can settle the
-payment. When an earlier reservation exists and a row carries the name but
-none passes, the result is `evidence-mismatch` and the payment stays
-indeterminate. A first use of the nonce can settle on a named row
-timestamped before the reserve. Absence of the name releases the reserve
-only when the window covers every submission since the reserve; a window
-that does not is `window-not-covering`. `audit` and `auditWindows` report
-`duplicate-nonce` when one nonce is on more than one settled
-receipt and those receipts do not all carry the same non-null ref. With a
-usable issuer pin the check runs on the settled receipts that pin accepts,
-decision records excluded. With no usable pin it runs on the receipts that
-are not refused by name, decision records excluded, not on the raw submitted
-set. The time filter is computed first; the ref and nonce checks then run
-on the set that was not passed through that filter, so a pair outside the
-extract window is still reported. Under a usable issuer pin it fails the
-audit; with no usable issuer pin it is a warning and does not by itself fail
-the audit. A clash whose settled receipts all sit in one window is that
-window's finding. A clash whose settled receipts sit in more than one window
-is a finding on the run, and the run check does not remove a window finding,
-so the same nonce can be reported at both levels. `duplicate-nonce` is
-omitted only when every receipt in the nonce group carries the same non-null
-ref; that group is `duplicate-ref`. When two receipts share a ref and another
-receipt in the group carries a different ref or null, both codes are
-reported. A ref shared across windows is `duplicate-ref` on the run when the
-settlement-row check has not already named that ref.
-Hybrid Ed25519 and ML-DSA-87 signatures are opt-in. The entry points are
-`createHybridPolicy`, `pemPqSigner`, `signPqCoseSign1` and
-`verifyHybridEnvelope` in `@cedulon/cose`, `signHybridReceipt` and
-`verifyHybridReceipt` in `@cedulon/receipts`, `signHybridCheckpoint` and
-`verifyHybridCheckpoint` in `@cedulon/checkpoint`, and `audit` called with a
-hybrid policy plus `checkHybridPresentedForm` in `@cedulon/audit`. The hybrid profile changes nothing for an audit called with no policy
-argument or with `{ mode: "classic" }`; that audit, like every audit in
-0.20.0, can report `duplicate-nonce`.
-`auditWindows` takes no hybrid policy. The MCP server and the demo CLI call
-`audit` with one argument. The x402 adapter does not call `audit`.
-`verifyCoseSign1` stays Ed25519. `verifyReceipt` and `verifyCheckpoint` are
-not the hybrid entry points. The four codes appended after
-`presented-object-malformed` are `pq-signature-missing`, `pq-signature-bad`,
-`pq-suite-mismatch` and `pq-unsupported-runtime`. The finding-object version
-stays 1. A report that contains one of those four is not successful, and its
-guarantee is conditional. `pq-unsupported-runtime` is the verification
-probe failing after the policy shape and the pin-text checks have passed, and that
-refusal does not read the evidence. `docs/UPGRADING.md` describes each
-change in its own paragraph. The launchers `cedulon` and `cedulon-mcp` move
-to 1.7.0 and depend on `^0.20.0`. `release.yml` publishes the nine
-`@cedulon/*` packages and does not publish the launchers; 1.7.0 is a
-separate publish. The 1.6.0 launchers depend on `^0.19.0`. That range does
-not accept 0.20.0. It accepts a compatible 0.19.x and is not pinned to
-0.19.0.
+only after the checks in that workflow pass, and this paragraph is brought up to what was published once the
+registry answers. The changes since 0.19.0 are listed in the 0.20.0
+section of `docs/UPGRADING.md`. In short: a failed
+re-submission keeps an indeterminate payment indeterminate (`MUST-T12-4`),
+`resolveIndeterminate` accepts only a rail extract that verifies under the
+supplied rail key, `duplicate-nonce` is a new finding, and hybrid Ed25519
+and ML-DSA-87 signatures are opt-in. An audit called with no policy
+argument or with `{ mode: "classic" }` does not use the hybrid layer.
+The launchers `cedulon` and `cedulon-mcp` move to 1.7.0 and depend on
+`^0.20.0`. `release.yml` publishes the nine `@cedulon/*` packages and
+does not publish the launchers; 1.7.0 is a separate publish. The 1.6.0
+launchers depend on `^0.19.0`, which does not accept 0.20.0.
 
 `0.19.0` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `b0ef2d8`, and it is what an

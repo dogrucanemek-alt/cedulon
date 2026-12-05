@@ -29,32 +29,27 @@ the record is lost is still `rail-failed` and still returns the reserve;
 that payment never became indeterminate (`MUST-T12-4` is the re-submission).
 
 The payment leaves `indeterminate` in two ways. An idempotent retry that
-answers `"settled"` records the receipt. `resolveIndeterminate` verifies a
-rail extract only when `railKeyPem` is a non-empty string and the extract
-verifies under that key. Evidence that is not an object, an extract that
-is missing, or a `railKeyPem` that is not a non-empty string is
-`evidence-unverified` before that check; the journal is unchanged and the
-reserve stays. Evidence is read once and the extract is copied, so the
-key checked is the key used and the body verified is the body read; an
-input that cannot be copied as data is `evidence-unverified`. When there
-is a compared row as described next, the extract window (start included, end excluded) must
-cover at least one submission since the reserve, or the result is
-`window-not-covering` before amount and currency are compared. The row
-compared is the first settlement whose ref is
-`x402-<nonce>` and which passes the time condition, and amount and
-currency are read from that row. A later row does not repair a mismatch
-on it. The time condition applies when this nonce has an earlier
-reservation: the timestamp is not before that reserve. A row from the
-earlier reservation is skipped when a later row of the same name passes,
-and that later row can settle the payment. When an earlier reservation
-exists and a row carries the name but none passes the time condition, the
-result is `evidence-mismatch`, the journal is unchanged, and the reserve
-stays. A first use of the nonce has no time condition, so a named row
-timestamped before the reserve can settle it. Absence of the name
-releases the reserve and journals `failed` only when the window covers
-every submission since the reserve. A window that covers only the failed
-retry, and has no row, is `window-not-covering` and the payment stays
-indeterminate.
+answers `"settled"` records the receipt. `resolveIndeterminate` uses a
+rail extract only when it verifies under `railKeyPem`, a non-empty
+string. Any other evidence, including evidence that cannot be copied as
+data, is `evidence-unverified`, and the journal and the reserve are
+unchanged. The evidence is read once and the extract is copied, so the
+key checked is the key used and the body verified is the body read.
+
+The rows of that extract are then read against the latest reservation
+of the nonce. When the nonce was reserved before, only a row timestamped
+at or after the latest reservation counts, with no clock-skew allowance;
+a first use has no time rule. The compared row is the first one named
+`x402-<nonce>` that counts. With a compared row, the extract window
+(start included, end excluded) must cover at least one submission since
+the latest reservation, or the result is `window-not-covering`; then its
+amount and currency must match, or the result is `evidence-mismatch`. A
+later row does not repair a mismatch. When rows carry the name and none
+counts, the result is `evidence-mismatch`. With no row named, the reserve
+is released and `failed` journalled only when the window covers every
+submission since the latest reservation; otherwise the result is
+`window-not-covering`. `tests/t12-4-retry.test.ts` holds each of these
+cases.
 
 `audit` reports `duplicate-nonce` when one nonce is on more than one
 settled receipt and those receipts do not all carry the same non-null
@@ -76,7 +71,8 @@ does not by itself fail the audit. `auditWindows` reports a clash whose
 settled receipts all sit in one window on that window. A clash whose
 settled receipts sit in more than one window is a finding on the run.
 The run check does not remove a window finding, so the same nonce can be
-reported at both levels. A receipt ref shared across windows is
+reported at both levels. Settled receipts in different windows that
+carry the same non-null ref, and are in the set the check compares, are
 `duplicate-ref` on the run when the settlement-row check has not already
 named that ref. Under a usable issuer pin that code fails the run; with
 no usable issuer pin it is a warning on the run.
