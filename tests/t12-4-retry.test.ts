@@ -428,6 +428,7 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     const journalBefore = session.journal.length;
     const out = session.resolveIndeterminate(n, evidence, NOW + 1);
     assertReserveKept(session, n, out, journalBefore);
+    assert.equal(reads, 1, "the rail key is read once");
   });
 
   it("the extract body that is used is the body that was verified", (t) => {
@@ -469,5 +470,6 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     assert.equal(foldedPhase(session, n), "indeterminate");
     assert.equal(session.engine.store.usedNonces.has(n), true);
     assert.equal(session.journal.length, journalBefore);
+    assert.equal(reads, 1, "the extract body is read once");
   });
 });
