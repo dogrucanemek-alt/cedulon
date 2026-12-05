@@ -52,14 +52,14 @@ export const CORE00_FAMILY_NAMES = ["checkpoint", "core", "threats"] as const;
  * revision; the `-00` family is the MUST-T identity inventory.
  * `resolution` is neither. It closes a Decision Profile deferral,
  * records no media type, and defines `MUST-RS-<n>` identities in the
- * same family as `MUST-DP-<n>`. `pq-hybrid` is the hybrid signature
- * profile. It registers no media type and has no archive text.
- * `companionDraftPaths` would otherwise treat either file as a
- * companion the day it landed, and the README/posted-revision gate
- * would demand a `.txt` that means posted. The filename stays; this
- * list is the classification.
+ * same family as `MUST-DP-<n>`. `companionDraftPaths` would otherwise
+ * treat the file as a companion the day it landed, and the
+ * README/posted-revision gate would demand a `.txt` that means posted.
+ * The filename stays; this list is the classification. `pq-hybrid`
+ * was listed here until its -00 was posted; it is now a companion with
+ * its archive text beside it.
  */
-export const SIDE_DRAFT_NAMES = ["pq-hybrid", "resolution"] as const;
+export const SIDE_DRAFT_NAMES = ["resolution"] as const;
 
 /**
  * The newest revision of each companion document beside the numbered core
