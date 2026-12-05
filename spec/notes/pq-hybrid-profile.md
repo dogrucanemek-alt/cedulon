@@ -185,8 +185,11 @@ is verified once per policy. The classic object of an accepted wrapper goes,
 by reference, to the classic audit pinned to the policy's Ed25519 keys. A
 refused object is left out, with one PQ finding. The classic audit then
 answers every classic question as it does without a policy, so for data
-whose every PQ half verifies the hybrid report is the classic report. The two
-exceptions are an empty submission and the bounds: the hex budget below,
+whose every PQ half verifies the hybrid report is the classic report. The
+exceptions are an empty submission; `receipts` or `checkpoints` that is not
+a list, which is `presented-object-malformed` with detail `not-array` under
+its own name where the classic audit gives its generic input failure (both
+fail); and the bounds: the hex budget below,
 and the data walk, where an object or array nested deeper than 256
 levels, more than 4,000,000 objects, or an array longer than 4,000,000 entries throws `audit-too-large`
 on the `hybrid-depth`, `hybrid-objects` or `hybrid-array-length` axis
