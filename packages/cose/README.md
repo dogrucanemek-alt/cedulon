@@ -16,7 +16,7 @@ ML-DSA-87 is a second, untagged COSE_Sign1. `verifyCoseSign1` stays Ed25519
 The PQ protected header carries the text label `cedulon-pair`; the Ed25519
 header does not. The capability probe is not an environment variable. A test
 process may call `setPqProbeFaultForTests` before the first probe. See
-`spec/notes/pq-hybrid-profile.md`.
+`spec/draft-dogru-cedulon-pq-hybrid-00.md`.
 
 ```ts
 import { createHybridPolicy, pemPqSigner, signPqCoseSign1, COSE_ALG_ML_DSA_87 } from "@cedulon/cose";

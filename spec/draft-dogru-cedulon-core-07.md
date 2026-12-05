@@ -75,6 +75,15 @@ informative:
     seriesinfo:
       Internet-Draft: draft-dogru-cedulon-threats-00
     target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-threats/00/
+  CEDULON-PQ:
+    title: "Hybrid Ed25519 and ML-DSA-87 Signatures for Cedulon Receipts and Checkpoints"
+    author:
+      - ins: E. C. Dogru
+        name: Emek Can Dogru
+    date: 2026
+    seriesinfo:
+      Internet-Draft: draft-dogru-cedulon-pq-hybrid-00
+    target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-pq-hybrid/00/
   KUEHLEWIND-AUDIT:
     title: "An Architecture for Auditing AI Agent Delegation and Interactions"
     author:
@@ -2988,6 +2997,7 @@ Narrative: {{CEDULON-THREATS}}.
 
 A party alters a receipt, invents a receipt, or denies a real spend.
 Receipts are signed; verification covers the signed bytes; a hash chain links them.
+Ed25519 offers no protection against a cryptographically relevant quantum computer, and {{CEDULON-PQ}} adds an ML-DSA-87 signature alongside it.
 Narrative: {{CEDULON-THREATS}}.
 
 | ID | Requirement |
@@ -3520,6 +3530,7 @@ The codes of Appendix B are the core algorithm's.
 - The re-submission of an indeterminate payment no longer releases the nonce or the allowance when the rail answers "failed". The payment stays indeterminate until a verified rail extract resolves it, or a later idempotent retry answers "settled" and the receipt is recorded (`MUST-T12-4`).
 - A nonce that appears on more than one settled receipt of the issuer is reported as `duplicate-nonce` (`MUST-T10-21`). The check runs with the repeated-ref check, before the time sieve. Receipts that also share one ref are reported only as `duplicate-ref`.
 - The coverage statement in -06 said every requirement added in the posted series was covered red-then-green, with the reversal branch of `MUST-T12-4` as the one exception. That sentence was wrong: the -06 tree's re-submission path released a payment in doubt when the rail answered "failed".
+- Optional hybrid Ed25519 + ML-DSA-87 signatures are specified in {{CEDULON-PQ}}. An audit without a hybrid policy is unchanged. The four codes it adds follow the codes of this document.
 
 # Changes since -05 {#changes-05}
 
@@ -3655,7 +3666,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1317 cases, 4 skipped with a stated reason rather than passing
+  1402 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -3968,6 +3979,8 @@ ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
 | delivery-mismatch | audit fails | An attributable countersignature carries `deliveredHash`, its receipt names a Trade Manifest the audit did not refuse, and the digest differs from the acceptance-criteria hash in that manifest's COSE payload (`MAY-T8-11`). Where a usable publisher pin is held, that payload's signature was checked. Where no publisher pin is held, the manifest signature is not checked; the hash is the one in the payload the receipt's `manifestHash` names. The JSON body's hash is not the comparison when it differs from the payload. The comparison is not made when `acceptanceCriteriaHash` is not 64 lowercase hex. A receipt that names no manifest, or another one, is not compared. Where a stated publisher pin refuses the manifest, its acceptance hash founds nothing and this comparison is not made (`MUST-T8-9`) |
 | malformed-policy-hash (and its family: malformed-acceptance-criteria-hash, malformed-manifest-hash, malformed-prev-receipt-hash, malformed-chain-head-hash, malformed-prev-checkpoint-hash, malformed-ap-two-mandate-hash) | audit fails | A hash-shaped claim does not match the 64-lowercase-hex grammar of {{receipt-labels}}; the claim is named in the code. On a receipt, text whose only defect is the spelling stays in the match set. A missing hash or a number under a usable issuer pin is still this code and covering is 0. On a checkpoint the same grammar's effect under each pin state is the generated table in {{CEDULON-CHECKPOINT}}. On a Trade Manifest the grammar is the signed payload, and it is not read when that payload does not decode or a stated publisher pin refuses the manifest. `malformed-request-hash` and `malformed-receipt-hash` name claims the audit does not read |
 | presented-object-malformed | audit fails | the audit input or its configuration could not be read; no report could be computed |
+
+The codes beginning `pq-` are defined in {{CEDULON-PQ}}.
 
 ## Refusals {#refusals}
 
