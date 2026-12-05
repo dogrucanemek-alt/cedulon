@@ -88,6 +88,7 @@ export const FINDING_CODES = [
   "checkpoint-total-mismatch",
   "checkpoint-head-mismatch",
   "duplicate-ref",
+  "duplicate-nonce",
   "settlement-mismatch",
   "equivocation",
   "window-coverage",
@@ -417,6 +418,11 @@ type AuditDetailed = {
   /** Refs of rows this window paired by name with one of its own receipts. */
   matched: string[];
   /**
+   * The receipts the nonce and ref clash walked. A run of windows groups
+   * these to see a nonce that no single window holds twice.
+   */
+  clashReceipts: SignedReceipt[];
+  /**
    * The highest-epoch checkpoint in the coverage set (issuer-root attested, or
    * the pinless working set when no issuer key was stated). What the next
    * window anchors on; undefined when a stated pin attested nothing.
@@ -744,7 +750,7 @@ function pushDuplicateRefs(
  * pin used to take both down with it, quietly simplifying the picture.
  */
 export function findReceiptSelfConsistency(receipts: SignedReceipt[]): Finding[] {
-  return [...findReceiptDefects(receipts), ...findReceiptRefClashes(receipts)];
+  return [...findReceiptDefects(receipts), ...findReceiptRefClashes(receipts), ...findReceiptNonceClashes(receipts)];
 }
 
 /**
@@ -778,6 +784,34 @@ export function findReceiptRefClashes(receipts: SignedReceipt[]): Finding[] {
     .map((r) => ({ ref: receiptRef(r), id: r.claims.nonce, side: "receipt" as const }))
     .filter((x): x is typeof x & { ref: string } => x.ref !== null);
   pushDuplicateRefs(withRef, findings);
+  return findings;
+}
+
+/**
+ * A nonce on more than one settled receipt is the issuer breaking nonce
+ * uniqueness (MUST-T3-1). When the receipts with that nonce also share one
+ * ref, `duplicate-ref` already reports them: do not report `duplicate-nonce`
+ * in addition for that group.
+ */
+export function findReceiptNonceClashes(receipts: SignedReceipt[]): Finding[] {
+  const findings: Finding[] = [];
+  const byNonce = new Map<string, SignedReceipt[]>();
+  for (const receipt of receipts.filter(isSettled)) {
+    const group = byNonce.get(receipt.claims.nonce);
+    if (group) group.push(receipt);
+    else byNonce.set(receipt.claims.nonce, [receipt]);
+  }
+  for (const [nonce, group] of byNonce) {
+    if (group.length < 2) continue;
+    const refs = group.map((receipt) => receiptRef(receipt));
+    const shared = refs[0];
+    if (shared !== undefined && shared !== null && refs.every((ref) => ref === shared)) continue;
+    findings.push({
+      code: "duplicate-nonce",
+      id: nonce,
+      detail: `nonce ${nonce} appears on settled receipts for refs ${refs.map((ref) => ref ?? "null").join(", ")}`,
+    });
+  }
   return findings;
 }
 
@@ -1882,6 +1916,7 @@ function safetyNetDetailed(): AuditDetailed {
     carried: [],
     deferredRows: [],
     matched: [],
+    clashReceipts: [],
   };
 }
 
@@ -1895,6 +1930,7 @@ function safetyNetWindowsReport(): WindowsReport {
     summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
     windows: [],
     findings,
+    warnings: [],
     resolved: 0,
   };
 }
@@ -2690,9 +2726,12 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // is a failure. Without one nothing distinguishes a submitted receipt from any
   // other, so the same clash cannot be pinned on anyone - said out loud, but not
   // as a verdict against a set the verifier cannot vouch for.
-  for (const clash of findReceiptRefClashes(
-    (issuerPinUsable ? attested : unpinnedWorkingSet).filter((r): r is SignedReceipt => !isDecisionRecord(r, pop)),
-  )) {
+  // Both clashes are asked of the accepted set, before the time sieve: `inScope`
+  // is the sieved population and is not the set walked here.
+  const clashSet = (issuerPinUsable ? attested : unpinnedWorkingSet).filter(
+    (r): r is SignedReceipt => !isDecisionRecord(r, pop),
+  );
+  for (const clash of [...findReceiptRefClashes(clashSet), ...findReceiptNonceClashes(clashSet)]) {
     if (issuerPinUsable) {
       findings.push(clash);
     } else {
@@ -3188,6 +3227,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     carried,
     deferredRows,
     matched,
+    clashReceipts: clashSet,
     lastAttestedCheckpoint: coverageCheckpoints.reduce<SignedCheckpoint | undefined>(
       (last, cp) => (last === undefined || cp.claims.epoch > last.claims.epoch ? cp : last),
       undefined,
@@ -3966,6 +4006,10 @@ export function auditWindows(input: WindowsInput): WindowsReport {
         guarantee: reportGuarantee,
         summary: reportSummary,
         defaultProfile: SPEND_PROFILE,
+        nonceClashes: findReceiptNonceClashes,
+        refClashes: findReceiptRefClashes,
+        issuerPinUsable: (issuerTrust) =>
+          issuerTrust !== undefined && pinnedKeys(issuerTrust.publicKeyPem).usable.length > 0,
       });
       // Each window walk checks the run-level collection it is handed; a run
       // with no window never reaches a walk, so the run checks it as well.
