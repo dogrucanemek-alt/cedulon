@@ -187,9 +187,10 @@ refused object is left out, with one PQ finding. The classic audit then
 answers every classic question as it does without a policy, so for data
 whose every PQ half verifies the hybrid report is the classic report. The two
 exceptions are an empty submission and the bounds: the hex budget below,
-and the data walk, where nesting deeper than 256 or more than 4,000,000
-objects throws `audit-too-large` on the `hybrid-depth` or `hybrid-objects`
-axis before anything is read. PQ findings come first
+and the data walk, where nesting deeper than 256, more than 4,000,000
+objects, or an array longer than 4,000,000 entries throws `audit-too-large`
+on the `hybrid-depth`, `hybrid-objects` or `hybrid-array-length` axis
+before anything is read. PQ findings come first
 in the report. The four PQ codes are appended to finding-object version 1,
 after `presented-object-malformed`. The version stays 1. The published
 guarantee sentence is unchanged. A hybrid refusal still sets `guarantee` to
@@ -206,7 +207,8 @@ The hybrid audit takes data, and checks it before anything else: plain
 objects (prototype `Object.prototype` or `null`), arrays with only indices
 and `length`, and primitives, each member an own data property with a string
 key, with no proxy, accessor, or function. JSON input
-always passes. Any other input is `presented-object-malformed` with detail
+parsed in the same JavaScript realm always passes; data parsed in another
+realm has that realm's prototypes and must be parsed again, or cloned, here. Any other input is `presented-object-malformed` with detail
 `not-data`, before any member is read, so no caller code runs during the
 audit and every value read is the value judged. An inclusion record or body
 that is not an object carries no checkpoint and is read the way the classic

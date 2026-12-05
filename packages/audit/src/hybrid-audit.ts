@@ -122,7 +122,7 @@ function isPlainData(root: unknown): boolean {
     const proto = Object.getPrototypeOf(value) as unknown;
     if (Array.isArray(value)) {
       if (proto !== Array.prototype) return false;
-      if (value.length > DATA_OBJECTS_MAX) throwDataTooLarge("objects", value.length, DATA_OBJECTS_MAX);
+      if (value.length > DATA_OBJECTS_MAX) throwDataTooLarge("array-length", value.length, DATA_OBJECTS_MAX);
     } else if (proto !== Object.prototype && proto !== null) {
       return false;
     }
