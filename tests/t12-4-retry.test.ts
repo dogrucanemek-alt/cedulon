@@ -3,7 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 
-import { CedulonSession, type SpendArgs } from "../packages/mcp-server/src/session.ts";
+import {
+  CedulonSession,
+  type IndeterminateEvidence,
+  type SpendArgs,
+} from "../packages/mcp-server/src/session.ts";
 import { foldJournal, MockExternalRail, type JournalEntry } from "../packages/mcp-server/src/journal.ts";
 import { generateExtractKeys, signRailExtract, type SignedRailExtract } from "@cedulon/x402-adapter";
 
@@ -338,4 +342,71 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     assert.equal(foldedPhase(session, n), "settled");
     assert.equal(session.engine.store.usedNonces.has(n), true);
   });
+
+  // The extract is signed by a rail key this call never supplies. Omitting
+  // railKeyPem, or passing "", must not verify against the key the extract
+  // carries: a named match would settle, and absence would release.
+  function unpinnedExtract(n: string, start: number, end: number, timestamps: number[]): SignedRailExtract {
+    const rail = generateExtractKeys();
+    return signRailExtract(
+      {
+        accountId: "probe-account",
+        railId: "probe-rail",
+        windowStartMs: start,
+        windowEndMs: end,
+        settlements: timestamps.map((timestampMs) => ({
+          ref: `x402-${n}`,
+          amount: "1",
+          currency: "USD",
+          timestampMs,
+        })),
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+  }
+
+  function evidenceMissingKey(extract: SignedRailExtract, railKey: "omitted" | "empty"): IndeterminateEvidence {
+    if (railKey === "empty") return { extract, railKeyPem: "" };
+    return { extract } as IndeterminateEvidence;
+  }
+
+  function assertReserveKept(
+    session: CedulonSession,
+    n: string,
+    out: { ok: boolean; reason?: string },
+    journalBefore: number,
+  ): void {
+    assert.equal(out.ok, false, JSON.stringify(out));
+    if (out.ok) return;
+    assert.equal(out.reason, "evidence-unverified");
+    assert.equal(foldedPhase(session, n), "indeterminate");
+    assert.equal(session.engine.store.usedNonces.has(n), true);
+    assert.equal(session.journal.length, journalBefore);
+    assert.equal(session.receipts.length, 0);
+    assert.equal(
+      session.journal.some((entry) => entry.nonce === n && (entry.phase === "failed" || entry.phase === "settled")),
+      false,
+    );
+  }
+
+  for (const railKey of ["omitted", "empty"] as const) {
+    it(`a named matching row stays indeterminate when the rail key is ${railKey}`, (t) => {
+      const n = nonce(`named-${railKey}`);
+      const { session } = openIndeterminate(t, n);
+      const extract = unpinnedExtract(n, NOW, NOW + 10, [NOW]);
+      const journalBefore = session.journal.length;
+      const out = session.resolveIndeterminate(n, evidenceMissingKey(extract, railKey), NOW + 1);
+      assertReserveKept(session, n, out, journalBefore);
+    });
+
+    it(`absence of the name stays indeterminate when the rail key is ${railKey}`, (t) => {
+      const n = nonce(`absent-${railKey}`);
+      const { session } = openIndeterminate(t, n);
+      const extract = unpinnedExtract(n, NOW, NOW + 10, []);
+      const journalBefore = session.journal.length;
+      const out = session.resolveIndeterminate(n, evidenceMissingKey(extract, railKey), NOW + 1);
+      assertReserveKept(session, n, out, journalBefore);
+    });
+  }
 });

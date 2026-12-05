@@ -567,9 +567,12 @@ the classic audit. The issuer pin of that audit is the Ed25519 SPKI
 values of the policy, receipt pairs before checkpoint pairs, each
 distinct value once. A refused object is left out, with one PQ
 finding. The hybrid report is the classic report when the hybrid
-layer produces no finding. A classic witness body whose COSE bytes
-match no PQ-verified checkpoint in the window, compared as SHA-256,
-is removed with a finding even when every PQ half verifies.
+layer produces no finding. A classic witness body stays when the
+SHA-256 of its COSE octets equals the SHA-256 of a checkpoint whose
+PQ half verified in the same audit. That set is the presented
+checkpoints, the anchor, and a hybrid checkpoint attached to another
+witness. Any other classic body is removed with a finding even when
+every PQ half verifies.
 
 PQ findings come before the classic findings. A report that contains
 one is not successful, and its guarantee is conditional. The four
@@ -582,7 +585,7 @@ hybrid refusal sets `guarantee` to conditional, including
 |---|---|---|
 | pq-signature-missing | audit fails; guarantee conditional | No ML-DSA-87 half is present: a classic object, or a wrapper whose `pqCoseHex` is absent or empty |
 | pq-signature-bad | audit fails; guarantee conditional | The PQ half is present and does not verify, or its hex, length, or COSE encoding is refused |
-| pq-suite-mismatch | audit fails; guarantee conditional | The wrapper, algorithms, content type, labels, pair binding, or presented claims do not match this profile |
+| pq-suite-mismatch | audit fails; guarantee conditional | The audit's PQ layer returns this when the wrapper, algorithms, content type, labels, or pair binding do not match, and when a classic witness `coseHex` is longer than 131072 code units. It does not compare presented claims; it passes them to the classic audit. The standalone hybrid verifier returns this code for those profile failures and also when the presented claims do not match |
 | pq-unsupported-runtime | audit fails; guarantee conditional | This process cannot verify ML-DSA-87. The evidence is not read |
 
 These four codes follow the codes of {{CEDULON-CORE}} in the finding

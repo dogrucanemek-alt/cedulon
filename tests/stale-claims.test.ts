@@ -20,12 +20,15 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string): string => readFileSync(join(root, p), "utf8");
 
 /**
- * The terms split lives in two living sentences about the version
- * this tree carries. P4 changed the code and neither document; P5
- * pinned the sentences to "prepared, not published", which dies on
- * the publish day. The version is read from packages/*, not from a
- * heading adjective.
+ * The terms split and the requestHash binding were introduced in 0.6.0.
+ * Through 0.19.0 each version section repeated them so this gate could
+ * follow the workspace version. The 0.20.0 section lists behaviour that
+ * is new since v0.19.0, so these two checks read the 0.19.0 section,
+ * which already states them. The workspace section still has to exist:
+ * a missing one fails, it does not skip. The version is read from
+ * packages/*, not from a heading adjective.
  */
+const SPLIT_STATED_IN = "0.19.0";
 function workspaceVersion(): string {
   const names = readdirSync(join(root, "packages"));
   const versions = new Set<string>();
@@ -90,12 +93,18 @@ function assertTermsSplitNamed(text: string, where: string): void {
   );
 }
 
-function assertTermsSplitAligned(upgrading: string, status: string): void {
+function assertWorkspaceVersionPresent(upgrading: string, status: string): void {
   const version = workspaceVersion();
-  const section = upgradeSectionFor(upgrading, version);
-  const paragraph = statusVersionParagraph(status, version);
-  assertTermsSplitNamed(section, `docs/UPGRADING.md ${version}`);
-  assertTermsSplitNamed(paragraph, `docs/STATUS.md ${version}`);
+  upgradeSectionFor(upgrading, version);
+  statusVersionParagraph(status, version);
+}
+
+function assertTermsSplitAligned(upgrading: string, status: string): void {
+  assertWorkspaceVersionPresent(upgrading, status);
+  const section = upgradeSectionFor(upgrading, SPLIT_STATED_IN);
+  const paragraph = statusVersionParagraph(status, SPLIT_STATED_IN);
+  assertTermsSplitNamed(section, `docs/UPGRADING.md ${SPLIT_STATED_IN}`);
+  assertTermsSplitNamed(paragraph, `docs/STATUS.md ${SPLIT_STATED_IN}`);
 }
 
 function assertRequestHashSplitNamed(text: string, where: string): void {
@@ -113,11 +122,11 @@ function assertRequestHashSplitNamed(text: string, where: string): void {
 }
 
 function assertRequestHashSplitAligned(upgrading: string, status: string): void {
-  const version = workspaceVersion();
-  const section = upgradeSectionFor(upgrading, version);
-  const paragraph = statusVersionParagraph(status, version);
-  assertRequestHashSplitNamed(section, `docs/UPGRADING.md ${version}`);
-  assertRequestHashSplitNamed(paragraph, `docs/STATUS.md ${version}`);
+  assertWorkspaceVersionPresent(upgrading, status);
+  const section = upgradeSectionFor(upgrading, SPLIT_STATED_IN);
+  const paragraph = statusVersionParagraph(status, SPLIT_STATED_IN);
+  assertRequestHashSplitNamed(section, `docs/UPGRADING.md ${SPLIT_STATED_IN}`);
+  assertRequestHashSplitNamed(paragraph, `docs/STATUS.md ${SPLIT_STATED_IN}`);
 }
 
 /**
@@ -128,15 +137,15 @@ function assertRequestHashSplitAligned(upgrading: string, status: string): void 
  * a guard that still worked. A probe has to follow the version its assertion
  * follows.
  */
-function driftUpgradingSection(upgrading: string, phrase: string): string {
-  const section = upgradeSectionFor(upgrading, workspaceVersion());
+function driftUpgradingSection(upgrading: string, phrase: string, version = workspaceVersion()): string {
+  const section = upgradeSectionFor(upgrading, version);
   const drifted = section.replaceAll(phrase, "");
   assert.notEqual(drifted, section, `fixture did not remove ${phrase} from the UPGRADING section`);
   return upgrading.replace(section, drifted);
 }
 
-function driftStatusParagraph(status: string, phrase: string): string {
-  const paragraph = statusVersionParagraph(status, workspaceVersion());
+function driftStatusParagraph(status: string, phrase: string, version = workspaceVersion()): string {
+  const paragraph = statusVersionParagraph(status, version);
   const drifted = paragraph.replaceAll(phrase, "");
   assert.notEqual(drifted, paragraph, `fixture did not remove ${phrase} from the STATUS paragraph`);
   return status.replace(paragraph, drifted);
@@ -876,7 +885,7 @@ describe("claims that describe something outside their own file", () => {
   it("RED: UPGRADING without the requestHash split fails before the living files are accepted", () => {
     const upgrading = read("docs/UPGRADING.md");
     const status = read("docs/STATUS.md");
-    const drifted = driftUpgradingSection(upgrading, "SHA-256");
+    const drifted = driftUpgradingSection(upgrading, "SHA-256", SPLIT_STATED_IN);
     assert.throws(
       () => assertRequestHashSplitAligned(drifted, status),
       /docs\/UPGRADING\.md \d+\.\d+\.\d+ does not say requestHash is SHA-256/,
@@ -886,14 +895,14 @@ describe("claims that describe something outside their own file", () => {
   it("RED: STATUS's version paragraph without the requestHash split fails before the living files are accepted", () => {
     const upgrading = read("docs/UPGRADING.md");
     const status = read("docs/STATUS.md");
-    const drifted = driftStatusParagraph(status, "SHA-256");
+    const drifted = driftStatusParagraph(status, "SHA-256", SPLIT_STATED_IN);
     assert.throws(
       () => assertRequestHashSplitAligned(upgrading, drifted),
       /docs\/STATUS\.md \d+\.\d+\.\d+ does not say requestHash is SHA-256/,
     );
   });
 
-  it("GREEN: the workspace-version UPGRADING section and STATUS paragraph name the requestHash split", () => {
+  it("GREEN: the 0.19.0 UPGRADING section and STATUS paragraph name the requestHash split", () => {
     assertRequestHashSplitAligned(read("docs/UPGRADING.md"), read("docs/STATUS.md"));
   });
 
@@ -986,7 +995,7 @@ describe("claims that describe something outside their own file", () => {
   it("RED: STATUS's version paragraph without the terms split fails before the living files are accepted", () => {
     const upgrading = read("docs/UPGRADING.md");
     const status = read("docs/STATUS.md");
-    const drifted = driftStatusParagraph(status, "manifest-terms-mismatch");
+    const drifted = driftStatusParagraph(status, "manifest-terms-mismatch", SPLIT_STATED_IN);
     assert.throws(
       () => assertTermsSplitAligned(upgrading, drifted),
       /docs\/STATUS\.md \d+\.\d+\.\d+ does not name manifest-terms-mismatch/,
@@ -1001,7 +1010,7 @@ describe("claims that describe something outside their own file", () => {
     );
   });
 
-  it("GREEN: the workspace-version UPGRADING section and STATUS paragraph name the same terms split", () => {
+  it("GREEN: the 0.19.0 UPGRADING section and STATUS paragraph name the same terms split", () => {
     assertTermsSplitAligned(read("docs/UPGRADING.md"), read("docs/STATUS.md"));
   });
 

@@ -1120,6 +1120,20 @@ export class CedulonSession {
     if (!folded || folded.phase !== "indeterminate") {
       return { ok: false, reason: "not-indeterminate" };
     }
+    // A missing object, a missing extract, or a rail key that is not a
+    // non-empty string must not fall through to the unpinned check. That
+    // check accepts the key the extract carries.
+    const presented = evidence as { extract?: unknown; railKeyPem?: unknown } | null;
+    if (
+      presented === null ||
+      typeof presented !== "object" ||
+      presented.extract === undefined ||
+      presented.extract === null ||
+      typeof presented.railKeyPem !== "string" ||
+      presented.railKeyPem.length === 0
+    ) {
+      return { ok: false, reason: "evidence-unverified" };
+    }
     if (!verifyRailExtract(evidence.extract, evidence.railKeyPem)) {
       return { ok: false, reason: "evidence-unverified" };
     }
