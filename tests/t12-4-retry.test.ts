@@ -488,7 +488,7 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     // Absence over a covering window releases the reserve: the read count is
     // what this case pins, so the outcome is only checked to be a release.
     const released = session.resolveIndeterminate(n, counted, NOW + 1);
-    assert.equal(released.ok, true, JSON.stringify(released));
+    assert.deepEqual(released, { ok: true, released: true });
     assert.equal(reads, 1, "the extract member is read once");
 
     const m = nonce("extract-fn");
