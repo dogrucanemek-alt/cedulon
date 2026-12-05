@@ -19,7 +19,7 @@ import {
   PRESENTED_JSON_MAX_DEPTH,
   readPresentedJson,
 } from "../packages/cose/src/presented-json.ts";
-import { PQ_V1, ed25519Pair, mlDsa87Pair, receiptClaims, type PinFile } from "./pq-fixtures.ts";
+import { PQ_V1, ed25519Pair, mlDsa87Pair, receiptClaims, requirePositiveRuntime, type PinFile } from "./pq-fixtures.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const goDir = join(root, "tools", "pq-interop");
@@ -551,6 +551,10 @@ describe("presented JSON input identity", () => {
 
 describe("presented JSON agrees", () => {
   it("Go and TypeScript give the same answer on each byte input", { timeout: 900_000 }, (t) => {
+    // The inputs include keys generated here, so the runtime must have
+    // ML-DSA-87. Without it this returns like the other positive PQ tests,
+    // and fails instead where CEDULON_REQUIRE_PQ=1 (the pq job).
+    if (!requirePositiveRuntime()) return;
     const looked = spawnSync("go", ["version"], { encoding: "utf8" });
     if (looked.error && (looked.error as NodeJS.ErrnoException).code === "ENOENT") {
       t.skip("Go is not installed");
