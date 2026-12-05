@@ -2201,6 +2201,25 @@ describe("hybrid audit corrections", () => {
     const input = { receipts: [opened.receipt], checkpoints: [], inclusionReceipts: false };
     const report = auditClosed(input, opened.keys.policy);
     assert.equal(sameShape(report, classicPreserved(input, opened.keys.policy)), true);
+    // Fail closed: a list-like object holding a valid hybrid body is never read
+    // as witness evidence. The classic audit refuses a non-list before reading.
+    const witness = ed25519Pair();
+    const log = new MemoryTransparencyService(witness);
+    const record = { ...anchorCheckpoint(log, opened.checkpoint.checkpoint), checkpoint: opened.checkpoint };
+    const listLike = auditClosed(
+      {
+        receipts: [opened.receipt],
+        checkpoints: [opened.checkpoint],
+        inclusionReceipts: { "0": record, length: 1 },
+        witnessTrust: { publicKeyPem: witness.publicKeyPem },
+      },
+      opened.keys.policy,
+    );
+    assert.equal(listLike.ok, false);
+    assert.deepEqual(
+      listLike.findings.map((finding) => [finding.code, finding.id]),
+      [["presented-object-malformed", "input"]],
+    );
   });
 
   it("touches a proxy with no trap at all, at the root, as a list, in a list, or as an array root", () => {
