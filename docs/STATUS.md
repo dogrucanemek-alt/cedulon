@@ -54,7 +54,7 @@ official MCP SDK.
 
 `0.20.0` is prepared in this tree and is not a published npm release. A push
 of a `v*` tag starts the publish job in `release.yml`. `npm publish` runs
-only after the checks in that workflow pass, and this paragraph is brought up to what was published once the
+only after the checks that workflow runs before publishing pass, and this paragraph is brought up to what was published once the
 registry answers. The changes since 0.19.0 are listed in the 0.20.0
 section of `docs/UPGRADING.md`. In short: a failed
 re-submission keeps an indeterminate payment indeterminate (`MUST-T12-4`),

@@ -75,8 +75,10 @@ stay the bytes {{CEDULON-CORE}} already defines. A verifier that does
 not implement this profile does not read the wrapper. The caller
 passes the nested receipt or checkpoint, and that object is unchanged.
 
-The profile applies when the caller passes a hybrid policy to the
-audit. An audit called with no policy argument is the audit of
+The profile applies when the caller passes a hybrid policy
+configuration (`HybridPolicyConfig`) to the audit, which prepares the
+policy itself with `createHybridPolicy`; the audit does not take the
+prepared `HybridPolicy` that the standalone verifier takes. An audit called with no policy argument is the audit of
 {{CEDULON-CORE}} and does not read a PQ half. So is an audit whose
 policy is an object other than null or an array, with an own
 enumerable data property `mode` whose value is `classic`, and whose
@@ -121,7 +123,7 @@ other value, including a string, is refused as `pq-suite-mismatch`
 with detail `wrapper-version`.
 
 The wrapper check reads own data properties. An inherited member is
-absent. An own enumerable accessor is not called and is refused as
+absent. An own enumerable accessor under a string key is not called and is refused as
 `pq-suite-mismatch` with detail `wrapper-members`. A non-enumerable
 accessor on an expected member is not that scan. It is treated as a
 missing member, so the detail can be `wrapper-members`,
@@ -383,8 +385,8 @@ decoders also refuse a non-deterministic encoding, a duplicate map
 key, a truncated item, trailing bytes, a tag, a floating-point value,
 an indefinite length, ill-formed UTF-8, and an integer outside
 -(2^53-1) through 2^53-1. The detail name is the decoder's name. When
-the claim step cannot decode the payload, TypeScript reports detail
-`claims` instead of that name.
+the claim step cannot decode the payload, both implementations report
+detail `claims` instead of that name.
 
 Public pin text is at most 4096, in UTF-16 code units in TypeScript
 and in bytes in the Go runner, checked before base64 or PEM decode.
@@ -518,7 +520,8 @@ signing probe throws `pq-unsupported-runtime` and returns no wrapper.
 The hybrid audit judges the PQ half, then runs the audit of
 {{CEDULON-CORE}} on the classic objects with the policy's Ed25519 keys.
 
-The order is the policy, then the verification probe inside policy
+The audit's second argument is the configuration; the order is the
+policy prepared from it, then the verification probe inside policy
 construction, then the evidence. A failed probe does not read the
 evidence. An own data property `issuerTrust` is
 `presented-object-malformed` with detail `hybrid-issuer-trust`. An own
@@ -631,7 +634,9 @@ run with `go run -C` on that directory. The documented commands set
 `GOSUMDB`. The differential test sets `GOSUMDB` to `off` in its Go
 build environment. Those runs do not download a module. `npm run test:pq`
 builds and runs this runner from that differential test when Go is
-installed. Without Go, that test is skipped.
+installed. Without Go, that test is skipped; with a Go older than the
+1.27 that `tools/pq-interop/go.mod` names, the build fails and the test
+fails rather than skipping.
 
 `verify` parses both COSE envelopes and rebuilds each `Sig_structure`
 from the protected header and the payload. It does not trust
@@ -700,8 +705,8 @@ Coverage:
   probes, and the hybrid audit are implemented there. On this tree,
   with Go go1.27.0 installed, `npm run test:pq` measured 85 cases,
   none failing and none skipped. The differential test in that command
-  builds and runs the Go runner when Go is installed, and is skipped
-  when Go is not. On a runtime that cannot verify ML-DSA-87, some
+  builds and runs the Go runner when Go 1.27 or later is installed, is
+  skipped when Go is not installed, and fails with an older Go. On a runtime that cannot verify ML-DSA-87, some
   tests return without the positive verification. The Go runner is
   `tools/pq-interop`. No independent implementation is known.
 

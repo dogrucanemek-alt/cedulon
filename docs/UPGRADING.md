@@ -21,7 +21,7 @@ true, no longer treats a `"failed"` answer as authenticated evidence.
 0.19.0 released the nonce and the allowance and journalled `failed`, with
 reason `rail-failed`. This tree leaves the payment `indeterminate`, writes
 no `failed` row, and returns `rail-failed-unverified`. The nonce stays
-reserved, so a later `spend` of it is `replay-nonce`, and an amount that
+reserved, so a later `spend` of it that reaches the nonce check is `replay-nonce`, and an amount that
 fits only if that reserve had been returned is still refused. A second
 session opened on the same state file sees the same phase, nonce and
 allowance. A first `submitExternal` that the rail answers `"failed"` before
@@ -29,11 +29,12 @@ the record is lost is still `rail-failed` and still returns the reserve;
 that payment never became indeterminate (`MUST-T12-4` is the re-submission).
 
 The payment leaves `indeterminate` in two ways. An idempotent retry that
-answers `"settled"` records the receipt. `resolveIndeterminate` uses a
-rail extract only when it verifies under `railKeyPem`, a non-empty
-string. Any other evidence, including evidence that cannot be copied as
-data, is `evidence-unverified`, and the journal and the reserve are
-unchanged. The evidence is read once and the extract is copied, so the
+answers `"settled"` records the receipt. `resolveIndeterminate` first
+checks the state file and that the nonce is indeterminate
+(`state-conflict`, `not-indeterminate`), then uses a rail extract only
+when it verifies under `railKeyPem`, a non-empty string. At that step
+any other evidence, including evidence that cannot be copied as data, is
+`evidence-unverified`, and the journal and the reserve are unchanged. The evidence is read once and the extract is copied, so the
 key checked is the key used and the body verified is the body read.
 
 The rows of that extract are then read against the latest reservation
@@ -48,8 +49,8 @@ later row does not repair a mismatch. When rows carry the name and none
 counts, the result is `evidence-mismatch`. With no row named, the reserve
 is released and `failed` journalled only when the window covers every
 submission since the latest reservation; otherwise the result is
-`window-not-covering`. `tests/t12-4-retry.test.ts` holds each of these
-cases.
+`window-not-covering`. `tests/t12-4-retry.test.ts` and
+`tests/evidence-guard.test.ts` hold these cases.
 
 `audit` reports `duplicate-nonce` when one nonce is on more than one
 settled receipt and those receipts do not all carry the same non-null
@@ -69,7 +70,8 @@ reported. Under a usable issuer pin the finding fails the audit. With no
 usable issuer pin the same clash is a warning (`severity` `warn`) and
 does not by itself fail the audit. `auditWindows` reports a clash whose
 settled receipts all sit in one window on that window. A clash whose
-settled receipts sit in more than one window is a finding on the run.
+settled receipts sit in more than one window is reported on the run: a
+finding under a usable issuer pin, a warning without one.
 The run check does not remove a window finding, so the same nonce can be
 reported at both levels. Settled receipts in different windows that
 carry the same non-null ref, and are in the set the check compares, are
@@ -84,8 +86,10 @@ are the `@cedulon/receipts` entry points. `signHybridCheckpoint` and
 `verifyHybridCheckpoint` are the `@cedulon/checkpoint` entry points. The
 existing classic functions behave as in 0.19.0 and do not read `pqCoseHex`:
 `verifyCoseSign1`, `verifyReceipt`, `publicAnchorEncoding`, `receiptHash`,
-`scittAnchorStub`, `checkpointHash` and inclusion proofs. `audit` takes a hybrid policy as its
-second argument. `checkHybridPresentedForm` walks the wrapper. `audit`
+`scittAnchorStub`, `checkpointHash` and inclusion proofs. `audit` takes a
+hybrid policy configuration (`HybridPolicyConfig`) as its second argument
+and prepares the policy itself; the prepared `HybridPolicy` is for
+`verifyHybridEnvelope` and the hybrid verify functions. `checkHybridPresentedForm` walks the wrapper. `audit`
 with no policy argument, or with `{ mode: "classic" }`, is the classic
 audit of this tree, including `duplicate-nonce`. `auditWindows` takes no
 hybrid policy. The MCP server and the demo CLI call `audit` with one
