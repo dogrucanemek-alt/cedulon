@@ -81,15 +81,16 @@ audit. An audit called with no policy argument is the audit of
 policy is an object other than null or an array, with an own
 enumerable data property `mode` whose value is `classic`, and whose
 only enumerable string key on that object or on a prototype before
-`Object.prototype` is `mode`. `auditWindows`, the MCP server, the x402
-adapter, and the command-line audit stay on that classic entry.
+`Object.prototype` is `mode`. `auditWindows`, the MCP server, and the
+command-line audit stay on that classic entry.
 
 When a hybrid policy is in force, a receipt, a checkpoint, and an
 anchor each require both halves. An attached witness body that is only
 the classic object stays when the SHA-256 of its COSE octets equals
 the SHA-256 of a checkpoint whose PQ half verified in the same audit,
-as {{audit}} states. Any other object that has only the Ed25519
-signature is not accepted.
+as {{audit}} states. Other inputs, such as the witness envelope,
+extracts and manifests, carry no PQ half and are verified as
+{{CEDULON-CORE}} states.
 
 # Conventions
 
@@ -409,8 +410,8 @@ below U+0020 is accepted, and U+007F is not accepted.
 
 # Presented files and JSON {#presented}
 
-An evidence file and a pin file are one JSON text. Both are admitted
-from the raw bytes before any member is used.
+An evidence file and a pin file are one JSON text each. Each is
+admitted from its raw bytes before any member of that file is used.
 
 The file is at most 262144 bytes. A longer file is refused, and no
 member of it is read. The Go runner's verify command reads the file
@@ -538,8 +539,8 @@ The classic count caps apply before any hybrid decode: more than 4096
 receipts, more than 256 checkpoints, more than 4096 settlements, or
 more than 4096 inclusion receipts throws `audit-too-large` on that
 axis. The same settlement cap applies to the rows of a presented
-`extract`, and to the settlement or effect rows of a presented
-`nextExtract` or `previousExtract` when those rows are an array. A
+`extract`, and to the settlement rows of a presented `nextExtract` or
+`previousExtract` when those rows are an array. A
 further budget of 67108864 hex characters, which is 64 times
 1024 times 1024, covers `coseHex` and `pqCoseHex` on the receipt,
 checkpoint, anchor, and attached witness checkpoint bodies, including
@@ -557,10 +558,10 @@ presented claims, `encoding`, or the base64 copy. The classic audit
 judges the Ed25519 signature, the presented claims, and `encoding`.
 The pinned receipt check does not compare the base64 copy. That
 comparison is `checkPresentedForm` and `checkHybridPresentedForm`.
-Within one audit, a verdict is cached by
-the policy object, the role, and the two hex strings, so those two
-envelopes are verified once in that audit. A later audit verifies
-again.
+Within one audit, the PQ verdict is cached by
+the policy object, the role, and the two hex strings, so a repeated PQ
+half is verified once in that audit; the Ed25519 signature is judged
+by the classic audit. A later audit verifies again.
 
 The classic object of an accepted wrapper is passed by reference to
 the classic audit. The issuer pin of that audit is the Ed25519 SPKI

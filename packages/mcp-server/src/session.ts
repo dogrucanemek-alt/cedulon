@@ -1122,26 +1122,35 @@ export class CedulonSession {
     }
     // A missing object, a missing extract, or a rail key that is not a
     // non-empty string must not fall through to the unpinned check. That
-    // check accepts the key the extract carries.
-    const presented = evidence as { extract?: unknown; railKeyPem?: unknown } | null;
-    if (
-      presented === null ||
-      typeof presented !== "object" ||
-      presented.extract === undefined ||
-      presented.extract === null ||
-      typeof presented.railKeyPem !== "string" ||
-      presented.railKeyPem.length === 0
-    ) {
+    // check accepts the key the extract carries. Each member is read once,
+    // and the extract is copied, so the key checked is the key used and the
+    // body verified is the body read below; an input that cannot be copied
+    // as data is refused.
+    let railKeyPem: string;
+    let extract: SignedRailExtract;
+    try {
+      const presented = evidence as { extract?: unknown; railKeyPem?: unknown } | null;
+      if (presented === null || typeof presented !== "object") {
+        return { ok: false, reason: "evidence-unverified" };
+      }
+      const key = presented.railKeyPem;
+      const signed = presented.extract;
+      if (typeof key !== "string" || key.length === 0 || signed === null || typeof signed !== "object") {
+        return { ok: false, reason: "evidence-unverified" };
+      }
+      railKeyPem = key;
+      extract = structuredClone(signed) as SignedRailExtract;
+    } catch {
       return { ok: false, reason: "evidence-unverified" };
     }
-    if (!verifyRailExtract(evidence.extract, evidence.railKeyPem)) {
+    if (!verifyRailExtract(extract, railKeyPem)) {
       return { ok: false, reason: "evidence-unverified" };
     }
     const times = this.submittedTimesSinceReserve(nonce);
     if (times.length === 0) {
       return { ok: false, reason: "not-indeterminate" };
     }
-    const { windowStartMs, windowEndMs, settlements } = evidence.extract.body;
+    const { windowStartMs, windowEndMs, settlements } = extract.body;
     const covered = (atMs: number) => atMs >= windowStartMs && atMs < windowEndMs;
     const ref = `x402-${nonce}`;
     const reservedAt = this.reservedAtMs(nonce);

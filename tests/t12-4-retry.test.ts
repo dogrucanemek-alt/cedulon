@@ -9,7 +9,7 @@ import {
   type SpendArgs,
 } from "../packages/mcp-server/src/session.ts";
 import { foldJournal, MockExternalRail, type JournalEntry } from "../packages/mcp-server/src/journal.ts";
-import { generateExtractKeys, signRailExtract, type SignedRailExtract } from "@cedulon/x402-adapter";
+import { generateExtractKeys, signRailExtract, verifyRailExtract, type SignedRailExtract } from "@cedulon/x402-adapter";
 
 import { tempDir } from "./helpers/temp-dir.ts";
 
@@ -409,4 +409,65 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
       assertReserveKept(session, n, out, journalBefore);
     });
   }
+
+  // Evidence is read once. A member that answers differently on a second
+  // read must not change what was checked into something that was not.
+  it("a rail key that reads differently later is the key that was checked", (t) => {
+    const n = nonce("key-getter");
+    const { session } = openIndeterminate(t, n);
+    const extract = unpinnedExtract(n, NOW, NOW + 10, []);
+    const otherKey = generateExtractKeys().publicKeyPem;
+    let reads = 0;
+    const evidence = {
+      extract,
+      get railKeyPem(): string | undefined {
+        reads += 1;
+        return reads <= 2 ? otherKey : undefined;
+      },
+    } as unknown as IndeterminateEvidence;
+    const journalBefore = session.journal.length;
+    const out = session.resolveIndeterminate(n, evidence, NOW + 1);
+    assertReserveKept(session, n, out, journalBefore);
+  });
+
+  it("the extract body that is used is the body that was verified", (t) => {
+    const n = nonce("body-getter");
+    const { session } = openIndeterminate(t, n);
+    const rail = generateExtractKeys();
+    // Verified body: a named row whose amount differs, so the answer is
+    // evidence-mismatch and the reserve stays.
+    const real = signRailExtract(
+      {
+        accountId: "probe-account",
+        railId: "probe-rail",
+        windowStartMs: NOW,
+        windowEndMs: NOW + 10,
+        settlements: [{ ref: `x402-${n}`, amount: "2", currency: "USD", timestampMs: NOW }],
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+    // A body with no row would release the reserve if it were used unverified.
+    const forgedBody = { ...real.body, settlements: [] };
+    // How many times verification reads `body`, measured, not assumed.
+    let measured = 0;
+    const counting = { ...real, get body() { measured += 1; return real.body; } } as SignedRailExtract;
+    assert.equal(verifyRailExtract(counting, rail.publicKeyPem), true);
+    let reads = 0;
+    const swapping = {
+      ...real,
+      get body() {
+        reads += 1;
+        return reads <= measured ? real.body : forgedBody;
+      },
+    } as SignedRailExtract;
+    const journalBefore = session.journal.length;
+    const out = session.resolveIndeterminate(n, { extract: swapping, railKeyPem: rail.publicKeyPem }, NOW + 1);
+    assert.equal(out.ok, false, JSON.stringify(out));
+    if (out.ok) return;
+    assert.equal(out.reason, "evidence-mismatch");
+    assert.equal(foldedPhase(session, n), "indeterminate");
+    assert.equal(session.engine.store.usedNonces.has(n), true);
+    assert.equal(session.journal.length, journalBefore);
+  });
 });

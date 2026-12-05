@@ -54,7 +54,7 @@ official MCP SDK.
 
 `0.20.0` is prepared in this tree and is not a published npm release. A push
 of a `v*` tag starts the publish job in `release.yml`. `npm publish` runs
-after the tag matches every package version and `npm run test:pre-release`
+after the tag matches the version of every package under `packages/` and `npm run test:pre-release`
 succeeds, and this paragraph is brought up to what was published once the
 registry answers. `CedulonSession.retryIndeterminate` keeps an indeterminate
 payment indeterminate when an idempotent rail answers "failed": the journal
@@ -104,7 +104,7 @@ Hybrid Ed25519 and ML-DSA-87 signatures are opt-in. The entry points are
 `verifyHybridCheckpoint` in `@cedulon/checkpoint`, and `audit` called with a
 hybrid policy plus `checkHybridPresentedForm` in `@cedulon/audit`. The hybrid profile changes nothing for an audit called with no policy
 argument or with `{ mode: "classic" }`; that audit, like every audit in
-0.20.0, reports `duplicate-nonce`.
+0.20.0, can report `duplicate-nonce`.
 `auditWindows` takes no hybrid policy. The MCP server and the demo CLI call
 `audit` with one argument. The x402 adapter does not call `audit`.
 `verifyCoseSign1` stays Ed25519. `verifyReceipt` and `verifyCheckpoint` are
@@ -113,7 +113,7 @@ not the hybrid entry points. The four codes appended after
 `pq-suite-mismatch` and `pq-unsupported-runtime`. The finding-object version
 stays 1. A report that contains one of those four is not successful, and its
 guarantee is conditional. `pq-unsupported-runtime` is the verification
-probe failing after the policy shape and the pins have passed, and that
+probe failing after the policy shape and the pin-text checks have passed, and that
 refusal does not read the evidence. `docs/UPGRADING.md` describes each
 change in its own paragraph. The launchers `cedulon` and `cedulon-mcp` move
 to 1.7.0 and depend on `^0.20.0`. `release.yml` publishes the nine

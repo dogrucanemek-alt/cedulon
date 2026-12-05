@@ -12,8 +12,9 @@ They change what `retryIndeterminate` does when the rail answers "failed",
 what `audit` and `auditWindows` report for a repeated nonce, and what
 `audit` reports when it is called with a hybrid policy. The hybrid
 profile changes nothing for an audit called without a policy argument or
-with `{ mode: "classic" }`; that audit, like every audit in 0.20.0, reports
-`duplicate-nonce`. Each paragraph below describes one change.
+with `{ mode: "classic" }`; that audit, like every audit in 0.20.0, can
+report `duplicate-nonce` as described below. Each paragraph below
+describes one change.
 
 `CedulonSession.retryIndeterminate`, on a rail with `idempotentSubmit`
 true, no longer treats a `"failed"` answer as authenticated evidence.
@@ -33,7 +34,13 @@ rail extract only when `railKeyPem` is a non-empty string and the extract
 verifies under that key. Evidence that is not an object, an extract that
 is missing, or a `railKeyPem` that is not a non-empty string is
 `evidence-unverified` before that check; the journal is unchanged and the
-reserve stays. The row compared is the first settlement whose ref is
+reserve stays. Evidence is read once and the extract is copied, so the
+key checked is the key used and the body verified is the body read; an
+input that cannot be copied as data is `evidence-unverified`. When there
+is a compared row as described next, the extract window (start included, end excluded) must
+cover at least one submission since the reserve, or the result is
+`window-not-covering` before amount and currency are compared. The row
+compared is the first settlement whose ref is
 `x402-<nonce>` and which passes the time condition, and amount and
 currency are read from that row. A later row does not repair a mismatch
 on it. The time condition applies when this nonce has an earlier
@@ -76,20 +83,12 @@ no usable issuer pin it is a warning on the run.
 
 Hybrid Ed25519 and ML-DSA-87 signatures are opt-in. `createHybridPolicy`,
 `pemPqSigner`, `signPqCoseSign1` and `verifyHybridEnvelope` are the
-`@cedulon/cose` entry points. `verifyCoseSign1` stays Ed25519 and returns
-false for algorithm -50. `signHybridReceipt` and `verifyHybridReceipt` are
-the `@cedulon/receipts` entry points. `verifyReceipt` checks the presented
-`encoding` and the presented claims as well as the classic COSE bytes.
-`publicAnchorEncoding` reads the presented claims: in `public-hash` mode
-it returns `policyHash`, `manifestHash` and `timestampMs` from those
-claims and `receiptHash` of the classic COSE bytes, and otherwise it
-returns the presented `claims`. Neither reads `pqCoseHex`. `receiptHash`,
-when `encoding` is `cose` and `coseHex` is present, is the SHA-256 of
-those COSE bytes, and `scittAnchorStub` returns `receiptHash`.
-`signHybridCheckpoint` and `verifyHybridCheckpoint` are the
-`@cedulon/checkpoint` entry points. `checkpointHash` is the SHA-256 of the
-COSE bytes decoded from `coseHex`, not of the hex text, and inclusion
-proofs do not cover `pqCoseHex`. `audit` takes a hybrid policy as its
+`@cedulon/cose` entry points. `signHybridReceipt` and `verifyHybridReceipt`
+are the `@cedulon/receipts` entry points. `signHybridCheckpoint` and
+`verifyHybridCheckpoint` are the `@cedulon/checkpoint` entry points. The
+existing classic functions behave as in 0.19.0 and do not read `pqCoseHex`:
+`verifyCoseSign1`, `verifyReceipt`, `publicAnchorEncoding`, `receiptHash`,
+`scittAnchorStub`, `checkpointHash` and inclusion proofs. `audit` takes a hybrid policy as its
 second argument. `checkHybridPresentedForm` walks the wrapper. `audit`
 with no policy argument, or with `{ mode: "classic" }`, is the classic
 audit of this tree, including `duplicate-nonce`. `auditWindows` takes no
@@ -99,11 +98,13 @@ argument. The x402 adapter does not call `audit`. The four codes appended after
 `pq-signature-bad`, `pq-suite-mismatch` and `pq-unsupported-runtime`. The
 finding-object version stays 1. A report that contains one of them is not
 successful, and its guarantee is conditional. `createHybridPolicy` checks
-the policy shape, then the pins, then the verification probe. A shape failure is
+the policy shape, then the pin text (form, bounds, canonical DER, `kid`
+collisions), then the verification probe; the keys are imported and their
+algorithm checked after the probe succeeds. A shape failure is
 `presented-object-malformed` with detail `hybrid-policy-invalid`; the
 classic policy never reaches that function. A pin that does not read is
 `trust-key-unreadable` with detail `hybrid-pin-invalid`.
-`pq-unsupported-runtime` is the probe failing after those checks pass,
+`pq-unsupported-runtime` is the probe failing after the shape and pin-text checks pass,
 and that refusal does not read the evidence. A PQ half that names no
 configured pair is
 `issuer-key-mismatch`, which is a code of the classic audit, not a fifth

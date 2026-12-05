@@ -3530,7 +3530,7 @@ The codes of Appendix B are the core algorithm's.
 - The re-submission of an indeterminate payment no longer releases the nonce or the allowance when the rail answers "failed". The payment stays indeterminate until a verified rail extract resolves it, or a later idempotent retry answers "settled" and the receipt is recorded (`MUST-T12-4`).
 - A nonce that appears on more than one settled receipt of the issuer is reported as `duplicate-nonce` (`MUST-T10-21`). The check runs with the repeated-ref check, before the time sieve. Receipts that also share one ref are reported only as `duplicate-ref`.
 - The coverage statement in -06 said every requirement added in the posted series was covered red-then-green, with the reversal branch of `MUST-T12-4` as the one exception. That sentence was wrong: the -06 tree's re-submission path released a payment in doubt when the rail answered "failed".
-- Optional hybrid Ed25519 + ML-DSA-87 signatures are specified in {{CEDULON-PQ}}. An audit called without a policy argument, or with the classic policy, is unchanged. The four codes it adds follow the codes of this document.
+- Optional hybrid Ed25519 + ML-DSA-87 signatures are specified in {{CEDULON-PQ}}. The hybrid layer does not apply to an audit called without a policy argument or with the classic policy. The four codes it adds follow the codes of this document.
 
 # Changes since -05 {#changes-05}
 
@@ -3666,7 +3666,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1406 cases, 4 skipped with a stated reason rather than passing
+  1408 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -3700,8 +3700,8 @@ those nine at 0.19.0. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those nine
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: every behaviour the 0.20.0 section of
-the companion repository's `docs/UPGRADING.md` lists is in this
+working tree, with one limit: every change the 0.20.0 section of
+the companion repository's `docs/UPGRADING.md` lists as new is in this
 working tree and in no published version yet. That section is the
 list. This sentence does not repeat it.
 
