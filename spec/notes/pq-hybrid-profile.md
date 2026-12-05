@@ -187,8 +187,8 @@ refused object is left out, with one PQ finding. The classic audit then
 answers every classic question as it does without a policy, so for data
 whose every PQ half verifies the hybrid report is the classic report. The two
 exceptions are an empty submission and the bounds: the hex budget below,
-and the data walk, where nesting deeper than 256, more than 4,000,000
-objects, or an array longer than 4,000,000 entries throws `audit-too-large`
+and the data walk, where an object or array nested deeper than 256
+levels, more than 4,000,000 objects, or an array longer than 4,000,000 entries throws `audit-too-large`
 on the `hybrid-depth`, `hybrid-objects` or `hybrid-array-length` axis
 before anything is read. PQ findings come first
 in the report. The four PQ codes are appended to finding-object version 1,

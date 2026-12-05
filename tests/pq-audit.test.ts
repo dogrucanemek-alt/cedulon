@@ -2195,6 +2195,14 @@ describe("hybrid audit corrections", () => {
     }
   });
 
+  it("reads a witness list that is not a list the way the classic audit does", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openedWindow(roles());
+    const input = { receipts: [opened.receipt], checkpoints: [], inclusionReceipts: false };
+    const report = auditClosed(input, opened.keys.policy);
+    assert.equal(sameShape(report, classicPreserved(input, opened.keys.policy)), true);
+  });
+
   it("touches a proxy with no trap at all, at the root, as a list, in a list, or as an array root", () => {
     if (!requirePositiveRuntime()) return;
     const opened = openedWindow(roles());

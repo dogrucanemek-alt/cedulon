@@ -263,8 +263,9 @@ export function prepareHybridLayer(
   if (!Array.isArray(receipts)) return malformed("receipts", "not-array");
   const checkpoints = memberList(input, "checkpoints");
   if (!Array.isArray(checkpoints)) return malformed("checkpoints", "not-array");
+  // A witness list that is not a list carries no evidence: the classic audit
+  // receives it as presented and answers as it does without a policy.
   const inclusions = memberList(input, "inclusionReceipts");
-  if (inclusions === "not-array") return malformed("inclusionReceipts", "not-array");
   // The classic audit uses an anchor only when the member is truthy.
   const anchorValue = input.anchorCheckpoint;
   const anchor = anchorValue ? anchorValue : undefined;
@@ -392,6 +393,7 @@ export function prepareHybridLayer(
     classic.inclusionReceipts = entries;
   }
 
+  if (inclusions === "not-array") classic.inclusionReceipts = input.inclusionReceipts;
   classic.receipts = classicReceipts;
   classic.checkpoints = classicCheckpoints;
   classic.issuerTrust = { publicKeyPem: policy.classicIssuerKeys() };
