@@ -36,6 +36,12 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The PQ differential test builds tools/pq-interop with GOTOOLCHAIN=local.
+          # The runner images carry an older Go or none, which fails or skips it.
+          go-version-file: tools/pq-interop/go.mod
+          cache: false
       - name: show the line-ending and temp configuration this runner actually has
         shell: bash
         run: |

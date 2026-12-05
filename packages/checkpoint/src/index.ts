@@ -8,13 +8,17 @@ export {
   findEquivocation,
   redactCheckpointTotals,
   signCheckpoint,
+  signHybridCheckpoint,
   totalsFromDecisionRecords,
   totalsFromReceipts,
   verifyCheckpoint,
   verifyCheckpointUnderPin,
+  verifyHybridCheckpoint,
   type ChainBreak,
   type CheckpointClaims,
   type Equivocation,
+  type HybridCheckpoint,
+  type HybridVerifyResult,
   type SignedCheckpoint,
 } from "./checkpoint.ts";
 export {

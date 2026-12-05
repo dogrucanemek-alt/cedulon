@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import {
   coseDecodeRefusalHex,
+  createHybridPolicy,
   decodeCoseSign1,
   decodeProtectedHeader,
   hexToBytes,
   kidFromPublicKeyPem,
   sameSpkiKey,
   toSpkiDer,
+  type HybridPolicyConfig,
 } from "@cedulon/cose";
 import {
   applyInclusionProof,
@@ -69,6 +71,7 @@ import {
   withIntentionalThrowScope,
 } from "./intentional-throw.ts";
 import { runWindows, type WindowInput, type WindowsInput, type WindowsReport } from "./windows.ts";
+import { prepareHybridLayer, type HybridAuditInput, type HybridFinding } from "./hybrid-audit.ts";
 
 export { DEFAULT_CLOCK_SKEW_MS };
 export {
@@ -79,7 +82,12 @@ export {
   type ReconciliationProfile,
 } from "./profile.ts";
 export { DECISION_PROFILE } from "./profiles/decision.ts";
-export { checkPresentedForm, type PresentedFormProblem } from "./presented-form.ts";
+export { checkHybridPresentedForm, checkPresentedForm, type PresentedFormProblem } from "./presented-form.ts";
+export {
+  HYBRID_AUDIT_HEX_BUDGET,
+  type HybridAuditInput,
+  type HybridInclusionReceipt,
+} from "./hybrid-audit.ts";
 
 export const FINDING_CODES = [
   "settlement-without-receipt",
@@ -88,6 +96,7 @@ export const FINDING_CODES = [
   "checkpoint-total-mismatch",
   "checkpoint-head-mismatch",
   "duplicate-ref",
+  "duplicate-nonce",
   "settlement-mismatch",
   "equivocation",
   "window-coverage",
@@ -139,6 +148,10 @@ export const FINDING_CODES = [
   "effect-mismatch",
   "effect-class-mismatch",
   "presented-object-malformed",
+  "pq-signature-missing",
+  "pq-signature-bad",
+  "pq-suite-mismatch",
+  "pq-unsupported-runtime",
 ] as const;
 
 export type FindingCode = (typeof FINDING_CODES)[number];
@@ -416,6 +429,11 @@ type AuditDetailed = {
   deferredRows: DeferredRow[];
   /** Refs of rows this window paired by name with one of its own receipts. */
   matched: string[];
+  /**
+   * The receipts the nonce and ref clash walked. A run of windows groups
+   * these to see a nonce that no single window holds twice.
+   */
+  clashReceipts: SignedReceipt[];
   /**
    * The highest-epoch checkpoint in the coverage set (issuer-root attested, or
    * the pinless working set when no issuer key was stated). What the next
@@ -744,7 +762,7 @@ function pushDuplicateRefs(
  * pin used to take both down with it, quietly simplifying the picture.
  */
 export function findReceiptSelfConsistency(receipts: SignedReceipt[]): Finding[] {
-  return [...findReceiptDefects(receipts), ...findReceiptRefClashes(receipts)];
+  return [...findReceiptDefects(receipts), ...findReceiptRefClashes(receipts), ...findReceiptNonceClashes(receipts)];
 }
 
 /**
@@ -778,6 +796,34 @@ export function findReceiptRefClashes(receipts: SignedReceipt[]): Finding[] {
     .map((r) => ({ ref: receiptRef(r), id: r.claims.nonce, side: "receipt" as const }))
     .filter((x): x is typeof x & { ref: string } => x.ref !== null);
   pushDuplicateRefs(withRef, findings);
+  return findings;
+}
+
+/**
+ * A nonce on more than one settled receipt is the issuer breaking nonce
+ * uniqueness (MUST-T3-1). When the receipts with that nonce also share one
+ * ref, `duplicate-ref` already reports them: do not report `duplicate-nonce`
+ * in addition for that group.
+ */
+export function findReceiptNonceClashes(receipts: SignedReceipt[]): Finding[] {
+  const findings: Finding[] = [];
+  const byNonce = new Map<string, SignedReceipt[]>();
+  for (const receipt of receipts.filter(isSettled)) {
+    const group = byNonce.get(receipt.claims.nonce);
+    if (group) group.push(receipt);
+    else byNonce.set(receipt.claims.nonce, [receipt]);
+  }
+  for (const [nonce, group] of byNonce) {
+    if (group.length < 2) continue;
+    const refs = group.map((receipt) => receiptRef(receipt));
+    const shared = refs[0];
+    if (shared !== undefined && shared !== null && refs.every((ref) => ref === shared)) continue;
+    findings.push({
+      code: "duplicate-nonce",
+      id: nonce,
+      detail: `nonce ${nonce} appears on settled receipts for refs ${refs.map((ref) => ref ?? "null").join(", ")}`,
+    });
+  }
   return findings;
 }
 
@@ -1882,6 +1928,7 @@ function safetyNetDetailed(): AuditDetailed {
     carried: [],
     deferredRows: [],
     matched: [],
+    clashReceipts: [],
   };
 }
 
@@ -1895,6 +1942,7 @@ function safetyNetWindowsReport(): WindowsReport {
     summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
     windows: [],
     findings,
+    warnings: [],
     resolved: 0,
   };
 }
@@ -1991,8 +2039,108 @@ function expectedWindowState(start: unknown, end: unknown): "absent" | "valid" |
   return "valid";
 }
 
-export function audit(input: AuditInput): AuditReport {
-  return auditDetailed(input).report;
+function enumerableKeys(value: object): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+  for (
+    let cur: object | null = value;
+    cur !== null && cur !== Object.prototype;
+    cur = Object.getPrototypeOf(cur) as object | null
+  ) {
+    for (const key of Object.keys(cur)) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+function isExactClassicPolicy(policy: unknown): policy is { mode: "classic" } {
+  if (policy === null || typeof policy !== "object" || Array.isArray(policy)) return false;
+  const mode = Object.getOwnPropertyDescriptor(policy, "mode");
+  if (mode === undefined || mode.enumerable !== true || mode.value !== "classic") return false;
+  const keys = enumerableKeys(policy);
+  return keys.length === 1 && keys[0] === "mode";
+}
+
+function refusedReport(finding: Finding): AuditReport {
+  const findings = [finding];
+  // The published guarantee sentence names the classic set. A hybrid runtime
+  // refusal is not in that sentence; it still leaves the report conditional.
+  const guarantee =
+    finding.code.startsWith("pq-") || reportGuarantee([], findings) === "conditional"
+      ? "conditional"
+      : "unconditional";
+  return {
+    ok: false,
+    findings,
+    warnings: [],
+    guarantee,
+    summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
+    counts: emptyAuditCounts(),
+  };
+}
+
+/**
+ * The classic report with the post-quantum findings in front. With no PQ
+ * finding the classic report is returned as it is: the hybrid audit of
+ * evidence whose every PQ half verifies is the classic audit of that evidence.
+ */
+function withHybridFindings(report: AuditReport, pq: HybridFinding[], submittedReceipts: number): AuditReport {
+  if (pq.length === 0) return report;
+  const findings: Finding[] = [...pq, ...report.findings];
+  return {
+    ...report,
+    ok: false,
+    findings,
+    guarantee: "conditional",
+    summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
+    counts: { ...report.counts, receipts: { ...report.counts.receipts, submitted: submittedReceipts } },
+  };
+}
+
+/**
+ * A thin layer over the classic audit. The hybrid layer judges only the
+ * post-quantum half of each object, hands the classic object of every accepted
+ * one to the classic audit pinned to the policy's Ed25519 keys, leaves the
+ * refused ones out, and puts its findings in front of the classic report.
+ */
+function runHybridAudit(input: unknown, policy: unknown): AuditReport {
+  const created = createHybridPolicy(policy as HybridPolicyConfig);
+  if (!created.ok) {
+    if (created.code === "hybrid-pin-invalid") {
+      return refusedReport({ code: "trust-key-unreadable", id: "issuer", detail: "hybrid-pin-invalid" });
+    }
+    if (created.code === "pq-unsupported-runtime") {
+      return refusedReport({ code: "pq-unsupported-runtime", id: "runtime", detail: "pq-unsupported-runtime" });
+    }
+    return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
+  }
+  const layer = prepareHybridLayer(input, created.policy, assertAuditBounds);
+  if (!layer.ok) return refusedReport(layer.finding);
+  return withHybridFindings(auditDetailed(layer.classic).report, layer.findings, layer.submittedReceipts);
+}
+
+/**
+ * Classic evidence stays on the one-argument call, or on `{ mode: "classic" }`.
+ * A hybrid window passes `HybridPolicyConfig`. Any other policy fails closed.
+ * `auditWindows`, MCP, x402 and the CLI keep the classic entry.
+ */
+export function audit(input: HybridAuditInput, policy: HybridPolicyConfig): AuditReport;
+export function audit(input: AuditInput, policy?: { mode: "classic" }): AuditReport;
+export function audit(input: AuditInput | HybridAuditInput, policy?: unknown): AuditReport {
+  if (policy !== undefined && !isExactClassicPolicy(policy)) {
+    return withIntentionalThrowScope(() => {
+      try {
+        return runHybridAudit(input, policy);
+      } catch (err) {
+        if (isIntentionalThrow(err)) throw err;
+        return safetyNetReport();
+      }
+    });
+  }
+  return auditDetailed(input as AuditInput).report;
 }
 
 /**
@@ -2690,9 +2838,12 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // is a failure. Without one nothing distinguishes a submitted receipt from any
   // other, so the same clash cannot be pinned on anyone - said out loud, but not
   // as a verdict against a set the verifier cannot vouch for.
-  for (const clash of findReceiptRefClashes(
-    (issuerPinUsable ? attested : unpinnedWorkingSet).filter((r): r is SignedReceipt => !isDecisionRecord(r, pop)),
-  )) {
+  // Both clashes are asked of the accepted set, before the time sieve: `inScope`
+  // is the sieved population and is not the set walked here.
+  const clashSet = (issuerPinUsable ? attested : unpinnedWorkingSet).filter(
+    (r): r is SignedReceipt => !isDecisionRecord(r, pop),
+  );
+  for (const clash of [...findReceiptRefClashes(clashSet), ...findReceiptNonceClashes(clashSet)]) {
     if (issuerPinUsable) {
       findings.push(clash);
     } else {
@@ -3188,6 +3339,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     carried,
     deferredRows,
     matched,
+    clashReceipts: clashSet,
     lastAttestedCheckpoint: coverageCheckpoints.reduce<SignedCheckpoint | undefined>(
       (last, cp) => (last === undefined || cp.claims.epoch > last.claims.epoch ? cp : last),
       undefined,
@@ -3966,6 +4118,10 @@ export function auditWindows(input: WindowsInput): WindowsReport {
         guarantee: reportGuarantee,
         summary: reportSummary,
         defaultProfile: SPEND_PROFILE,
+        nonceClashes: findReceiptNonceClashes,
+        refClashes: findReceiptRefClashes,
+        issuerPinUsable: (issuerTrust) =>
+          issuerTrust !== undefined && pinnedKeys(issuerTrust.publicKeyPem).usable.length > 0,
       });
       // Each window walk checks the run-level collection it is handed; a run
       // with no window never reaches a walk, so the run checks it as well.

@@ -1,4 +1,5 @@
 import type { SignedCheckpoint } from "@cedulon/checkpoint";
+import type { SignedReceipt } from "@cedulon/receipts";
 
 import type {
   AuditInput,
@@ -22,6 +23,11 @@ type WindowDetail = {
   deferredRows: Array<{ ref: string; edges: Edge[] }>;
   /** Rows this window paired by name with one of its own receipts. */
   matched: string[];
+  /**
+   * Receipts this window's nonce and ref clash walked: the accepted set under
+   * a usable issuer pin, otherwise the unpinned working set.
+   */
+  clashReceipts: SignedReceipt[];
   lastAttestedCheckpoint?: SignedCheckpoint;
 };
 
@@ -35,6 +41,15 @@ export type WindowsDeps = {
   guarantee: (warnings: Finding[], hard: Finding[]) => AuditReport["guarantee"];
   summary: (hard: Finding[], words: ProfileWords, rowWithoutRecord: string) => string;
   defaultProfile: { words: ProfileWords; codes: { rowWithoutRecord: string } };
+  /** Same grouping as one window's audit, including the shared-ref skip. */
+  nonceClashes: (receipts: SignedReceipt[]) => Finding[];
+  /** Receipt-level duplicate-ref, the same helper one window uses. */
+  refClashes: (receipts: SignedReceipt[]) => Finding[];
+  /**
+   * True when the issuer root holds a key the verifier can decode.
+   * Same test the window walk uses.
+   */
+  issuerPinUsable: (issuerTrust: AuditInput["issuerTrust"]) => boolean;
 };
 
 export type WindowInput = {
@@ -56,6 +71,8 @@ export type WindowsReport = {
   summary: string;
   windows: AuditReport[];
   findings: Array<Finding & { window?: number }>;
+  /** Run-level warnings. A window's own warnings stay on that window's report. */
+  warnings: Finding[];
   resolved: number;
 };
 
@@ -108,6 +125,57 @@ function trustForWindow(
     };
   }
   return trust;
+}
+
+/**
+ * A nonce clash the per-window audits cannot see: the same grouping as
+ * `nonceClashes`, kept only when the settled receipts sit in more than one
+ * window. A group inside one window is that window's finding.
+ */
+function crossWindowNonceClashes(
+  details: WindowDetail[],
+  nonceClashes: (receipts: SignedReceipt[]) => Finding[],
+): Finding[] {
+  const settled: Array<{ receipt: SignedReceipt; window: number }> = [];
+  details.forEach((detail, window) => {
+    for (const receipt of detail.clashReceipts) {
+      if (receipt.claims.outcome === "settled") settled.push({ receipt, window });
+    }
+  });
+  return nonceClashes(settled.map((item) => item.receipt)).filter((finding) => {
+    const windows = new Set<number>();
+    for (const item of settled) {
+      if (item.receipt.claims.nonce === finding.id) windows.add(item.window);
+    }
+    return windows.size > 1;
+  });
+}
+
+/**
+ * A receipt-level ref clash the per-window audits cannot see: the same
+ * grouping as `refClashes`, kept only when the settled receipts sit in more
+ * than one window. A group inside one window is that window's finding.
+ * One receipt object presented twice is two occurrences, the same rule the
+ * window walk uses: this list is not folded by object identity.
+ */
+function crossWindowRefClashes(
+  details: WindowDetail[],
+  refClashes: (receipts: SignedReceipt[]) => Finding[],
+): Finding[] {
+  const settled: Array<{ receipt: SignedReceipt; window: number }> = [];
+  details.forEach((detail, window) => {
+    for (const receipt of detail.clashReceipts) {
+      if (receipt.claims.outcome === "settled") settled.push({ receipt, window });
+    }
+  });
+  return refClashes(settled.map((item) => item.receipt)).filter((finding) => {
+    const windows = new Set<number>();
+    for (const item of settled) {
+      const ref = item.receipt.claims.x402PaymentRef;
+      if (ref !== null && ref === finding.id) windows.add(item.window);
+    }
+    return windows.size > 1;
+  });
 }
 
 export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsReport {
@@ -175,6 +243,33 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
     });
   }
 
+  const runWarnings: Finding[] = [];
+  const crossNonce = crossWindowNonceClashes(details, deps.nonceClashes);
+  // The settlement-row check above already reports a ref counted for two
+  // receipts across an edge. Do not report that ref a second time.
+  const reportedRef = new Set(
+    findings.filter((finding) => finding.code === "duplicate-ref").map((finding) => finding.id),
+  );
+  const crossRef = crossWindowRefClashes(details, deps.refClashes).filter(
+    (finding) => !reportedRef.has(finding.id),
+  );
+  if (crossNonce.length > 0 || crossRef.length > 0) {
+    let pinUsable = false;
+    try {
+      pinUsable = deps.issuerPinUsable(input.issuerTrust);
+    } catch {
+      // A pin this helper cannot read is not usable. Do not let that throw
+      // replace the run with the safety net.
+      pinUsable = false;
+    }
+    const cross = [...crossNonce, ...crossRef];
+    if (pinUsable) {
+      findings.push(...cross);
+    } else {
+      for (const clash of cross) runWarnings.push({ ...clash, severity: "warn" });
+    }
+  }
+
   const removed = new Set<string>();
   let resolved = 0;
   details.forEach((d, i) => {
@@ -208,12 +303,15 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
   const windows = details.map((d) => d.report);
   // Only a settlement row's deferral is resolved or hardened here; a receipt's
   // deferral at an outer edge keeps its warning even if its nonce reads like a ref.
-  const warnings = details.flatMap((d, i) =>
-    d.report.warnings.filter(
-      (w) =>
-        !(w.code === "boundary-deferred" && w.needs?.evidence === "receipts" && removed.has(`${i}\u0000${w.id}`)),
+  const warnings = [
+    ...runWarnings,
+    ...details.flatMap((d, i) =>
+      d.report.warnings.filter(
+        (w) =>
+          !(w.code === "boundary-deferred" && w.needs?.evidence === "receipts" && removed.has(`${i}\u0000${w.id}`)),
+      ),
     ),
-  );
+  ];
   const hard = [...findings, ...windows.flatMap((r) => r.findings)];
   const profile = input.profile ?? deps.defaultProfile;
   return {
@@ -222,6 +320,7 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
     summary: deps.summary(hard, profile.words, profile.codes.rowWithoutRecord),
     windows,
     findings,
+    warnings: runWarnings,
     resolved,
   };
 }

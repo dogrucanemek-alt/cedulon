@@ -52,6 +52,21 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.20.0` is prepared in this tree and is not a published npm release. A push
+of a `v*` tag starts the publish job in `release.yml`. `npm publish` runs
+only after the checks that workflow runs before publishing pass, and this paragraph is brought up to what was published once the
+registry answers. The changes since 0.19.0 are listed in the 0.20.0
+section of `docs/UPGRADING.md`. In short: a failed
+re-submission keeps an indeterminate payment indeterminate (`MUST-T12-4`),
+`resolveIndeterminate` accepts only a rail extract that verifies under the
+supplied rail key, `duplicate-nonce` is a new finding, and hybrid Ed25519
+and ML-DSA-87 signatures are opt-in. An audit called with no policy
+argument or with `{ mode: "classic" }` does not use the hybrid layer.
+The launchers `cedulon` and `cedulon-mcp` move to 1.7.0 and depend on
+`^0.20.0`. `release.yml` publishes the nine `@cedulon/*` packages and
+does not publish the launchers; 1.7.0 is a separate publish. The 1.6.0
+launchers depend on `^0.19.0`, which does not accept 0.20.0.
+
 `0.19.0` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `b0ef2d8`, and it is what an
 installed package now answers. Measured from the published packages rather
@@ -986,7 +1001,7 @@ window. `@cedulon/x402-adapter` is used for its types; there is no
 live x402 rail.
 
 The packages `@verax-ai/body`, `@verax-ai/proxy` and
-`@verax-ai/inventory` are on npm at 0.9.0
+`@verax-ai/inventory` are on npm at 0.11.0
 (<https://www.npmjs.com/package/@verax-ai/body>,
 <https://www.npmjs.com/package/@verax-ai/proxy>,
 <https://www.npmjs.com/package/@verax-ai/inventory>). The MCP
@@ -1004,7 +1019,7 @@ one amount. A tenant boundary has not been exercised with two live
 customers. License: Apache-2.0. Contact: the author of
 draft-dogru-cedulon.
 
-Version compatibility: Verax 0.9.0 depends on `@cedulon/*` 0.16.0.
+Version compatibility: Verax 0.11.0 depends on `@cedulon/*` 0.16.0.
 Those packages are not claimed to implement a posted revision: 0.14.0,
 0.15.0 and 0.16.0 each changed verifier behaviour after
 draft-dogru-cedulon-09 was posted, as `docs/UPGRADING.md` records, and

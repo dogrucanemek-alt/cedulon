@@ -3,18 +3,26 @@ import { canonical, hashClaimRefusal, isValidAmountText } from "@cedulon/core";
 import {
   CTY_CHECKPOINT,
   asMap,
+  assertHybridPayloadBound,
   cborMap,
+  createHybridPolicy,
   decodeCbor,
   decodeCoseSign1,
   encodeCbor,
+  hexToBytes,
   mapGet,
   asSigner,
   sameSpkiKey,
   signCoseSign1,
+  signPqCoseSign1,
   verifyCoseSign1,
-  type Signer,
+  verifyHybridEnvelope,
   type CborMap,
   type CborVal,
+  type HybridPolicy,
+  type HybridVerifyResult,
+  type PqSigner,
+  type Signer,
 } from "@cedulon/cose";
 import { receiptHash, type SignedReceipt } from "@cedulon/receipts";
 import { strictHexBytes } from "./transparency.ts";
@@ -198,6 +206,24 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
   };
 }
 
+function assertCheckpointHashes(claims: CheckpointClaims): void {
+  const head = hashClaimRefusal("chainHeadHash", claims.chainHeadHash, true);
+  if (head) throw new Error(head);
+  const prev = hashClaimRefusal("prevCheckpointHash", claims.prevCheckpointHash, true);
+  if (prev) throw new Error(prev);
+}
+
+/** Sign `payload`. Callers encode the claims once and pass those bytes. */
+function signedCoseCheckpoint(claims: CheckpointClaims, payload: Uint8Array, signer: Signer): SignedCheckpoint {
+  const cose = signCoseSign1(payload, signer, CTY_CHECKPOINT);
+  return {
+    claims,
+    publicKeyPem: signer.publicKeyPem,
+    encoding: "cose",
+    coseHex: Buffer.from(cose).toString("hex"),
+  };
+}
+
 export function signCheckpoint(
   claims: CheckpointClaims,
   privateKeyPem: string,
@@ -210,17 +236,8 @@ export function signCheckpoint(
   publicKeyPem?: string,
 ): SignedCheckpoint {
   const signer = asSigner(key, publicKeyPem);
-  const head = hashClaimRefusal("chainHeadHash", claims.chainHeadHash, true);
-  if (head) throw new Error(head);
-  const prev = hashClaimRefusal("prevCheckpointHash", claims.prevCheckpointHash, true);
-  if (prev) throw new Error(prev);
-  const cose = signCoseSign1(checkpointToCbor(claims), signer, CTY_CHECKPOINT);
-  return {
-    claims,
-    publicKeyPem: signer.publicKeyPem,
-    encoding: "cose",
-    coseHex: Buffer.from(cose).toString("hex"),
-  };
+  assertCheckpointHashes(claims);
+  return signedCoseCheckpoint(claims, checkpointToCbor(claims), signer);
 }
 
 /**
@@ -353,6 +370,89 @@ export function findEquivocation(
     if (hashes.size > 1) {
       return { epoch, hashes: [...hashes].sort() };
     }
+  }
+  return null;
+}
+
+export type { HybridVerifyResult } from "@cedulon/cose";
+
+/** Classic checkpoint plus the ML-DSA-87 COSE_Sign1 that binds its bytes. */
+export type HybridCheckpoint = {
+  hybrid: 1;
+  checkpoint: SignedCheckpoint;
+  pqCoseHex: string;
+};
+
+/**
+ * Sign the classic checkpoint, then the PQ half over those exact bytes.
+ * Returned only after both halves verify. A failure throws and publishes nothing.
+ */
+export function signHybridCheckpoint(
+  claims: CheckpointClaims,
+  classicSigner: Signer,
+  pqSigner: PqSigner,
+): HybridCheckpoint {
+  const payload = checkpointToCbor(claims);
+  assertHybridPayloadBound(payload);
+  assertCheckpointHashes(claims);
+  const checkpoint = signedCoseCheckpoint(claims, payload, classicSigner);
+  const pq = signPqCoseSign1(hexToBytes(checkpoint.coseHex), pqSigner, CTY_CHECKPOINT);
+  const hybrid: HybridCheckpoint = {
+    hybrid: 1,
+    checkpoint,
+    pqCoseHex: Buffer.from(pq).toString("hex"),
+  };
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "signing-self-check",
+    receiptPairs: [{ ed25519Spki: classicSigner.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
+    checkpointPairs: [{ ed25519Spki: classicSigner.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
+  });
+  if (!created.ok) {
+    throw new Error(created.code);
+  }
+  const verified = verifyHybridCheckpoint(hybrid, created.policy);
+  if (!verified.ok) {
+    throw new Error("pq-signer-failed");
+  }
+  return hybrid;
+}
+
+/**
+ * Evidence verification of an object the caller has already parsed.
+ * Malformed input and a missing runtime return a result. The size, UTF-8,
+ * depth, and top-level shape checks apply to evidence presented as bytes
+ * or a file. TypeScript reads those bytes through `readPresentedJson`.
+ * A byte limit cannot apply to an object. Read a file through
+ * `readPresentedJson` before calling this function.
+ */
+export function verifyHybridCheckpoint(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
+  return verifyHybridEnvelope(evidence, policy, "checkpoint", (payload, nested) => checkpointClaimsOk(payload, nested));
+}
+
+function checkpointClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {
+  // `encoding` is an acceptance condition of a Spend Receipt and is not read
+  // on a checkpoint (core-06, Changes since -05).
+  const claims = nested.claims;
+  if (claims === null || typeof claims !== "object" || Array.isArray(claims)) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+  }
+  const presented = claims as CheckpointClaims;
+  const head = hashClaimRefusal("chainHeadHash", presented.chainHeadHash, true);
+  if (head) {
+    return { ok: false, code: "pq-suite-mismatch", detail: head };
+  }
+  const prev = hashClaimRefusal("prevCheckpointHash", presented.prevCheckpointHash, true);
+  if (prev) {
+    return { ok: false, code: "pq-suite-mismatch", detail: prev };
+  }
+  try {
+    const decoded = checkpointFromCbor(payload);
+    if (canonical(decoded) !== canonical(presented)) {
+      return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+    }
+  } catch {
+    return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
   }
   return null;
 }

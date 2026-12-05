@@ -44,4 +44,25 @@ draft fixes (section "The presented form") before an audit: missing and unlisted
 members, hex and base64 spelling, encoding, claims against the COSE
 octets, and the decoder floor. It does not verify signatures.
 
+Hybrid evidence is a library call. The policy is the issuer root, and it
+is passed beside the bundle:
+
+```ts
+import { audit, checkHybridPresentedForm } from "@cedulon/audit";
+
+const report = audit(bundle, {
+  mode: "hybrid",
+  issuerId,
+  receiptPairs,
+  checkpointPairs,
+});
+checkHybridPresentedForm(bundle);
+```
+
+`audit(bundle)` and `audit(bundle, { mode: "classic" })` stay on classic
+evidence, including when the caller also holds a hybrid wrapper it does
+not submit. `auditWindows`, the MCP tools, the x402 path, and the CLI
+keep that classic entry. `checkHybridPresentedForm` checks the wrapper
+and its bounds. It does not verify ML-DSA and it does not take pins.
+
 Repository: https://github.com/dogrucanemek-alt/cedulon
