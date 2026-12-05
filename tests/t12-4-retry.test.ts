@@ -472,4 +472,57 @@ describe("MUST-T12-4 re-submission does not return spending authority", () => {
     assert.equal(session.journal.length, journalBefore);
     assert.equal(reads, 1, "the extract body is read once");
   });
+
+  it("the extract member is read once, and an extract that is not data is refused", (t) => {
+    const n = nonce("extract-once");
+    const { session } = openIndeterminate(t, n);
+    const { extract, railKeyPem } = probeExtract(n, NOW, NOW + 10, []);
+    let reads = 0;
+    const counted = {
+      railKeyPem,
+      get extract(): SignedRailExtract {
+        reads += 1;
+        return extract;
+      },
+    } as unknown as IndeterminateEvidence;
+    // Absence over a covering window releases the reserve: the read count is
+    // what this case pins, so the outcome is only checked to be a release.
+    const released = session.resolveIndeterminate(n, counted, NOW + 1);
+    assert.equal(released.ok, true, JSON.stringify(released));
+    assert.equal(reads, 1, "the extract member is read once");
+
+    const m = nonce("extract-fn");
+    const second = openIndeterminate(t, m);
+    const notData = { ...probeExtract(m, NOW, NOW + 10, []).extract, extra: () => 1 } as unknown as SignedRailExtract;
+    const journalBefore = second.session.journal.length;
+    const out = second.session.resolveIndeterminate(m, { extract: notData, railKeyPem }, NOW + 1);
+    assertReserveKept(second.session, m, out, journalBefore);
+  });
+
+  it("a later row with the right amount does not repair the first counted row", (t) => {
+    const n = nonce("first-row");
+    const { session } = openIndeterminate(t, n);
+    const rail = generateExtractKeys();
+    const extract = signRailExtract(
+      {
+        accountId: "probe-account",
+        railId: "probe-rail",
+        windowStartMs: NOW,
+        windowEndMs: NOW + 10,
+        settlements: [
+          { ref: `x402-${n}`, amount: "2", currency: "USD", timestampMs: NOW },
+          { ref: `x402-${n}`, amount: "1", currency: "USD", timestampMs: NOW + 1 },
+        ],
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+    const journalBefore = session.journal.length;
+    const out = session.resolveIndeterminate(n, { extract, railKeyPem: rail.publicKeyPem }, NOW + 1);
+    assert.equal(out.ok, false, JSON.stringify(out));
+    if (out.ok) return;
+    assert.equal(out.reason, "evidence-mismatch");
+    assert.equal(foldedPhase(session, n), "indeterminate");
+    assert.equal(session.journal.length, journalBefore);
+  });
 });

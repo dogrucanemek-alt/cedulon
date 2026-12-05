@@ -4,7 +4,6 @@ abbrev: Cedulon PQ Hybrid
 docname: draft-dogru-cedulon-pq-hybrid-00
 date: 2026-12-05
 category: info
-submissiontype: independent
 ipr: trust200902
 area: sec
 workgroup:
@@ -55,7 +54,8 @@ informative:
 --- abstract
 
 This document specifies an optional second signature on the spend
-receipts and epoch checkpoints of {{CEDULON-CORE}}. The nested object
+receipts and epoch checkpoints of the Cedulon core document
+(draft-dogru-cedulon-core). The nested object
 keeps the core profile, including its Ed25519 signature. A wrapper
 adds one ML-DSA-87 COSE_Sign1 over the same payload and binds that
 signature to the classic COSE bytes. A verifier that does not
@@ -520,9 +520,10 @@ signing probe throws `pq-unsupported-runtime` and returns no wrapper.
 The hybrid audit judges the PQ half, then runs the audit of
 {{CEDULON-CORE}} on the classic objects with the policy's Ed25519 keys.
 
-The audit's second argument is the configuration; the order is the
-policy prepared from it, then the verification probe inside policy
-construction, then the evidence. A failed probe does not read the
+The audit's second argument is the configuration. `createHybridPolicy`
+checks the configuration and the pin text, runs the verification
+probe, and then imports the keys; the evidence is read only after
+that. A failed probe does not read the
 evidence. An own data property `issuerTrust` is
 `presented-object-malformed` with detail `hybrid-issuer-trust`. An own
 data property `profile` is the same code with detail `hybrid-profile`.
