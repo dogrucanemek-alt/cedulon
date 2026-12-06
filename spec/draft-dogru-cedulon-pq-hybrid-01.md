@@ -45,10 +45,11 @@ normative:
         name: Emek Can Dogru
     date: 2026
     seriesinfo:
-      Internet-Draft: draft-dogru-cedulon-core-07
-    target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-core/07/
+      Internet-Draft: draft-dogru-cedulon-core-08
+    target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-core/08/
 informative:
   RFC7942:
+  RFC9338:
   RFC9942:
   RFC9943:
   RFC9955:
@@ -97,7 +98,8 @@ claims.
 # Introduction {#intro}
 
 Cedulon receipts and checkpoints are audit records of AI agent
-payments, and they may be retained for years. Ed25519 offers no protection
+payment attempts and their reconciliation, and they may be retained
+for years. Ed25519 offers no protection
 against a cryptographically relevant quantum computer. NIST IR 8547
 {{NIST-IR-8547}} deprecates quantum-vulnerable digital signature
 algorithms, EdDSA among them, after 2030 and disallows them under NIST
@@ -171,6 +173,16 @@ in two COSE_Sign1 objects, for three reasons.
 3. In that revision, the only composite algorithm with Ed25519 pairs
    it with ML-DSA-44. None pairs Ed25519 with ML-DSA-87.
 
+{{RFC9338}} permits a standalone V2 countersignature, CBOR tag 19,
+carried beside the target so the classic COSE bytes stay unchanged,
+while an embedded countersignature (header label 11 or 12) is an
+unprotected attribute and would change those bytes. The standalone
+form is verified over a Countersign_structure rather than a COSE
+Sig_structure. This profile uses ordinary COSE_Sign1 signing and
+verification for both halves and binds the shared payload to the
+complete classic encoding through the protected `cedulon-pair`
+digest.
+
 The cost of this choice is that the PQ half can be removed.
 {{properties}} states what follows from that.
 
@@ -202,8 +214,19 @@ relies on Ed25519 alone.
 ## Parameter Set {#parameter-set}
 
 This profile uses ML-DSA-87, which {{FIPS204}} places in security
-category 5, the highest of its three parameter sets. It does not
-define the use of ML-DSA-44 or ML-DSA-65. In the TypeScript
+category 5, the highest of its three parameter sets. That rating
+applies to the ML-DSA-87 component only. Ed25519 preserves
+compatibility with the core profile. {{RFC8032}} gives Ed25519 a
+nominal strength of 128 bits (Section 8.5). That is about 128 bits
+of classical security: the same section states that a quantum computer
+demolishes Ed25519, and the introduction of {{RFC8032}} states that
+Ed25519 is intended to operate at around the 128-bit security level
+and that a sufficiently large quantum computer would break it. Against
+an attacker who can forge Ed25519, protection against acceptance of
+newly chosen classic bytes depends on ML-DSA-87 remaining unforgeable
+under the pinned key and on the `cedulon-pair` binding remaining
+sound. This profile does not define the use of ML-DSA-44 or
+ML-DSA-65. In the TypeScript
 verifier, a PQ half that passes the earlier checks and carries
 algorithm -48 or -49 is `pq-suite-mismatch` with detail `pq-alg`. The
 test vectors include both cases.
@@ -218,8 +241,11 @@ add a new pair before it stops signing with an old one, and objects
 signed under the old pair still verify while that pair stays in the
 policy. This profile does not define how a verifier obtains the pins,
 how it keeps the pins that applied when an object was signed, or a
-trusted time for a signature. A key carried on the evidence has no
-authority.
+trusted time for a signature. A PQ half added to archived classic
+evidence authenticates the bound classic bytes under the PQ pin the
+verifier selects. Establishing when either signature existed, or which
+pins applied then, requires external evidence. A key carried on the
+evidence has no authority.
 
 ## Related Work
 
@@ -308,8 +334,13 @@ it is a non-empty array whose entries are drawn from the integers 1,
 header. Section 3.1 of {{RFC9052}} requires at least one element when
 `crit` is present, so an empty array is `cose-protected-header`. The
 TypeScript decoder and the Go runner both refuse it. `cedulon-pair`
-is not one of those integers, so it cannot appear in `crit`. Any
-other protected label is refused.
+is not one of those integers, so it cannot appear in `crit`. This
+application profile requires `cedulon-pair` in the PQ protected header
+and excludes it from `crit`, as Section 3.1 of {{RFC9052}} permits
+for a header parameter an application requires. A Cedulon hybrid
+verifier MUST check the label and its binding to the exact classic
+COSE bytes even when both COSE signatures verify. Any other protected
+label is refused.
 
 `kid` in each protected header is the leading 8 octets of SHA-256 of
 that algorithm's canonical SubjectPublicKeyInfo DER. The verifier
@@ -536,7 +567,11 @@ Private ML-DSA-87 PEM text is at most 512 characters, checked before
 import.
 
 `issuerId` is a string of 1 to 256 UTF-16 code units. No code unit
-below U+0020 is accepted, and U+007F is not accepted.
+below U+0020 is accepted, and U+007F is not accepted. `issuerId` is
+local policy metadata and is not a field of the signed receipt or
+checkpoint. The verifier selects a pinned pair by role and the two
+`kid` values, so reusing the same pair for the same role across
+issuers or environments requires external context to distinguish them.
 
 # Presented files and JSON {#presented}
 
@@ -710,7 +745,12 @@ witness. Any other classic body is removed with a finding even when
 every PQ half verifies.
 
 PQ findings come before the classic findings. A report that contains
-one is not successful, and its guarantee is conditional. The four
+one is not successful, and its guarantee is conditional. When the
+hybrid layer produces no finding, the report, including its
+guarantee, is the classic report. In that report, `unconditional` is
+the classic audit's completeness guarantee. A rail
+extract, a manifest, and a witness envelope carry no PQ half and stay
+under those classic checks. The four
 codes below are appended after `presented-object-malformed` in the
 finding-object code list. The finding-object version remains 1. A
 hybrid refusal sets `guarantee` to conditional, including
@@ -772,17 +812,31 @@ deterministic signatures under the empty context. The wrong-context
 negative vector is signed with the non-empty context
 `cedulon-pq-v1-context`. The Node vector is `node-hybrid-receipt.json`, with
 `node-pins.json`. The Node ML-DSA-87 signature is hedged, and a re-run
-does not reproduce it.
+does not reproduce it. Verifiers MUST accept a valid pure ML-DSA-87
+signature from either FIPS 204 signing variant when the context string
+is empty. The TypeScript `crypto.verify` call and the Go `mldsa.Verify`
+call do not take a signing-variant parameter. The TypeScript signer
+produces the hedged variant: `pemPqSigner` calls `crypto.sign` with no
+deterministic option, and a second signature over the same bytes does
+not repeat the first. The Go vector generator produces the
+deterministic variant: `signMLDSA` calls `SignDeterministic`, with an
+empty context on the positive vectors.
 
 # Security Considerations
 
-Both halves are required for a receipt, a checkpoint, and an anchor.
+Both halves are required for a receipt, a checkpoint, and an anchor
+checkpoint. An attached classic witness checkpoint body stays when the
+SHA-256 of its COSE octets equals the SHA-256 of a checkpoint whose PQ
+half verified in the same audit, and the classic audit then checks
+that body.
 The evidence verifier accepts an object only when the Ed25519
 signature and the ML-DSA-87 signature both verify
-under one configured pair. The audit accepts an object as coverage
-only when the PQ half verifies and the classic audit then accepts the
-nested object under the policy's Ed25519 keys. A key carried on the
-object is not that pair.
+under one configured pair. The audit passes a receipt, a checkpoint
+in the checkpoint list, an attached hybrid checkpoint, or the anchor
+checkpoint to the classic audit only when its PQ half verifies. The
+classic audit then judges those nested objects under the policy's
+Ed25519 keys. The attached classic witness body is the exception
+above. A key carried on the object is not that pair.
 
 `receiptHash`, `checkpointHash`, chain links, countersignatures over
 the classic COSE bytes (claim -70401), witness commitments, and SCITT
@@ -838,7 +892,10 @@ Coverage:
   builds and runs the Go runner when Go 1.27 or later is installed, is
   skipped when Go is not installed, and fails with an older Go. On a runtime that cannot verify ML-DSA-87, some
   tests return without the positive verification. The Go runner is
-  `tools/pq-interop`. No independent implementation is known.
+  `tools/pq-interop`. It parses the wire format and verifies both
+  signatures against one supplied key pair, and it does not apply a
+  multi-role policy, rotation, an anchor, or a witness audit. No
+  independent implementation is known.
 
 --- back
 
@@ -860,3 +917,26 @@ Coverage:
   added, so `SHA256SUMS` covers the other 30 files in `interop/pq/v1`.
 * The implementation-status count is the `npm run test:pq` measurement
   on this tree: 86 cases, none failing and none skipped.
+* {{CEDULON-CORE}} is draft-dogru-cedulon-core-08.
+* The introduction names payment attempts and their reconciliation.
+* After the composite reasons, {{design}} states why the profile uses
+  a second COSE_Sign1 and not an {{RFC9338}} countersignature.
+  {{RFC9338}} is an informative reference.
+* Security Considerations states the classic witness-body exception.
+* `cedulon-pair` is required by this application and excluded from
+  `crit`. A hybrid verifier checks that label and its binding to the
+  exact classic COSE bytes even when both COSE signatures verify.
+* Category 5 applies to the ML-DSA-87 component only. Ed25519 has a
+  nominal strength of 128 bits in {{RFC8032}}.
+* Verifiers accept either FIPS 204 signing variant of pure ML-DSA-87
+  under the empty context. The TypeScript signer produces the hedged
+  variant, and the Go vector generator produces the deterministic
+  variant.
+* The Go runner's scope is the wire format and both signatures against
+  one supplied key pair.
+* A PQ half on archived classic evidence does not establish when a
+  signature existed or which pins applied then.
+* `unconditional` is the classic audit's completeness guarantee when
+  the hybrid layer produces no finding.
+* `issuerId` is local policy metadata. Key selection is the role and
+  the two `kid` values.
