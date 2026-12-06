@@ -153,8 +153,8 @@ spec/                   draft-dogru-cedulon-10 (latest here; in preparation,
                         on the same reconciler; and the direction seeds
                         draft-dogru-cedulon-reattestation-00 and
                         draft-dogru-cedulon-streaming-00; and
-                        draft-dogru-cedulon-pq-hybrid-00 (posted
-                        5 December 2026): optional ML-DSA-87 signatures
+                        draft-dogru-cedulon-pq-hybrid-01 (posted
+                        6 December 2026), -00: optional ML-DSA-87 signatures
 THREAT_MODEL.md
 docs/RUN_AS_VERIFIER.md
 ```
