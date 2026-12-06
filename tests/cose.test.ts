@@ -12,6 +12,7 @@ import {
   bytesToHex,
   cborMap,
   compareEncodedKeys,
+  coseDecodeRefusal,
   coseDecodeRefusalHex,
   decodeCbor,
   decodeCoseSign1,
@@ -415,6 +416,27 @@ describe("COSE_Sign1 profile checks", () => {
     const bare = createPublicKey(k.publicKeyPem).export({ type: "spki", format: "der" }).toString("base64");
     assert.equal(verifyCoseSign1(msg, k.publicKeyPem, CTY_RECEIPT), true);
     assert.equal(verifyCoseSign1(msg, bare, CTY_RECEIPT), true);
+  });
+
+  it("refuses an empty crit array", () => {
+    const k = fixtureEd25519Pems();
+    const payload = encodeCbor(1);
+    const protectedHeader = encodeCbor(
+      cborMap([
+        [1, COSE_ALG_ED25519],
+        [2, []],
+        [3, CTY_RECEIPT],
+        [4, kidFromPublicKeyPem(k.publicKeyPem)],
+      ]),
+    );
+    assert.throws(
+      () => decodeProtectedHeader(protectedHeader),
+      (e: unknown) => e instanceof Error && e.message === "cose-protected-header",
+    );
+    const signature = new Uint8Array(sign(null, Buffer.from(sigStructure(protectedHeader, payload)), k.privateKeyPem));
+    const msg = encodeCoseSign1({ protectedHeader, unprotected: {}, payload, signature });
+    assert.equal(verifyCoseSign1(msg, k.publicKeyPem, CTY_RECEIPT), false);
+    assert.equal(coseDecodeRefusal(msg), "cose-protected-header");
   });
 
   it("RED then GREEN: a protected header that names a critical parameter is refused, even when validly signed", () => {

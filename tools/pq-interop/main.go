@@ -448,7 +448,8 @@ func provenance(edSPKI, pqSPKI []byte) string {
 		"or a declared length. Truncation negatives declare an array, map, or",
 		"string longer than the bytes that follow. Wrapper negatives change",
 		"`hybrid` or add a member. `neg-crit-unknown.json` is a valid",
-		"signature whose crit names label 99. `crit-content-type.json` is a",
+		"signature whose crit names label 99. `neg-crit-empty.json` is a valid",
+		"signature whose crit is an empty array. `crit-content-type.json` is a",
 		"positive receipt: both protected headers carry crit [3], which Node",
 		"accepts. `hybrid-one-point-zero.json` is `go-hybrid-receipt.json`",
 		"with the JSON number 1.0. `neg-claims-amount.json` changes the presented",
@@ -668,7 +669,6 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 		include bool
 	}{
 		{nil, false},
-		{[]int64{}, true},
 		{[]int64{1}, true},
 		{[]int64{3}, true},
 		{[]int64{4}, true},
@@ -682,6 +682,13 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 		if err := mustVerify(left, right, edRaw, pqKey); err != nil {
 			return fmt.Errorf("crit %v: %w", form.crit, err)
 		}
+	}
+	leftEmpty, rightEmpty, err := signCrit(edPriv, sk, edSPKI, spki87, payload, []int64{}, true, nil)
+	if err != nil {
+		return err
+	}
+	if err := mustContain(leftEmpty, rightEmpty, edRaw, pqKey, "cose-protected-header"); err != nil {
+		return fmt.Errorf("crit empty: %w", err)
 	}
 	for _, crit := range [][]int64{{3, 3}, {99}} {
 		left, right, err := signCrit(edPriv, sk, edSPKI, spki87, payload, crit, true, nil)
@@ -705,6 +712,15 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 	if err := mustContain(classic, unknownPQ, edRaw, pqKey, "cose-protected-header"); err != nil {
 		return fmt.Errorf("crit 99: %w", err)
 	}
+	emptyHeader := protectedHeaderCrit(algMLDSA87, kidOf(spki87), ctyReceipt, pairValue([2]int64{algEd25519, algMLDSA87}, sha384(classic)), []int64{}, true, nil)
+	emptySig, err := signMLDSA(sk, sigStructure(emptyHeader, payload), "")
+	if err != nil {
+		return err
+	}
+	emptyPQ := encodeSign1(emptyHeader, payload, emptySig)
+	if err := mustContain(classic, emptyPQ, edRaw, pqKey, "cose-protected-header"); err != nil {
+		return fmt.Errorf("crit empty pq: %w", err)
+	}
 	critHybrid := hybridJSON{Hybrid: 1, Receipt: receiptFrom(claims, classicCrit, pins.Ed25519SpkiPem), PqCoseHex: hex.EncodeToString(pqCrit)}
 	if err := writeJSON(filepath.Join(out, "crit-content-type.json"), critHybrid); err != nil {
 		return err
@@ -721,6 +737,7 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 		{"neg-truncated-map.json", "truncated-map", "cbor-too-large", truncatedMajor(5)},
 		{"neg-truncated-string.json", "truncated-string", "cbor-too-large", truncatedMajor(2)},
 		{"neg-crit-unknown.json", "crit-unknown", "cose-protected-header", unknownPQ},
+		{"neg-crit-empty.json", "crit-empty", "cose-protected-header", emptyPQ},
 	}
 	for _, n := range encoded {
 		body := negative(n.name, "pq-signature-bad", n.detail, pins, receipt, n.pq)
@@ -765,6 +782,7 @@ func writeStrictnessVectors(out string, edPriv ed25519.PrivateKey, sk *mldsa.Pri
 		{"neg-truncated-map.json", pinsPath, "receipt", "cbor-too-large", false, true},
 		{"neg-truncated-string.json", pinsPath, "receipt", "cbor-too-large", false, true},
 		{"neg-crit-unknown.json", pinsPath, "receipt", "cose-protected-header", false, true},
+		{"neg-crit-empty.json", pinsPath, "receipt", "cose-protected-header", false, true},
 		{"neg-wrapper-version.json", pinsPath, "receipt", "wrapper-version", false, true},
 		{"neg-wrapper-members.json", pinsPath, "receipt", "wrapper-members", false, true},
 		{"neg-claims-amount.json", pinsPath, "receipt", "claims", false, true},

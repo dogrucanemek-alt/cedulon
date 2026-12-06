@@ -396,13 +396,14 @@ func exactLabels(header cborVal, pq bool) error {
 }
 
 // checkCrit accepts the same protected crit header Node's decodeProtectedHeader
-// accepts: an array of 1, 3 and 4, each present once. An absent crit is fine.
+// accepts: a non-empty array of 1, 3 and 4, each present once. An absent crit
+// is fine. An empty array is cose-protected-header (RFC 9052 Section 3.1).
 func checkCrit(header cborVal) error {
 	crit, ok := mapInt(header, 2)
 	if !ok {
 		return nil
 	}
-	if crit.kind != kindArr {
+	if crit.kind != kindArr || len(crit.arr) == 0 {
 		return errors.New("cose-protected-header")
 	}
 	understood := map[int64]struct{}{1: {}, 3: {}, 4: {}}
