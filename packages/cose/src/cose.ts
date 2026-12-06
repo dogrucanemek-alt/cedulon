@@ -104,11 +104,12 @@ export function decodeProtectedHeader(bytes: Uint8Array): ProtectedHeader {
   }
   // Label 2 is crit (RFC 9052). The profile understands alg, content type,
   // and kid. A crit array that lists only those, and only labels that are
-  // present, is accepted. An unknown, repeated, or absent critical label is
-  // refused. 0.18.0 refused the label itself, including crit: [3].
+  // present, is accepted. RFC 9052 Section 3.1 requires at least one element
+  // when crit is present. An empty, unknown, repeated, or absent critical
+  // label is refused. 0.18.0 refused the label itself, including crit: [3].
   const crit = mapGet(map, 2);
   if (crit !== undefined) {
-    if (!Array.isArray(crit)) {
+    if (!Array.isArray(crit) || crit.length === 0) {
       throw new Error("cose-protected-header");
     }
     const understood = new Set<number>([COSE_HDR_ALG, COSE_HDR_CONTENT_TYPE, COSE_HDR_KID]);

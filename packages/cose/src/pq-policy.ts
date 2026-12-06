@@ -44,11 +44,13 @@ function kidId(edKid: Uint8Array, pqKid: Uint8Array): string {
  * Distinct DER keys that share a kid within one algorithm. Identical DER
  * bytes may repeat across rotation pairs. The seam takes caller-supplied
  * kids so a test can show the collision without an 8-byte SHA-256 preimage.
+ * A second list is the other role: the policy checks each role, then both.
  */
-export function ambiguousRoleKid(pairs: readonly DerPair[]): boolean {
+export function ambiguousRoleKid(pairs: readonly DerPair[], across?: readonly DerPair[]): boolean {
   const ed = new Map<string, Buffer>();
   const pq = new Map<string, Buffer>();
-  for (const pair of pairs) {
+  const all = across === undefined ? pairs : [...pairs, ...across];
+  for (const pair of all) {
     const edHex = Buffer.from(pair.edKid).toString("hex");
     const pqHex = Buffer.from(pair.pqKid).toString("hex");
     const prevEd = ed.get(edHex);
@@ -159,6 +161,9 @@ export function createHybridPolicy(config: HybridPolicyConfig): HybridPolicyResu
   const checkpoint = readRole(config.checkpointPairs);
   if (!checkpoint.ok) {
     return checkpoint;
+  }
+  if (ambiguousRoleKid(receipt.pairs, checkpoint.pairs)) {
+    return refuse("hybrid-pin-invalid", "kid-ambiguous");
   }
   if (!ensureVerifyProbe()) {
     return refuse("pq-unsupported-runtime", "runtime");

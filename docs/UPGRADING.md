@@ -4,6 +4,16 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## 0.20.1: a shared key identifier across roles is refused, and an empty crit array is refused
+
+`createHybridPolicy` refuses two different DER keys that share a key
+identifier in one algorithm anywhere in the policy, including across
+the receipt role and the checkpoint role. The refusal is
+`hybrid-pin-invalid` with detail `kid-ambiguous`. The same DER bytes
+may still repeat. An empty COSE `crit` array is `cose-protected-header`
+in the TypeScript decoder and in the Go interop runner. `0.20.0`
+accepted both.
+
 ## 0.20.0: a failed re-submission stays indeterminate, a repeated nonce is named, and hybrid signatures are opt-in
 
 These changes came out of a payment the issuer cannot see completed, a nonce

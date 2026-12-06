@@ -52,6 +52,12 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.20.1` is prepared in this tree and is not a published npm release.
+`createHybridPolicy` refuses two different DER keys that share a key
+identifier in one algorithm across the receipt role and the checkpoint
+role, and an empty COSE `crit` array is refused. The differences are
+listed in the 0.20.1 section of `docs/UPGRADING.md`.
+
 `0.20.0` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `c374c5c`, and it is what an
 installed package now answers. Measured from the published packages rather

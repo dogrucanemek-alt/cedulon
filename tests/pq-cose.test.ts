@@ -191,6 +191,28 @@ describe("hybrid policy", () => {
     assert.equal(after.verifyProbeAttempts, before.verifyProbeAttempts);
   });
 
+  it("refuses different DERs that share a kid across roles", () => {
+    const edA = Buffer.from("ed-receipt");
+    const edB = Buffer.from("ed-checkpoint");
+    const pqA = Buffer.from("pq-receipt");
+    const pqB = Buffer.from("pq-checkpoint");
+    const shared = Buffer.from("0011223344556677", "hex");
+    const receipt = [{ edDer: edA, pqDer: pqA, edKid: shared, pqKid: Buffer.from("8899aabbccddeeff", "hex") }];
+    const checkpoint = [{ edDer: edB, pqDer: pqB, edKid: shared, pqKid: Buffer.from("ffeeddccbbaa9988", "hex") }];
+    // Each role alone is one DER per kid. The standalone verifier selects a
+    // pair by role, and the audit checks Ed25519 against both roles' keys.
+    // Those two answers diverge when the shared kid is left in the policy.
+    assert.equal(ambiguousRoleKid(receipt), false);
+    assert.equal(ambiguousRoleKid(checkpoint), false);
+    assert.equal(ambiguousRoleKid(receipt, checkpoint), true);
+    const repeated = [{ edDer: edA, pqDer: pqA, edKid: shared, pqKid: Buffer.from("8899aabbccddeeff", "hex") }];
+    assert.equal(ambiguousRoleKid(repeated, repeated), false);
+    assert.equal(ambiguousRoleKid([
+      { edDer: edA, pqDer: pqA, edKid: Buffer.from("1111111111111111", "hex"), pqKid: shared },
+      { edDer: edB, pqDer: pqB, edKid: Buffer.from("2222222222222222", "hex"), pqKid: shared },
+    ]), true);
+  });
+
   it("names a kid collision on the synthetic seam and allows the same DER to repeat", () => {
     const edA = Buffer.from("ed-a");
     const edB = Buffer.from("ed-b");

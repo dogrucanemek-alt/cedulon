@@ -12,7 +12,8 @@ checks the pinned keys, the pair digest, and the role. It does not read
 `sigStructureHex`. It rejects non-canonical CBOR heads and lengths, refuses
 a declared array, map, or string that exceeds the remaining input before
 allocating, accepts a protected `crit` header on the same terms as Node
-(labels 1, 3, and 4, each present once), and requires wrapper version 1
+(a non-empty array of labels 1, 3, and 4, each present once; an empty
+array is `cose-protected-header`), and requires wrapper version 1
 with only the role member and `pqCoseHex`. The JSON number 1.0 is version 1.
 The top-level value is the hybrid wrapper. The CLI does not read an
 `evidence` member unless `-vector` is set. With `-vector`, that member is

@@ -46,7 +46,8 @@ Encoding negatives keep that signature and change only a CBOR head
 or a declared length. Truncation negatives declare an array, map, or
 string longer than the bytes that follow. Wrapper negatives change
 `hybrid` or add a member. `neg-crit-unknown.json` is a valid
-signature whose crit names label 99. `crit-content-type.json` is a
+signature whose crit names label 99. `neg-crit-empty.json` is a valid
+signature whose crit is an empty array. `crit-content-type.json` is a
 positive receipt: both protected headers carry crit [3], which Node
 accepts. `hybrid-one-point-zero.json` is `go-hybrid-receipt.json`
 with the JSON number 1.0. `neg-claims-amount.json` changes the presented

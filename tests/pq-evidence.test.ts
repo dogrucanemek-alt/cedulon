@@ -163,6 +163,7 @@ describe("Go hybrid vector", () => {
       "neg-truncated-map",
       "neg-truncated-string",
       "neg-crit-unknown",
+      "neg-crit-empty",
       "neg-wrapper-version",
       "neg-wrapper-members",
       "neg-claims-amount",
