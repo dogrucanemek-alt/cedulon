@@ -87,8 +87,8 @@ the wrapper.
 
 Receipts and checkpoints are audit records that may be retained for
 years.
-Under a hybrid policy, a verifier accepts an object only when both
-signatures verify under pinned keys, so an attacker who can forge
+Under a hybrid policy, a verifier accepts a hybrid receipt or
+checkpoint only when both signatures verify under pinned keys, so an attacker who can forge
 Ed25519 signatures, for example with a cryptographically relevant
 quantum computer, cannot by that alone obtain acceptance of new
 claims.
@@ -817,8 +817,8 @@ signature from either FIPS 204 signing variant when the context string
 is empty. The TypeScript `crypto.verify` call and the Go `mldsa.Verify`
 call do not take a signing-variant parameter. The TypeScript signer
 produces the hedged variant: `pemPqSigner` calls `crypto.sign` with no
-deterministic option, and a second signature over the same bytes does
-not repeat the first. The Go vector generator produces the
+deterministic option, and a second signature over the same bytes is
+expected to differ from the first. The Go vector generator produces the
 deterministic variant: `signMLDSA` calls `SignDeterministic`, with an
 empty context on the positive vectors.
 
