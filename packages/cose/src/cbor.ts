@@ -32,6 +32,11 @@ const MT_MAP = 5;
 // it would make the decoded text a different value than the bytes.
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+/** Ill-formed UTF-8 throws. A leading EF BB BF stays U+FEFF; it is not stripped. */
+export function decodeUtf8Fatal(bytes: Uint8Array): string {
+  return utf8Decoder.decode(bytes);
+}
+
 export function encodeCbor(value: CborVal): Uint8Array {
   return Buffer.concat(encodeParts(value));
 }

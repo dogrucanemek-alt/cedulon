@@ -52,9 +52,56 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.20.1` is published on npm across all nine packages, each with a SLSA v1
+provenance attestation and reporting `gitHead` `76dffd5`, and it is what an
+installed package now answers. Measured from the published packages rather
+than from this tree, on 6 December 2026: a clean install of
+`@cedulon/audit@0.20.1` and `@cedulon/mcp-server@0.20.1` in an empty folder
+pulls nine `@cedulon` packages, all at `0.20.1`. In clean installs of
+`@cedulon/cose`, a protected header with an empty `crit` array is accepted
+by 0.20.0 and refused by 0.20.1 with `cose-protected-header`; the same header
+without `crit`, or with `crit` naming `kid`, is accepted by both.
+`createHybridPolicy` and `verifyHybridEnvelope` are functions, and
+`FINDING_CODES` has 62 entries. The MCP Registry lists `0.20.1` with
+`isLatest` true, and the GitHub release carries the desktop bundle with its
+SHA-256 in the notes; the bundle downloaded from the release hashes to that
+value. The tagged run published, registered and attached the bundle in one
+pass; its post-release job was red by design until this page named 0.20.1
+as published. The changes since 0.20.0 are listed in the 0.20.1 section of
+`docs/UPGRADING.md`: `createHybridPolicy` refuses two different DER keys
+that share a key identifier in one algorithm across the receipt role and the
+checkpoint role, and an empty COSE `crit` array is refused.
+
+`0.20.0` is published on npm across all nine packages, each with a SLSA v1
+provenance attestation and reporting `gitHead` `c374c5c`, and it is what an
+installed package answered until 0.20.1. Measured from the published packages rather
+than from this tree, on 5 December 2026: a clean install of
+`@cedulon/audit@0.20.0` and `@cedulon/mcp-server@0.20.0` in an empty folder
+pulls nine `@cedulon` packages, all at `0.20.0`. A clean install of
+`@cedulon/audit@0.20.0` and `@cedulon/cose@0.20.0` in an empty folder has
+`createHybridPolicy` and `verifyHybridEnvelope` as functions, and
+`FINDING_CODES` has 62 entries, ending with `pq-signature-missing`,
+`pq-signature-bad`, `pq-suite-mismatch` and `pq-unsupported-runtime`, and
+including `duplicate-nonce`. The MCP Registry lists `0.20.0` with `isLatest`
+true, and the GitHub release carries the desktop bundle with its SHA-256 in
+the notes; the bundle downloaded from the release hashes to that value. The
+tagged run published, registered and attached the bundle in one pass; its
+post-release job was red by design until this page named 0.20.0 as published.
+The changes since 0.19.0 are listed in the 0.20.0
+section of `docs/UPGRADING.md`. In short: a failed
+re-submission keeps an indeterminate payment indeterminate (`MUST-T12-4`),
+`resolveIndeterminate` accepts only a rail extract that verifies under the
+supplied rail key, `duplicate-nonce` is a new finding, and hybrid Ed25519
+and ML-DSA-87 signatures are opt-in. An audit called with no policy
+argument or with `{ mode: "classic" }` does not use the hybrid layer.
+The launchers `cedulon` and `cedulon-mcp` move to 1.7.0 and depend on
+`^0.20.0`. `release.yml` publishes the nine `@cedulon/*` packages and
+does not publish the launchers; 1.7.0 is a separate publish. The 1.6.0
+launchers depend on `^0.19.0`, which does not accept 0.20.0.
+
 `0.19.0` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `b0ef2d8`, and it is what an
-installed package now answers. Measured from the published packages rather
+installed package answered until 0.20.0. Measured from the published packages rather
 than from this tree, on 28 November 2026: a clean install of
 `@cedulon/audit@0.19.0` and `@cedulon/mcp-server@0.19.0` in an empty folder
 pulls nine `@cedulon` packages, all at `0.19.0`. The MCP Registry lists
@@ -592,7 +639,7 @@ false` for a departure the pinned key does attest. A clean install of
 `@cedulon/core@0.6.0` returns a 64-character lowercase hex digest from
 `requestHashOf`, matching the value the conformance run records.
 
-Nine packages are published on npm at `0.19.0`, so the server runs without a
+Nine packages are published on npm at `0.20.1`, so the server runs without a
 clone: `npx -y @cedulon/mcp-server`. 0.5.0 carries `MUST-T4-17` and
 `MUST-T8-9`, and it breaks: an audit that used to return a clean
 unconditional result over a receipt carrying the hash of terms it departs from
@@ -612,12 +659,12 @@ reports rather than refuses, and names the external-rail bound on T12 in the
 draft. The extract-evidence exits from `indeterminate` are built and red-then-green: authenticated presence settles late, authenticated full-window absence releases the authority. The reversing-entry branch of `MUST-T12-4` still has no evidence object, so T12-4 is executed for the extract branch and open for the reversal branch.
 
 Checked from npm rather than from this tree: a clean install of
-`@cedulon/mcp-server@0.19.0` answers `initialize` reporting `0.19.0`, lists
+`@cedulon/mcp-server@0.20.1` answers `initialize` reporting `0.20.1`, lists
 five tools, and names `counts` on `cedulon_audit` and `cedulon_export_ledger`;
-the install pulls nine `@cedulon` packages, and `@cedulon/audit@0.19.0`
+the install pulls nine `@cedulon` packages, and `@cedulon/audit@0.20.1`
 declares `@cedulon/effect-extract` among its dependencies, which
 `@cedulon/audit@0.12.0` did not. A clean install of
-`@cedulon/checkpoint@0.19.0` exports `strictHexBytes`,
+`@cedulon/checkpoint@0.20.1` exports `strictHexBytes`,
 `validInclusionProof`, `verifyInclusionEnvelope`, `verifyInclusion`,
 `checkpointHash` (new in 0.16.0) and, new in 0.18.0, `verifyInclusionDetailed`
 and `rfc9162Root`, and nothing named `verifyInclusionReceipt`; a clean pack of `@cedulon/audit@0.12.0`
@@ -691,13 +738,13 @@ this sentence staying true. Both build to `dist` like the other packages;
 they are packable and unpublished. `demo:live` imports `base-extract`.
 
 `npm run mcpb` packs the released package into an `.mcpb` bundle for one-click
-desktop install. The 0.19.0 bundle was built and unpacked: its manifest states
-`0.19.0` and the server inside it installs `@cedulon/mcp-server@^0.19.0`. Every
-`@cedulon` package inside it reads `0.19.0`, nine of them, with no older copy left beside them.
-It is attached to the GitHub release `v0.19.0` as `cedulon-0.19.0.mcpb`,
-4,060,566 bytes, SHA-256
-`6d4c40fc0ef705fc38c9bec96dde241810171245b65b903d599c0391a6778083`, built and
-attached by the tagged run's release job; on 28 November it was downloaded back
+desktop install. The 0.20.1 bundle was built and unpacked: its manifest states
+`0.20.1` and the server inside it installs `@cedulon/mcp-server@^0.20.1`. Every
+`@cedulon` package inside it reads `0.20.1`, nine of them, with no older copy left beside them.
+It is attached to the GitHub release `v0.20.1` as `cedulon-0.20.1.mcpb`,
+4,095,418 bytes, SHA-256
+`875844da51b4545264cf281f0a666e76ea6409e9d53664aa305b6cb86edc347e`, built and
+attached by the tagged run's release job; on 6 December it was downloaded back
 through the GitHub CLI, hashed the same, and unpacked for the counts above. The builder installs the published version rather than the
 working tree, so it refuses to build a version npm does not have; that is what
 keeps the bundle honest about what a user receives.
@@ -767,11 +814,12 @@ checking before a build and not after. The 0.5.0 build ran against `5b080e6`,
 started, and listed five tools.
 
 The server is listed in the MCP Registry as `io.github.dogrucanemek-alt/cedulon`,
-where `0.19.0` is the current version (`isLatest`), read back from the registry
-API rather than from the publish command's own output, on 28 November 2026.
+where `0.20.1` is the current version (`isLatest`), read back from the registry
+API rather than from the publish command's own output, on 6 December 2026.
 That entry was pushed by the tagged run's own registry step through its OIDC
-login, at 22:19 UTC, in the same run that published the nine packages to npm
-and read them back. The `0.18.0` entry before it was pushed the same way on
+login, at 14:18 UTC, in the same run that published the nine packages to npm
+and read them back. The `0.20.0` entry before it was pushed the same way on
+5 December at 12:37 UTC, the `0.19.0` entry on 28 November at 22:19 UTC, the `0.18.0` entry on
 12 November at 10:45 UTC, the `0.17.0` entry on
 31 October at 13:26 UTC, the `0.16.0` entry on
 26 October at 00:23 UTC, the `0.15.0` entry on 16 October at 09:01 UTC, and the `0.14.0` entry on 15 October at 14:20 UTC. Before that, `0.13.1` was pushed by hand, hours
@@ -986,7 +1034,7 @@ window. `@cedulon/x402-adapter` is used for its types; there is no
 live x402 rail.
 
 The packages `@verax-ai/body`, `@verax-ai/proxy` and
-`@verax-ai/inventory` are on npm at 0.9.0
+`@verax-ai/inventory` are on npm at 0.11.0
 (<https://www.npmjs.com/package/@verax-ai/body>,
 <https://www.npmjs.com/package/@verax-ai/proxy>,
 <https://www.npmjs.com/package/@verax-ai/inventory>). The MCP
@@ -1004,7 +1052,7 @@ one amount. A tenant boundary has not been exercised with two live
 customers. License: Apache-2.0. Contact: the author of
 draft-dogru-cedulon.
 
-Version compatibility: Verax 0.9.0 depends on `@cedulon/*` 0.16.0.
+Version compatibility: Verax 0.11.0 depends on `@cedulon/*` 0.16.0.
 Those packages are not claimed to implement a posted revision: 0.14.0,
 0.15.0 and 0.16.0 each changed verifier behaviour after
 draft-dogru-cedulon-09 was posted, as `docs/UPGRADING.md` records, and

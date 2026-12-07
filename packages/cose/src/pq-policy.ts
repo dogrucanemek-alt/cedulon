@@ -1,0 +1,292 @@
+import { createPublicKey, type KeyObject } from "node:crypto";
+import { ensureVerifyProbe, notePinImport } from "./pq-probe.ts";
+import { kidFromDer, parsePublicSpki, type SpkiKind } from "./pq-spki.ts";
+
+export const HYBRID_PAIR_MAX = 32;
+
+export type HybridPin = {
+  readonly ed25519Spki: string;
+  readonly mlDsa87Spki: string;
+};
+
+export type HybridPolicyConfig = {
+  readonly mode: "hybrid";
+  readonly issuerId: string;
+  readonly receiptPairs: readonly HybridPin[];
+  readonly checkpointPairs: readonly HybridPin[];
+};
+
+export type HybridRefusal = {
+  ok: false;
+  code: "hybrid-policy-invalid" | "hybrid-pin-invalid" | "pq-unsupported-runtime";
+  detail: string;
+};
+
+export type HybridRole = "receipt" | "checkpoint";
+
+type DerPair = {
+  edDer: Buffer;
+  pqDer: Buffer;
+  edKid: Buffer;
+  pqKid: Buffer;
+};
+
+type Prepared = DerPair & {
+  edKey: KeyObject;
+  pqKey: KeyObject;
+};
+
+function kidId(edKid: Uint8Array, pqKid: Uint8Array): string {
+  return `${Buffer.from(edKid).toString("hex")}:${Buffer.from(pqKid).toString("hex")}`;
+}
+
+/**
+ * Distinct DER keys that share a kid within one algorithm. Identical DER
+ * bytes may repeat across rotation pairs. The seam takes caller-supplied
+ * kids so a test can show the collision without an 8-byte SHA-256 preimage.
+ * A second list is the other role: the policy checks each role, then both.
+ */
+export function ambiguousRoleKid(pairs: readonly DerPair[], across?: readonly DerPair[]): boolean {
+  const ed = new Map<string, Buffer>();
+  const pq = new Map<string, Buffer>();
+  const all = across === undefined ? pairs : [...pairs, ...across];
+  for (const pair of all) {
+    const edHex = Buffer.from(pair.edKid).toString("hex");
+    const pqHex = Buffer.from(pair.pqKid).toString("hex");
+    const prevEd = ed.get(edHex);
+    if (prevEd !== undefined && !prevEd.equals(pair.edDer)) {
+      return true;
+    }
+    ed.set(edHex, Buffer.from(pair.edDer));
+    const prevPq = pq.get(pqHex);
+    if (prevPq !== undefined && !prevPq.equals(pair.pqDer)) {
+      return true;
+    }
+    pq.set(pqHex, Buffer.from(pair.pqDer));
+  }
+  return false;
+}
+
+export class HybridPolicy {
+  readonly mode = "hybrid" as const;
+  readonly issuerId: string;
+  readonly #receipt: Map<string, Prepared>;
+  readonly #checkpoint: Map<string, Prepared>;
+
+  private constructor(issuerId: string, receipt: Map<string, Prepared>, checkpoint: Map<string, Prepared>) {
+    this.issuerId = issuerId;
+    this.#receipt = receipt;
+    this.#checkpoint = checkpoint;
+  }
+
+  find(role: HybridRole, edKid: Uint8Array, pqKid: Uint8Array): { edKey: KeyObject; pqKey: KeyObject } | undefined {
+    const index = role === "receipt" ? this.#receipt : this.#checkpoint;
+    const found = index.get(kidId(edKid, pqKid));
+    if (found === undefined) {
+      return undefined;
+    }
+    return { edKey: found.edKey, pqKey: found.pqKey };
+  }
+
+  /**
+   * The Ed25519 keys of every pinned pair, receipt pairs first, each once, as
+   * SPKI PEM. A hybrid audit pins the classic audit to exactly these keys.
+   */
+  classicIssuerKeys(): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const index of [this.#receipt, this.#checkpoint]) {
+      for (const prepared of index.values()) {
+        const pem = prepared.edKey.export({ type: "spki", format: "pem" }).toString();
+        if (seen.has(pem)) continue;
+        seen.add(pem);
+        out.push(pem);
+      }
+    }
+    return out;
+  }
+}
+
+export type HybridPolicyResult = { ok: true; policy: HybridPolicy } | HybridRefusal;
+
+function refuse(code: HybridRefusal["code"], detail: string): HybridRefusal {
+  return { ok: false, code, detail };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function issuerOk(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 1 || value.length > 256) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Snapshot the caller's pins, index them, and run the verification probe
+ * only after every pin is a canonical SPKI. A bad pin on a runtime without
+ * ML-DSA is `hybrid-pin-invalid`, not `pq-unsupported-runtime`.
+ */
+export function createHybridPolicy(config: HybridPolicyConfig): HybridPolicyResult {
+  if (!isRecord(config)) {
+    return refuse("hybrid-policy-invalid", "config-type");
+  }
+  if (!Object.hasOwn(config, "mode") || config.mode !== "hybrid") {
+    return refuse("hybrid-policy-invalid", "mode");
+  }
+  if (!Object.hasOwn(config, "issuerId") || !issuerOk(config.issuerId)) {
+    return refuse("hybrid-policy-invalid", "issuer-id");
+  }
+  const allowed = new Set(["mode", "issuerId", "receiptPairs", "checkpointPairs"]);
+  for (const key of Object.keys(config)) {
+    if (!allowed.has(key)) {
+      return refuse("hybrid-policy-invalid", "config-shape");
+    }
+  }
+  if (!Object.hasOwn(config, "receiptPairs") || !Object.hasOwn(config, "checkpointPairs")) {
+    return refuse("hybrid-pin-invalid", "pair-missing");
+  }
+  const receipt = readRole(config.receiptPairs);
+  if (!receipt.ok) {
+    return receipt;
+  }
+  const checkpoint = readRole(config.checkpointPairs);
+  if (!checkpoint.ok) {
+    return checkpoint;
+  }
+  if (ambiguousRoleKid(receipt.pairs, checkpoint.pairs)) {
+    return refuse("hybrid-pin-invalid", "kid-ambiguous");
+  }
+  if (!ensureVerifyProbe()) {
+    return refuse("pq-unsupported-runtime", "runtime");
+  }
+  const keys = new Map<string, KeyObject>();
+  const receiptKeys = importRole(receipt.pairs, keys);
+  if (!receiptKeys.ok) {
+    return receiptKeys;
+  }
+  const checkpointKeys = importRole(checkpoint.pairs, keys);
+  if (!checkpointKeys.ok) {
+    return checkpointKeys;
+  }
+  const Policy = HybridPolicy as unknown as new (
+    issuerId: string,
+    receipt: Map<string, Prepared>,
+    checkpoint: Map<string, Prepared>,
+  ) => HybridPolicy;
+  return {
+    ok: true,
+    policy: new Policy(config.issuerId.slice(), receiptKeys.pairs, checkpointKeys.pairs),
+  };
+}
+
+function readRole(value: unknown): { ok: true; pairs: DerPair[] } | HybridRefusal {
+  if (!Array.isArray(value)) {
+    return refuse("hybrid-pin-invalid", "pair-type");
+  }
+  if (value.length === 0) {
+    return refuse("hybrid-pin-invalid", "pair-empty");
+  }
+  if (value.length > HYBRID_PAIR_MAX) {
+    return refuse("hybrid-pin-invalid", "pair-count");
+  }
+  const pairs: DerPair[] = [];
+  for (let i = 0; i < value.length; i += 1) {
+    if (!Object.hasOwn(value, String(i))) {
+      return refuse("hybrid-pin-invalid", "pair-entry");
+    }
+    const parsed = readPin(value[i]);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    pairs.push(parsed.pair);
+  }
+  if (ambiguousRoleKid(pairs)) {
+    return refuse("hybrid-pin-invalid", "kid-ambiguous");
+  }
+  return { ok: true, pairs };
+}
+
+function readPin(value: unknown): { ok: true; pair: DerPair } | HybridRefusal {
+  if (!isRecord(value)) {
+    return refuse("hybrid-pin-invalid", "pair-entry");
+  }
+  const keys = Object.keys(value);
+  if (keys.length !== 2 || !Object.hasOwn(value, "ed25519Spki") || !Object.hasOwn(value, "mlDsa87Spki")) {
+    return refuse("hybrid-pin-invalid", "pair-entry");
+  }
+  const ed = readSpki(value.ed25519Spki, "ed25519");
+  if (!ed.ok) {
+    return ed;
+  }
+  const pq = readSpki(value.mlDsa87Spki, "ml-dsa-87");
+  if (!pq.ok) {
+    return pq;
+  }
+  return {
+    ok: true,
+    pair: {
+      edDer: ed.der,
+      pqDer: pq.der,
+      edKid: kidFromDer(ed.der),
+      pqKid: kidFromDer(pq.der),
+    },
+  };
+}
+
+function readSpki(value: unknown, kind: SpkiKind): { ok: true; der: Buffer } | HybridRefusal {
+  if (typeof value !== "string") {
+    return refuse("hybrid-pin-invalid", "spki-encoding");
+  }
+  const parsed = parsePublicSpki(value, kind);
+  if (!parsed.ok) {
+    return refuse("hybrid-pin-invalid", parsed.detail);
+  }
+  return { ok: true, der: parsed.der };
+}
+
+function importRole(
+  pairs: readonly DerPair[],
+  keys: Map<string, KeyObject>,
+): { ok: true; pairs: Map<string, Prepared> } | HybridRefusal {
+  const index = new Map<string, Prepared>();
+  for (const pair of pairs) {
+    const edKey = importOnce(keys, pair.edDer, "ed25519");
+    if (edKey === null) {
+      return refuse("hybrid-pin-invalid", "spki-type");
+    }
+    const pqKey = importOnce(keys, pair.pqDer, "ml-dsa-87");
+    if (pqKey === null) {
+      return refuse("hybrid-pin-invalid", "spki-type");
+    }
+    index.set(kidId(pair.edKid, pair.pqKid), { ...pair, edKey, pqKey });
+  }
+  return { ok: true, pairs: index };
+}
+
+function importOnce(cache: Map<string, KeyObject>, der: Buffer, expect: string): KeyObject | null {
+  const id = der.toString("hex");
+  const cached = cache.get(id);
+  if (cached !== undefined) {
+    return cached;
+  }
+  notePinImport();
+  try {
+    const key = createPublicKey({ key: der, format: "der", type: "spki" });
+    if ((key.asymmetricKeyType as string | undefined) !== expect) {
+      return null;
+    }
+    cache.set(id, key);
+    return key;
+  } catch {
+    return null;
+  }
+}

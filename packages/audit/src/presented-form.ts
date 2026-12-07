@@ -2,9 +2,23 @@ import { createPublicKey } from "node:crypto";
 
 import { checkpointFromCbor } from "@cedulon/checkpoint";
 import { canonical, decisionRecordFromCbor } from "@cedulon/core";
-import { coseDecodeRefusalHex, decodeCoseSign1, hexToBytes } from "@cedulon/cose";
+import {
+  CBOR_MAX_BYTES,
+  COSE_ALG_ML_DSA_87,
+  COSE_HDR_ALG,
+  coseDecodeRefusal,
+  coseDecodeRefusalHex,
+  decodeCbor,
+  decodeCoseSign1,
+  hexToBytes,
+  isCborMap,
+  mapGet,
+} from "@cedulon/cose";
 import { manifestFromCbor } from "@cedulon/manifest";
 import { claimsFromCbor } from "@cedulon/receipts";
+
+/** Each hybrid envelope, before a hex scan or a CBOR decode. Same cap as `@cedulon/cose`. */
+const HYBRID_HEX_MAX = 2 * CBOR_MAX_BYTES;
 
 export type PresentedFormProblem = { object: string; member: string | null; problem: string };
 
@@ -15,6 +29,13 @@ type ObjectKind = "spend" | "decision" | "checkpoint" | "manifest" | "extract";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Enumerable own data only. Inherited members are not part of the presented object. */
+function ownRecord(value: Record<string, unknown>): Record<string, unknown> {
+  const own: Record<string, unknown> = Object.create(null);
+  for (const key of Object.keys(value)) own[key] = value[key];
+  return own;
 }
 
 /**
@@ -92,6 +113,7 @@ function checkSignedObject(
   objectName: string,
   kind: ObjectKind,
   problems: PresentedFormProblem[],
+  skipHex: ReadonlySet<string> = new Set(),
 ): void {
   const { required, allowed } = tableFor(kind, obj.encoding);
   for (const key of Object.keys(obj)) {
@@ -125,6 +147,7 @@ function checkSignedObject(
 
   let coseReady = false;
   for (const hexName of ["coseHex", "counterCoseHex"] as const) {
+    if (skipHex.has(hexName)) continue;
     if (!(hexName in obj) || !allowed.has(hexName)) continue;
     const hex = obj[hexName];
     if (typeof hex !== "string" || !LOWER_HEX.test(hex)) {
@@ -223,6 +246,157 @@ export function checkPresentedForm(input: unknown): PresentedFormProblem[] {
     checkOptional(input.extract, "extract", "extract", problems);
     checkOptional(input.previousExtract, "previousExtract", "extract", problems);
     checkOptional(input.nextExtract, "nextExtract", "extract", problems);
+  } catch {
+    problems.push({ object: "input", member: null, problem: "wrong-type" });
+  }
+  return problems;
+}
+
+type HybridRoleKey = "receipt" | "checkpoint";
+
+function checkPqHex(hex: unknown, objectName: string, problems: PresentedFormProblem[]): void {
+  if (typeof hex !== "string") {
+    problems.push({ object: objectName, member: "pqCoseHex", problem: "wrong-type" });
+    return;
+  }
+  if (hex.length > HYBRID_HEX_MAX) {
+    problems.push({ object: objectName, member: "pqCoseHex", problem: "hex-too-long" });
+    return;
+  }
+  if (!LOWER_HEX.test(hex)) {
+    problems.push({ object: objectName, member: "pqCoseHex", problem: "not-lowercase-hex" });
+    return;
+  }
+  try {
+    const bytes = hexToBytes(hex);
+    const refusal = coseDecodeRefusal(bytes);
+    if (refusal !== null) {
+      problems.push({ object: objectName, member: "pqCoseHex", problem: refusal });
+      return;
+    }
+    const header = decodeCbor(decodeCoseSign1(bytes).protectedHeader);
+    if (!isCborMap(header) || mapGet(header, COSE_HDR_ALG) !== COSE_ALG_ML_DSA_87) {
+      problems.push({ object: objectName, member: "pqCoseHex", problem: "pq-alg" });
+    }
+    if (!isCborMap(header) || mapGet(header, "cedulon-pair") === undefined) {
+      problems.push({ object: objectName, member: "pqCoseHex", problem: "pair-missing" });
+    }
+  } catch (err) {
+    const name = err instanceof Error && err.message !== "" ? err.message : "hex-not-hex";
+    problems.push({ object: objectName, member: "pqCoseHex", problem: name });
+  }
+}
+
+function checkHybridWrapper(
+  value: unknown,
+  objectName: string,
+  roleKey: HybridRoleKey,
+  kind: ObjectKind,
+  problems: PresentedFormProblem[],
+): void {
+  if (!isPlainObject(value)) {
+    problems.push({ object: objectName, member: null, problem: "wrong-type" });
+    return;
+  }
+  const own = ownRecord(value);
+  const allowed = new Set(["hybrid", roleKey, "pqCoseHex"]);
+  for (const key of Object.keys(own)) {
+    if (!allowed.has(key)) {
+      problems.push({ object: objectName, member: key, problem: "unlisted-member" });
+    }
+  }
+  for (const key of ["hybrid", roleKey, "pqCoseHex"]) {
+    if (!Object.hasOwn(own, key)) {
+      problems.push({ object: objectName, member: key, problem: "missing-member" });
+    }
+  }
+  if (Object.hasOwn(own, "hybrid") && own.hybrid !== 1) {
+    problems.push({ object: objectName, member: "hybrid", problem: "bad-version" });
+  }
+  if (Object.hasOwn(own, roleKey)) {
+    const nested = own[roleKey];
+    if (!isPlainObject(nested)) {
+      problems.push({ object: objectName, member: roleKey, problem: "wrong-type" });
+    } else {
+      const presented = ownRecord(nested);
+      const skipHex = new Set<string>();
+      if (typeof presented.coseHex === "string" && presented.coseHex.length > HYBRID_HEX_MAX) {
+        problems.push({ object: objectName, member: "coseHex", problem: "hex-too-long" });
+        skipHex.add("coseHex");
+      }
+      checkSignedObject(presented, objectName, kind, problems, skipHex);
+    }
+  }
+  if (Object.hasOwn(own, "pqCoseHex")) {
+    checkPqHex(own.pqCoseHex, objectName, problems);
+  }
+}
+
+function checkHybridArray(
+  value: unknown,
+  collection: "receipts" | "checkpoints",
+  roleKey: HybridRoleKey,
+  kind: ObjectKind,
+  problems: PresentedFormProblem[],
+): void {
+  if (value === undefined) {
+    problems.push({ object: "input", member: collection, problem: "missing-member" });
+    return;
+  }
+  if (!Array.isArray(value)) {
+    problems.push({ object: collection, member: null, problem: "wrong-type" });
+    return;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    // A hole is this array's own missing index. An inherited index is not a member.
+    if (!Object.hasOwn(value, String(i))) {
+      problems.push({ object: `${collection}[${i}]`, member: null, problem: "wrong-type" });
+      continue;
+    }
+    checkHybridWrapper(value[i], `${collection}[${i}]`, roleKey, kind, problems);
+  }
+}
+
+/**
+ * Presented form of a hybrid bundle. Wrapper members, the nested classic
+ * form, and a bounded PQ hex/COSE read. No issuer pin and no capability probe,
+ * so it runs on a runtime that cannot verify ML-DSA-87.
+ * `checkPresentedForm` is unchanged and still walks only classic objects.
+ */
+export function checkHybridPresentedForm(input: unknown): PresentedFormProblem[] {
+  const problems: PresentedFormProblem[] = [];
+  try {
+    if (!isPlainObject(input)) {
+      return [{ object: "input", member: null, problem: "wrong-type" }];
+    }
+    const own = ownRecord(input);
+    checkHybridArray(own.receipts, "receipts", "receipt", "spend", problems);
+    checkHybridArray(own.checkpoints, "checkpoints", "checkpoint", "checkpoint", problems);
+    if (Object.hasOwn(own, "anchorCheckpoint")) {
+      checkHybridWrapper(own.anchorCheckpoint, "anchorCheckpoint", "checkpoint", "checkpoint", problems);
+    }
+    if (Object.hasOwn(own, "inclusionReceipts")) {
+      if (!Array.isArray(own.inclusionReceipts)) {
+        problems.push({ object: "inclusionReceipts", member: null, problem: "wrong-type" });
+      } else {
+        for (let i = 0; i < own.inclusionReceipts.length; i += 1) {
+          if (!Object.hasOwn(own.inclusionReceipts, String(i))) {
+            problems.push({ object: `inclusionReceipts[${i}]`, member: null, problem: "wrong-type" });
+            continue;
+          }
+          const rec = own.inclusionReceipts[i];
+          const name = `inclusionReceipts[${i}]`;
+          if (!isPlainObject(rec)) {
+            problems.push({ object: name, member: null, problem: "wrong-type" });
+            continue;
+          }
+          const recOwn = ownRecord(rec);
+          if (Object.hasOwn(recOwn, "checkpoint")) {
+            checkHybridWrapper(recOwn.checkpoint, `${name}.checkpoint`, "checkpoint", "checkpoint", problems);
+          }
+        }
+      }
+    }
   } catch {
     problems.push({ object: "input", member: null, problem: "wrong-type" });
   }

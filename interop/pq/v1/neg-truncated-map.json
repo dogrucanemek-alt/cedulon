@@ -1,0 +1,36 @@
+{
+  "name": "truncated-map",
+  "expected": {
+    "code": "pq-signature-bad",
+    "detail": "cbor-too-large"
+  },
+  "pins": {
+    "ed25519SpkiPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAk3lZrFOErLl1seTgQPphR5wKe2GpmuBSkNFG3zHIejI=\n-----END PUBLIC KEY-----\n",
+    "mlDsa87SpkiPem": "-----BEGIN PUBLIC KEY-----\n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\n4nhbUWaYqFgf7oojhwfMht0sLqBeNQ==\n-----END PUBLIC KEY-----\n"
+  },
+  "evidence": {
+    "hybrid": 1,
+    "receipt": {
+      "claims": {
+        "payer": "payer-go-pq-v1",
+        "payee": "payee-go-pq-v1",
+        "amount": "1",
+        "currency": "USD",
+        "policyHash": "abababababababababababababababababababababababababababababababab",
+        "manifestHash": null,
+        "noManifest": true,
+        "x402PaymentRef": "rail-go-pq-v1",
+        "timestampMs": 1700000000000,
+        "nonce": "pq-v1-nonce-016b",
+        "prevReceiptHash": null,
+        "outcome": "settled"
+      },
+      "signature": "k1A7++BlV0lyEogmlIClPNOtfLDYUhunp76Zh9IBx5fdC7hlYV1e8SVpusEQsS001+yPWJQKveYeDZvB5m8hCA==",
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAk3lZrFOErLl1seTgQPphR5wKe2GpmuBSkNFG3zHIejI=\n-----END PUBLIC KEY-----\n",
+      "encoding": "cose",
+      "coseHex": "845830a301320378206170706c69636174696f6e2f636564756c6f6e2d726563656970742b63626f720448586da6b3c8847b9fa058d6ac3a000111706e70617965722d676f2d70712d76313a000111716e70617965652d676f2d70712d76313a0001117261313a00011173635553443a000111747840616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261623a00011175f63a00011176f53a000111776d7261696c2d676f2d70712d76313a000111781b0000018bcfe568003a000111797070712d76312d6e6f6e63652d303136623a0001117af63a0001117b67736574746c6564584093503bfbe0655749721288269480a53cd3ad7cb0d8521ba7a7be9987d201c797dd0bb865615d5ef12569bac110b12d34d7ec8f58940abde61e0d9bc1e66f2108"
+    },
+    "pqCoseHex": "bb0000000100000000"
+  },
+  "sigStructureHex": "00"
+}

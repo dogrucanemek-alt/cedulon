@@ -215,7 +215,11 @@ describe("auditWindows: consecutive windows audited as one run", () => {
     // Each window alone is satisfied: window 0 carries r0, window 1 matches r1.
     assert.equal(report.windows[0]!.counts.receipts.carried, 1);
     assert.equal(report.windows[1]!.counts.receipts.matched, 1);
-    assert.ok(report.findings.some((f) => f.code === "duplicate-ref" && f.id === x), JSON.stringify(report.findings));
+    assert.equal(
+      report.findings.filter((f) => f.code === "duplicate-ref" && f.id === x).length,
+      1,
+      JSON.stringify(report.findings),
+    );
     assert.equal(report.ok, false);
   });
 

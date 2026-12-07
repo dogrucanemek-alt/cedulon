@@ -903,6 +903,8 @@ describe("crlf-guard", () => {
       );
     }
     for (const posted of [
+      "draft-dogru-cedulon-core-07.md",
+      "draft-dogru-cedulon-pq-hybrid-00.md",
       "draft-dogru-cedulon-checkpoint-01.md",
       "draft-dogru-cedulon-checkpoint-02.md",
       "draft-dogru-cedulon-core-06.md",

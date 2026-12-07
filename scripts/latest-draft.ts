@@ -54,8 +54,10 @@ export const CORE00_FAMILY_NAMES = ["checkpoint", "core", "threats"] as const;
  * records no media type, and defines `MUST-RS-<n>` identities in the
  * same family as `MUST-DP-<n>`. `companionDraftPaths` would otherwise
  * treat the file as a companion the day it landed, and the
- * README/posted-revision gate would demand a `.txt` that means
- * posted. The filename stays; this list is the classification.
+ * README/posted-revision gate would demand a `.txt` that means posted.
+ * The filename stays; this list is the classification. `pq-hybrid`
+ * was listed here until its -00 was posted; it is now a companion with
+ * its archive text beside it.
  */
 export const SIDE_DRAFT_NAMES = ["resolution"] as const;
 

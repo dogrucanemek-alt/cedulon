@@ -123,6 +123,13 @@ lists as optional is not one either, and a consumer that validates with
 refuse the new member until it updates the schema; `scope` and `counts`
 both arrived that way, at version 1.
 
+The version-1 `code` enum also names four hybrid diagnostics, appended
+after `presented-object-malformed` and in this order:
+`pq-signature-missing`, `pq-signature-bad`, `pq-suite-mismatch`,
+`pq-unsupported-runtime`. A consumer that validates hybrid audit output
+needs that expanded enum. An older copy of the enum rejects those four
+strings. `findingObjectVersion` stays 1.
+
 ## Unknown codes
 
 Carry-and-mark, not fail-closed on the code itself.

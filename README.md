@@ -152,7 +152,9 @@ spec/                   draft-dogru-cedulon-10 (latest here; in preparation,
                         5 October 2026), -03, -02, -01, -00: decisions against effects
                         on the same reconciler; and the direction seeds
                         draft-dogru-cedulon-reattestation-00 and
-                        draft-dogru-cedulon-streaming-00
+                        draft-dogru-cedulon-streaming-00; and
+                        draft-dogru-cedulon-pq-hybrid-01 (posted
+                        6 December 2026), -00: optional ML-DSA-87 signatures
 THREAT_MODEL.md
 docs/RUN_AS_VERIFIER.md
 ```

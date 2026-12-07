@@ -340,6 +340,30 @@
     </div>
   </section>
 
+  <!-- checked-by-others:start -->
+  <section class="band" id="checked">
+    <div class="wrap">
+      <h2 class="sec-title">Checked by others</h2>
+      <div class="records records-two">
+        <article>
+          <h3>Run by others</h3>
+          <p>Tiago Pinto ran our Appendix A test vectors in his own toolchain before reading the draft text. He confirmed the signatures, the key identifiers and the deterministic re-encoding byte for byte. He agreed to that being recorded as the first run of these vectors outside our codebase, not as an independent implementation.</p>
+          <p>The joint interoperability report listed above records that Nicholas Templeman of Council of AI (csoai.org), Iman Schrock (EMILIA Protocol) and Pablo Etcheverry (Rama) ran our own code and tests on their own machines, at the commits it names. That is the same code agreeing with itself in other places, not an independent implementation. Joel Hillier edited the report. Cedulon's author, Emek Can Doğru, is one of its eighteen authors.</p>
+        </article>
+        <article>
+          <h3>Some of the people who found our mistakes</h3>
+          <p>Tiago Pinto listed the places where an independent implementation could not be built from our draft text. Several parts of draft-dogru-cedulon-core-08, among them the key-resolution rule and the issuer order, follow that list.</p>
+          <p>Iman Schrock found that an audit could return balanced, with an unconditional guarantee, while a signed extract held a settlement made off the books. He also found that a signed object could be verified against a key it carried itself.</p>
+          <p>Pablo Etcheverry found that references that deduplicate were skipped. The audit still failed, but its output lost the 7 USD gap.</p>
+          <p>Vernon Wharff (Sigil Open Framework) and Iman Schrock found, independently, that the checkpoint had no profiled form and that no verification step read a transparency receipt.</p>
+          <p>The report records the findings of Iman Schrock, Pablo Etcheverry and Vernon Wharff with where each was found and what repaired it. The acknowledgments in our drafts name more people.</p>
+          <p>Cedulon is research code by a single implementer.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+  <!-- checked-by-others:end -->
+
   <section class="band" id="run">
     <div class="wrap">
       <h2 class="sec-title">Run it on your machine</h2>

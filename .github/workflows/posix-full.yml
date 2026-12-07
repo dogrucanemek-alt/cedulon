@@ -35,6 +35,12 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The PQ differential test builds tools/pq-interop with GOTOOLCHAIN=local.
+          # The runner images carry an older Go or none, which fails or skips it.
+          go-version-file: tools/pq-interop/go.mod
+          cache: false
       - name: refuse root
         run: |
           test "$(id -u)" != "0"
@@ -42,3 +48,32 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run test:pre-release
       - run: npm run test:interop-scitt
+
+  pq:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # The PQ differential test builds tools/pq-interop with GOTOOLCHAIN=local.
+          # The runner images carry an older Go or none, which fails or skips it.
+          go-version-file: tools/pq-interop/go.mod
+          cache: false
+      - name: refuse root
+        run: |
+          test "$(id -u)" != "0"
+          echo "uid=$(id -u) user=$(id -un)"
+      - name: require Node 24.6 or newer
+        run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if (!(maj>24 || (maj===24 && min>=6))) { console.error(process.version); process.exit(1); }"
+      - run: npm ci --ignore-scripts
+      - run: npm run test:pq
+        env:
+          CEDULON_REQUIRE_PQ: "1"
