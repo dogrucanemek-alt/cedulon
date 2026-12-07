@@ -907,6 +907,7 @@ describe("crlf-guard", () => {
       "draft-dogru-cedulon-pq-hybrid-00.md",
       "draft-dogru-cedulon-checkpoint-01.md",
       "draft-dogru-cedulon-checkpoint-02.md",
+      "draft-dogru-cedulon-core-06.md",
       "draft-dogru-cedulon-threats-00.md",
       "draft-dogru-cedulon-core-05.md",
       "draft-dogru-cedulon-decision-profile-04.md",
