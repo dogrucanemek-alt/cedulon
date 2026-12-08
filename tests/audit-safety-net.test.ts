@@ -649,14 +649,16 @@ const MASTER_EQUIV: Record<string, ReturnType<typeof snap>> = {
 describe("audit safety net", () => {
   it("lists presented-object-malformed once among finding codes", () => {
     assert.equal(FINDING_CODES.filter((c) => c === "presented-object-malformed").length, 1);
-    assert.equal(FINDING_CODES.length, 62);
+    assert.equal(FINDING_CODES.length, 93);
     assert.equal(FINDING_CODES[57], "presented-object-malformed");
-    assert.deepEqual(FINDING_CODES.slice(58), [
+    assert.deepEqual(FINDING_CODES.slice(58, 62), [
       "pq-signature-missing",
       "pq-signature-bad",
       "pq-suite-mismatch",
       "pq-unsupported-runtime",
     ]);
+    assert.equal(FINDING_CODES[62], "time-anchor-missing");
+    assert.equal(FINDING_CODES.at(-1), "count-audience-exceeded");
   });
 
   it("returns the fixed report for crashing evidence shapes", () => {

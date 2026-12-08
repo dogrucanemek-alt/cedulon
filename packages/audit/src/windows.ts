@@ -36,6 +36,14 @@ type WindowDetail = {
  * audit internals stay off the package surface and this file imports types
  * only.
  */
+/** A time-anchor note for one window. `window: null` matched no checkpoint. */
+export type WindowTimeAnchorNote = { window: number | null; finding: Finding };
+
+export type WindowTimeAnchorNotes = {
+  findings: WindowTimeAnchorNote[];
+  warnings: WindowTimeAnchorNote[];
+};
+
 export type WindowsDeps = {
   auditDetailed: (input: AuditInput) => WindowDetail;
   guarantee: (warnings: Finding[], hard: Finding[]) => AuditReport["guarantee"];
@@ -50,6 +58,12 @@ export type WindowsDeps = {
    * Same test the window walk uses.
    */
   issuerPinUsable: (issuerTrust: AuditInput["issuerTrust"]) => boolean;
+  /**
+   * The same anchor rules as a single-window audit, over every checkpoint
+   * in the run. Empty when the caller passed no anchor input and did not
+   * set requireTimeAnchor.
+   */
+  timeAnchors: (input: WindowsInput) => WindowTimeAnchorNotes;
 };
 
 export type WindowInput = {
@@ -60,7 +74,12 @@ export type WindowInput = {
 
 export type WindowsInput = Omit<
   AuditInput,
-  "receipts" | "checkpoints" | "extract" | "previousExtract" | "nextExtract" | "settlements"
+  | "receipts"
+  | "checkpoints"
+  | "extract"
+  | "previousExtract"
+  | "nextExtract"
+  | "settlements"
 > & {
   windows: WindowInput[];
 };
@@ -210,6 +229,10 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
       previousExtract: input.windows[i - 1]?.extract,
       nextExtract: input.windows[i + 1]?.extract,
       trust: trustForWindow(input.trust, extract, tilingOk),
+      disputePeriodMs: input.disputePeriodMs,
+      verifierRole: input.verifierRole,
+      requireRetention: input.requireRetention,
+      requireCountAudience: input.requireCountAudience,
     };
     // Window i > 0 anchors on the last coverage-set checkpoint of window i-1,
     // never on a refused or merely diagnostic one.
@@ -299,6 +322,39 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
       // Otherwise one band faces outside the run, where its receipt may still be: the warning stays.
     }
   });
+
+  // Same time-anchor rules as one window, over every checkpoint in the run.
+  // Absent input leaves each report object untouched.
+  const anchorNotes = deps.timeAnchors(input);
+  if (anchorNotes.findings.length > 0 || anchorNotes.warnings.length > 0) {
+    const profile = input.profile ?? deps.defaultProfile;
+    const extraFindings = details.map(() => [] as Finding[]);
+    const extraWarnings = details.map(() => [] as Finding[]);
+    for (const note of anchorNotes.findings) {
+      if (note.window === null || note.window < 0 || note.window >= details.length) findings.push(note.finding);
+      else extraFindings[note.window]!.push(note.finding);
+    }
+    for (const note of anchorNotes.warnings) {
+      const index = note.window === null ? 0 : note.window;
+      if (index >= 0 && index < details.length) extraWarnings[index]!.push(note.finding);
+      else findings.push(note.finding);
+    }
+    details.forEach((d, i) => {
+      const addFindings = extraFindings[i]!;
+      const addWarnings = extraWarnings[i]!;
+      if (addFindings.length === 0 && addWarnings.length === 0) return;
+      const windowFindings = [...d.report.findings, ...addFindings];
+      const windowWarnings = [...d.report.warnings, ...addWarnings];
+      d.report = {
+        ...d.report,
+        ok: windowFindings.length === 0,
+        findings: windowFindings,
+        warnings: windowWarnings,
+        guarantee: deps.guarantee(windowWarnings, windowFindings),
+        summary: deps.summary(windowFindings, profile.words, profile.codes.rowWithoutRecord),
+      };
+    });
+  }
 
   const windows = details.map((d) => d.report);
   // Only a settlement row's deferral is resolved or hardened here; a receipt's

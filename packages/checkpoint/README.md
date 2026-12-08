@@ -57,3 +57,113 @@ payload is five-entry or cannot be read. A three-entry receipt must
 omit unsigned `alg` and `treeSize`. An unknown `alg` is refused.
 
 Repository: https://github.com/dogrucanemek-alt/cedulon
+
+## Retention and count audience
+
+Three optional signed claims may sit beside the structural ones. Spend
+receipts are unchanged: a receipt still has its twelve labels. The new
+claims are inside the checkpoint COSE_Sign1 payload, so the issuer
+signature covers them. Where a pq-hybrid wrapper signs that same payload,
+the PQ half covers them too; this package does not add a second signature.
+
+Absent claims are omitted. They are not encoded as null, and they are
+not redactable. `redactCheckpointTotals` withholds totals only.
+
+| Claim | Label | Rule |
+| --- | --- | --- |
+| `retentionUntilMs` | -70108 | Safe integer. Below `endMs` is the finding `retention-before-window-end`. The checkpoint still verifies |
+| `disputePeriodMs` | -70109 | Non-negative safe integer, the dispute period the issuer assumed. Anything else is the refusal `dispute-period-invalid` |
+| `countAudience` | -70110 | `public`, `parties`, or `auditor`. Anything else is the refusal `count-audience-invalid` |
+
+The verifier takes `disputePeriodMs` with no default, and `verifierRole`
+(`public`, `parties`, or `auditor`). The audience order is public, then
+parties, then auditor. An auditor may read a `parties` count. Only a
+`public` count is open to every role.
+
+`retention-short` is a finding when
+`retentionUntilMs < endMs + max(caller disputePeriodMs, issuer disputePeriodMs)`,
+and only when at least one of those periods is known. A caller period that
+is not a non-negative safe integer is not known, and zero is not put in its
+place. Equal to `endMs`, and equal to `endMs` plus that period, are not
+short. One millisecond under the sum is short.
+
+| Result | When |
+| --- | --- |
+| `retention-before-window-end` | finding; stated retention is below `endMs` |
+| `retention-short` | finding; stated retention ends before `endMs` plus the known dispute period |
+| `retention-unstated` | warning; `requireRetention: true` and the claim is absent. The guarantee is conditional |
+| `count-audience-unstated` | warning; `requireCountAudience: true` and the claim is absent |
+| `count-audience-exceeded` | warning; `verifierRole` is outside the stated audience |
+| `count-audience-invalid` | refusal at sign and decode; not an audit finding |
+
+`requireRetention: false` and `requireCountAudience: false` ask for nothing.
+A checkpoint without these claims, audited without the new options, produces
+the same report as before. A single audit and a run of consecutive windows
+both apply the rules to every checkpoint in the run. An older verifier ignores
+a further signed label: `verifyCheckpointIgnoringFurtherLabels` checks the
+structural claims and does not read these three.
+
+Encoding is deterministic CBOR. The optional labels are omitted when absent,
+and the map is bytewise key order.
+
+## Time anchor
+
+`verifyCheckpointTimeAnchor` checks an OpenTimestamps proof for the bare
+checkpoint COSE_Sign1 bytes. The verifier does not fetch anything. The caller
+pins Bitcoin headers (`height` to 80-byte header hex).
+
+`pinnedBitcoinHeaders` are the verifier's own trust anchor. They must come
+from a source the verifier chose, such as its own node, not from the party
+under audit. They have the same role as the rail key pin in core-08.
+
+The anchor proves that the checkpoint bytes existed by roughly the block
+time, within the block-time tolerance (default 2 hours). It does not prove
+that the checkpoint content is true.
+
+OTS uses only hash functions (SHA-256, and RIPEMD-160 where an older proof uses it inside the tree) and Bitcoin proof of work; it does not depend on any signature algorithm.
+
+A clean result is `anchored`, with the block height, the header time, and the
+block hash. `pending` means the proof has only calendar attestations.
+
+| Result | Effect |
+| --- | --- |
+| `time-anchor-missing` | warning |
+| `time-anchor-pending` | warning |
+| `time-anchor-header-unpinned` | warning; the height is not in the pinned set |
+| `time-anchor-late` | warning; the block is later than `endMs + maxLagMs` (default 24h) |
+| `time-anchor-block-time-skew` | warning; the block time is earlier than `endMs` but within `blockTimeToleranceMs` (default 2h). The detail names both times |
+| `time-anchor-before-window-end` | finding; the block time is earlier than `endMs - blockTimeToleranceMs` |
+| `time-anchor-digest-mismatch` | finding; the proof digest is not SHA-256 of the checkpoint bytes. In an audit, an anchor that matches no presented checkpoint is the same finding |
+| `time-anchor-bad-magic` | finding |
+| `time-anchor-bad-version` | finding |
+| `time-anchor-file-hash-op` | finding |
+| `time-anchor-truncated` | finding |
+| `time-anchor-trailing-bytes` | finding |
+| `time-anchor-unknown-op` | finding |
+| `time-anchor-unknown-attestation` | finding |
+| `time-anchor-proof-too-large` | finding; proof longer than 65536 bytes, refused on the caller's length before those bytes are copied |
+| `time-anchor-too-deep` | finding; nesting deeper than 256 |
+| `time-anchor-too-many-ops` | finding; more than 4096 operations |
+| `time-anchor-msg-too-long` | finding |
+| `time-anchor-malformed` | finding |
+| `time-anchor-merkle-mismatch` | finding |
+| `time-anchor-block-hash-mismatch` | finding; the header's double-SHA-256 misses its proof-of-work target |
+| `time-anchor-header-difficulty` | finding; the pinned header's target is easier than the Bitcoin mainnet minimum, nBits `0x1d00ffff` |
+| `time-anchor-test-network` | warning; the caller set `allowTestNetworkDifficulty` and the header is easier than that minimum |
+| `time-anchor-header-malformed` | finding |
+| `time-anchor-bad-window` | finding |
+| `time-anchor-endms-mismatch` | finding; a caller-supplied `endMs` is not the signed checkpoint end. The time rule still uses the signed end |
+
+The audit takes the same check as an optional `timeAnchor` input: one anchor,
+or a list with one anchor per checkpoint. Callers who omit it see the same
+report as before. `requireTimeAnchor: true` asks for an anchor for every
+presented checkpoint. Each checkpoint without one reports
+`time-anchor-missing`, and that warning names the checkpoint's epoch. One
+anchor does not cover the others. A run of consecutive windows takes that
+same input and applies these rules to every checkpoint in the run. With no
+anchor input and without `requireTimeAnchor`, that run is unchanged.
+
+The window end is the signed `endMs` of the checkpoint the proof digest
+matches. A caller-supplied `endMs` does not replace it. A supplied value that
+is not that signed claim is `time-anchor-endms-mismatch`. An anchor whose
+digest matches no presented checkpoint is `time-anchor-digest-mismatch`.
