@@ -43,6 +43,7 @@ const CODE: Record<string, { value: number; error: string; where: string }> = {
   "Audit receipts": { value: AUDIT_MAX_RECEIPTS, error: "audit-too-large", where: "audit()" },
   "Audit settlements": { value: AUDIT_MAX_SETTLEMENTS, error: "audit-too-large", where: "audit()" },
   "Audit checkpoints": { value: AUDIT_MAX_CHECKPOINTS, error: "audit-too-large", where: "audit()" },
+  "Audit time anchors": { value: AUDIT_MAX_CHECKPOINTS, error: "audit-too-large", where: "audit()" },
   "Audit inclusion receipts": { value: AUDIT_MAX_INCLUSIONS, error: "audit-too-large", where: "audit()" },
 };
 

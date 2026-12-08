@@ -298,6 +298,25 @@ describe("retention and audience claims", () => {
     assert.equal("retentionUntilMs" in checkpointFromCbor(payload), false);
   });
 
+  it("FAZ-A checkpoint-02 accepts -70110 future-role and the new path refuses count-audience-invalid", () => {
+    const { keys, claims } = oneWindow();
+    const payload = mapWith(checkpointToCbor(claims), -70110, "future-role");
+    assert.throws(
+      () => checkpointFromCbor(payload),
+      (err: unknown) => err instanceof Error && err.message === "count-audience-invalid",
+    );
+    const cose = signCoseSign1(payload, keys.privateKeyPem, CTY_CHECKPOINT);
+    const signed: SignedCheckpoint = {
+      claims,
+      publicKeyPem: keys.publicKeyPem,
+      encoding: "cose",
+      coseHex: Buffer.from(cose).toString("hex"),
+    };
+    assert.equal(verifyCheckpoint(signed), false);
+    assert.equal(verifyCheckpointUnderPin(signed, keys.publicKeyPem), false);
+    assert.equal(verifyCheckpointIgnoringFurtherLabels(signed), true);
+  });
+
   it("refuses an audience outside the three roles, and refuses a bad period or retention integer", () => {
     const { claims, keys } = oneWindow();
     assert.equal(checkpointClaimRefusal({ ...claims, countAudience: "world" as "public" }), "count-audience-invalid");

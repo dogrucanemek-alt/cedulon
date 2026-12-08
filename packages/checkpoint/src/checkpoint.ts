@@ -342,8 +342,8 @@ export function checkpointToCbor(claims: CheckpointClaims): Uint8Array {
   return encodeCbor(cborMap(entries));
 }
 
-export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
-  const map = asMap(decodeCbor(bytes));
+/** The seven checkpoint-02 labels. A later label is not read here, whatever its value. */
+function readStructuralClaims(map: CborMap): CheckpointClaims {
   const num = (key: number): number => {
     const v = mapGet(map, key);
     if (!isCheckpointUint(v)) {
@@ -359,7 +359,7 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
   };
   const totalsVal = mapGet(map, CHECKPOINT_CLAIM.totals);
   if (totalsVal === undefined) throw new Error("checkpoint-totals");
-  const claims: CheckpointClaims = {
+  return {
     epoch: num(CHECKPOINT_CLAIM.epoch),
     startMs: num(CHECKPOINT_CLAIM.startMs),
     endMs: num(CHECKPOINT_CLAIM.endMs),
@@ -368,6 +368,11 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
     totals: totalsVal === null ? null : totalsFromCbor(totalsVal),
     prevCheckpointHash: textOrNull(CHECKPOINT_CLAIM.prevCheckpointHash),
   };
+}
+
+export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
+  const map = asMap(decodeCbor(bytes));
+  const claims = readStructuralClaims(map);
   const retention = optionalInt(mapGet(map, CHECKPOINT_CLAIM.retentionUntilMs), "retention-until-invalid", false);
   if (retention !== undefined) claims.retentionUntilMs = retention;
   const period = optionalInt(mapGet(map, CHECKPOINT_CLAIM.disputePeriodMs), "dispute-period-invalid", true);
@@ -378,6 +383,11 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
     claims.countAudience = audienceVal;
   }
   return claims;
+}
+
+/** Checkpoint-02: the seven structural claims only. Every other label is ignored. */
+function checkpoint02FromCbor(bytes: Uint8Array): CheckpointClaims {
+  return readStructuralClaims(asMap(decodeCbor(bytes)));
 }
 
 function structuralClaims(claims: CheckpointClaims): CheckpointClaims {
@@ -471,14 +481,15 @@ function checkpointHashGrammarOk(claims: unknown): boolean {
 /**
  * Compare the presented claims with the signed payload.
  * A field the presenter added beside the signed labels is not a signed claim.
- * The checkpoint-02 path ignores further labels instead, which is how an
- * older verifier accepts a checkpoint that carries claims it does not know.
+ * The checkpoint-02 path reads only the seven structural labels and ignores
+ * every other label, whatever its value. It does not validate claims it
+ * does not know, including a later audience it would refuse by name.
  */
 function payloadClaimsMatch(bytes: Uint8Array, claims: CheckpointClaims, ignoreFurtherLabels: boolean): boolean {
   if (!ignoreFurtherLabels && hasUnknownClaimField(claims)) return false;
   try {
     const msg = decodeCoseSign1(bytes);
-    const decoded = checkpointFromCbor(msg.payload);
+    const decoded = ignoreFurtherLabels ? checkpoint02FromCbor(msg.payload) : checkpointFromCbor(msg.payload);
     return (
       canonical(claimsForVerify(decoded, ignoreFurtherLabels)) ===
       canonical(claimsForVerify(claims, ignoreFurtherLabels))

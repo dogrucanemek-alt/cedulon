@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { audit, auditWindows } from "@cedulon/audit";
+import { AUDIT_MAX_CHECKPOINTS, audit, auditWindows, type AuditReport } from "@cedulon/audit";
 import {
   DEFAULT_BLOCK_TIME_TOLERANCE_MS,
   DEFAULT_TIME_ANCHOR_LAG_MS,
@@ -16,10 +16,14 @@ import {
   buildCheckpointClaims,
   checkpointHash,
   signCheckpoint,
+  signHybridCheckpoint,
   verifyCheckpointTimeAnchor,
 } from "@cedulon/checkpoint";
+import { pemPqSigner, pemSigner, type HybridPolicyConfig } from "@cedulon/cose";
 import { generateReceiptKeys, receiptHash, signReceipt, type SignedReceipt } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
+import { bothBaseline, singleBaseline, windowsBaseline, anchorForCose } from "./helpers/time-anchor-baseline.ts";
+import { ed25519Pair, mlDsa87Pair, requirePositiveRuntime } from "./pq-fixtures.ts";
 
 const fixtureDir = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "ots");
 const MAGIC = Buffer.from(
@@ -517,7 +521,7 @@ function anchorOf(checkpoint: ReturnType<typeof signCheckpoint>) {
   const made = commitProof(createHash("sha256").update(cose).digest(), suffix, HEIGHT);
   const header = headerFor(made.merkle, Math.ceil(checkpoint.claims.endMs / 1000));
   return {
-    otsProofBytes: made.proof,
+    otsProofHex: made.proof.toString("hex"),
     pinnedBitcoinHeaders: { [HEIGHT]: header.toString("hex") },
     allowTestNetworkDifficulty: true,
   };
@@ -660,7 +664,7 @@ describe("audit time anchor input", () => {
       ...input,
       requireTimeAnchor: true,
       timeAnchor: {
-        otsProofBytes: made.proof,
+        otsProofHex: made.proof.toString("hex"),
         pinnedBitcoinHeaders: { [HEIGHT]: header.toString("hex") },
         allowTestNetworkDifficulty: true,
       },
@@ -675,7 +679,7 @@ describe("audit time anchor input", () => {
     const tooSoon = audit({
       ...input,
       timeAnchor: {
-        otsProofBytes: made.proof,
+        otsProofHex: made.proof.toString("hex"),
         pinnedBitcoinHeaders: { [HEIGHT]: earlyHeaderAudit.toString("hex") },
         allowTestNetworkDifficulty: true,
       },
@@ -687,7 +691,7 @@ describe("audit time anchor input", () => {
     const late = audit({
       ...input,
       timeAnchor: {
-        otsProofBytes: made.proof,
+        otsProofHex: made.proof.toString("hex"),
         pinnedBitcoinHeaders: { [HEIGHT]: lateHeaderAudit.toString("hex") },
         allowTestNetworkDifficulty: true,
       },
@@ -710,7 +714,7 @@ describe("audit time anchor input", () => {
     const slipped = audit({
       ...input,
       timeAnchor: {
-        otsProofBytes: made.proof,
+        otsProofHex: made.proof.toString("hex"),
         pinnedBitcoinHeaders: { [HEIGHT]: earlyHeader.toString("hex") },
         allowTestNetworkDifficulty: true,
         endMs: callerEnd,
@@ -733,8 +737,7 @@ describe("audit time anchor input", () => {
     const forged = audit({
       ...input,
       timeAnchor: {
-        checkpointCoseBytes: foreign,
-        otsProofBytes: made.proof,
+        otsProofHex: made.proof.toString("hex"),
         pinnedBitcoinHeaders: { [HEIGHT]: header.toString("hex") },
         allowTestNetworkDifficulty: true,
         endMs: checkpoint.claims.endMs,
@@ -771,6 +774,24 @@ describe("audit time anchor input", () => {
     assert.equal(both.warnings.filter((w) => w.code === "time-anchor-missing").length, 0);
     assert.equal(both.findings.some((f) => f.code.startsWith("time-anchor")), false);
     assert.equal(both.warnings.filter((w) => w.code === "time-anchor-test-network").length, 2);
+  });
+
+  it("a proof with an unreadable header names no checkpoint and covers none", () => {
+    const { input, cp0, cp1 } = twoEpochs();
+    const good = anchorOf(cp0);
+    const badMagic = { ...good, otsProofHex: "ff" + good.otsProofHex.slice(2) };
+    const oversize = { ...good, otsProofHex: "00".repeat(OTS_MAX_PROOF_BYTES + 1) };
+    for (const [bad, code] of [
+      [badMagic, "time-anchor-bad-magic"],
+      [oversize, "time-anchor-proof-too-large"],
+    ] as const) {
+      const report = audit({ ...input, requireTimeAnchor: true, timeAnchor: [bad] });
+      const named = report.findings.filter((f) => f.code === code);
+      assert.equal(named.length, 1, code);
+      assert.equal(named[0]?.id, "time-anchor", code);
+      const missing = report.warnings.filter((w) => w.code === "time-anchor-missing").map((w) => w.id);
+      assert.deepEqual(missing.sort(), [`epoch-${cp0.claims.epoch}`, `epoch-${cp1.claims.epoch}`].sort(), code);
+    }
   });
 });
 
@@ -944,7 +965,7 @@ describe("auditWindows time anchor", () => {
     const report = auditWindows({
       ...input,
       timeAnchor: {
-        otsProofBytes: made.proof,
+        otsProofHex: made.proof.toString("hex"),
         pinnedBitcoinHeaders: { [HEIGHT]: headerFor(made.merkle, earlySec).toString("hex") },
         allowTestNetworkDifficulty: true,
         endMs: callerEnd,
@@ -969,7 +990,7 @@ describe("auditWindows time anchor", () => {
     const report = auditWindows({
       ...input,
       timeAnchor: {
-        otsProofBytes: made.proof,
+        otsProofHex: made.proof.toString("hex"),
         pinnedBitcoinHeaders: { [HEIGHT]: header.toString("hex") },
         allowTestNetworkDifficulty: true,
         endMs: cp0.claims.endMs,
@@ -985,5 +1006,104 @@ describe("auditWindows time anchor", () => {
       report.windows.some((w) => w.findings.some((item) => item.code === "time-anchor-before-window-end")),
       false,
     );
+  });
+});
+
+function timeAnchorNotes(report: AuditReport) {
+  return {
+    findings: report.findings.filter((finding) => finding.code.startsWith("time-anchor") || finding.id === "time-anchor"),
+    warnings: report.warnings.filter((warning) => warning.code.startsWith("time-anchor")),
+  };
+}
+
+describe("FAZ-A time anchor fixes", () => {
+  it("FAZ-A a hybrid audit with otsProofHex matches the classic time-anchor result", () => {
+    if (!requirePositiveRuntime()) return;
+    const ed = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const claims = buildCheckpointClaims(1, [], END_MS, END_MS + 10, null);
+    const hybrid = signHybridCheckpoint(claims, pemSigner(ed.privateKeyPem, ed.publicKeyPem), pemPqSigner(pq.privateKeyPem, pq.publicKeyPem));
+    const timeAnchor = anchorForCose(hybrid.checkpoint.coseHex, hybrid.checkpoint.claims.endMs, "otsProofHex");
+    const policy: HybridPolicyConfig = {
+      mode: "hybrid",
+      issuerId: "faz-a",
+      receiptPairs: [{ ed25519Spki: ed.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+      checkpointPairs: [{ ed25519Spki: ed.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+    };
+    const classic = audit({ receipts: [], checkpoints: [hybrid.checkpoint], timeAnchor });
+    const hybridReport = audit({ receipts: [], checkpoints: [hybrid], timeAnchor }, policy);
+    assert.equal(classic.warnings.some((warning) => warning.code === "time-anchor-test-network"), true);
+    assert.deepEqual(timeAnchorNotes(hybridReport), timeAnchorNotes(classic));
+    assert.equal(hybridReport.findings.some((finding) => finding.detail === "not-data"), false);
+  });
+
+  it("FAZ-A uppercase or odd-length otsProofHex gets the named hex refusals", () => {
+    const upper = audit({ receipts: [], checkpoints: [], timeAnchor: { otsProofHex: "AA" } });
+    const odd = audit({ receipts: [], checkpoints: [], timeAnchor: { otsProofHex: "abc" } });
+    assert.ok(
+      upper.findings.some((finding) => finding.id === "time-anchor" && finding.detail === "hex-not-lowercase"),
+      JSON.stringify(upper.findings),
+    );
+    assert.ok(
+      odd.findings.some((finding) => finding.id === "time-anchor" && finding.detail === "hex-odd"),
+      JSON.stringify(odd.findings),
+    );
+  });
+
+  it("FAZ-A one anchor over the checkpoint cap is audit-too-large", () => {
+    const timeAnchor = new Array(AUDIT_MAX_CHECKPOINTS + 1).fill({});
+    const message = `audit-too-large: timeAnchors ${AUDIT_MAX_CHECKPOINTS + 1} > ${AUDIT_MAX_CHECKPOINTS}; split the window`;
+    assert.throws(
+      () => audit({ receipts: [], checkpoints: [], timeAnchor }),
+      (err: unknown) => err instanceof Error && (err as { code?: string }).code === "audit-too-large" && err.message === message,
+    );
+    assert.throws(
+      () => auditWindows({ windows: [], timeAnchor }),
+      (err: unknown) => err instanceof Error && (err as { code?: string }).code === "audit-too-large" && err.message === message,
+    );
+  });
+
+  it("FAZ-A the full verifier runs at most once per anchor", async () => {
+    const auditMod = await import("@cedulon/audit");
+    const hook = (auditMod as { setCheckpointTimeAnchorVerifierForTests?: (fn: typeof verifyCheckpointTimeAnchor | null) => void })
+      .setCheckpointTimeAnchorVerifierForTests;
+    if (typeof hook !== "function") {
+      const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "packages", "audit", "src", "index.ts"), "utf8");
+      const start = src.indexOf("function collectTimeAnchorNotes");
+      const fn = src.slice(start, src.indexOf("function applyRetentionAudience"));
+      assert.ok(fn.includes("for (const slot of slots)") && fn.includes("verifyCheckpointTimeAnchor("));
+      assert.fail("base verifies every anchor against every checkpoint slot, and there is no verifier hook");
+    }
+    const input = bothBaseline("otsProofHex");
+    let calls = 0;
+    hook((presented) => {
+      calls += 1;
+      return verifyCheckpointTimeAnchor(presented);
+    });
+    try {
+      const report = audit(input);
+      assert.equal(report.warnings.filter((warning) => warning.code === "time-anchor-test-network").length, 2);
+      assert.ok(calls <= input.timeAnchor.length, `verifier ran ${calls} times for ${input.timeAnchor.length} anchors`);
+    } finally {
+      hook(null);
+    }
+  });
+
+  it("FAZ-A valid time-anchor reports stay byte-for-byte the base", () => {
+    const saved = JSON.parse(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "time-anchor-base-report.json"), "utf8"),
+    ) as { single: string; both: string; windows: string };
+    assert.equal(JSON.stringify(audit(singleBaseline("otsProofHex"))), saved.single);
+    assert.equal(JSON.stringify(audit(bothBaseline("otsProofHex"))), saved.both);
+    assert.equal(JSON.stringify(auditWindows(windowsBaseline("otsProofHex"))), saved.windows);
+  });
+
+  it("FAZ-A the proof size bound is read before the audit copies the proof", () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "packages", "audit", "src", "index.ts"), "utf8");
+    const start = src.indexOf("function collectTimeAnchorNotes");
+    const fn = src.slice(start, src.indexOf("function applyRetentionAudience"));
+    const bound = fn.indexOf("OTS_MAX_PROOF_BYTES");
+    const copy = fn.indexOf("hexToBytes(");
+    assert.ok(bound !== -1 && copy !== -1 && bound < copy, "digest lookup must bound the proof before hexToBytes copies it");
   });
 });

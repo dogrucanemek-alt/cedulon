@@ -24,6 +24,26 @@ The verifier MUST NOT fetch a header, a calendar, or any other network
 resource while checking the anchor. The pinned set is the only source of
 headers.
 
+## Presented proof
+
+An audit presents the proof as `otsProofHex`: the proof bytes written as
+lowercase hex. That is the same grammar as `coseHex`. Uppercase hex MUST be
+refused as `hex-not-lowercase`. An odd number of digits MUST be refused as
+`hex-odd`. A digit that is not hex MUST be refused as `hex-not-hex`. Each
+of those is the finding `presented-object-malformed` on `time-anchor`, and
+the detail is that refusal. The audit MUST NOT accept the proof as bytes.
+
+`verifyCheckpointTimeAnchor` still takes `otsProofBytes`. The audit decodes
+`otsProofHex` and passes those bytes to it.
+
+A list of more than 256 anchors MUST be refused as `audit-too-large` on the
+`timeAnchors` axis, the same bound as checkpoints, and the audit returns no
+report. After that cap, and after the proof's own size bound, the file
+digest is read from the header once, before the proof bytes are copied.
+The full check then runs once, on the checkpoint whose COSE_Sign1 bytes
+hash to that digest. An anchor whose digest matches no checkpoint stays
+`time-anchor-digest-mismatch`.
+
 ## Proof bytes
 
 The proof MUST be an OpenTimestamps detached timestamp:

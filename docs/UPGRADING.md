@@ -31,7 +31,13 @@ codes after the four hybrid codes. In order they are `time-anchor-missing`,
 `retention-before-window-end`, `retention-unstated`, `retention-short`,
 `count-audience-unstated` and `count-audience-exceeded`. The sign and
 decode refusals are `retention-until-invalid`, `dispute-period-invalid`
-and `count-audience-invalid`. An audit that does not pass the new
+and `count-audience-invalid`. An audit presents an OpenTimestamps proof
+as `otsProofHex`, lowercase hex with the same grammar as `coseHex`.
+`hex-odd`, `hex-not-lowercase` and `hex-not-hex` are
+`presented-object-malformed` on `time-anchor`. The audit does not accept
+the proof as bytes. `verifyCheckpointTimeAnchor` still takes
+`otsProofBytes`. More than 256 anchors throws `audit-too-large` on
+`timeAnchors`, the same bound as checkpoints. An audit that does not pass the new
 options is unchanged. The published 0.20.1 packages are unchanged and
 still have 62 finding codes.
 

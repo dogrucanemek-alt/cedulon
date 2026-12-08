@@ -155,7 +155,12 @@ block hash. `pending` means the proof has only calendar attestations.
 | `time-anchor-endms-mismatch` | finding; a caller-supplied `endMs` is not the signed checkpoint end. The time rule still uses the signed end |
 
 The audit takes the same check as an optional `timeAnchor` input: one anchor,
-or a list with one anchor per checkpoint. Callers who omit it see the same
+or a list with one anchor per checkpoint. The proof on that input is
+`otsProofHex`, lowercase hex with the same grammar as `coseHex`
+(`hex-odd`, `hex-not-lowercase`, `hex-not-hex`). The audit does not take
+proof bytes. `verifyCheckpointTimeAnchor` still takes `otsProofBytes`.
+More than 256 anchors is `audit-too-large` on `timeAnchors`, the same bound
+as checkpoints. Callers who omit the input see the same
 report as before. `requireTimeAnchor: true` asks for an anchor for every
 presented checkpoint. Each checkpoint without one reports
 `time-anchor-missing`, and that warning names the checkpoint's epoch. One

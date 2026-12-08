@@ -129,7 +129,10 @@ It submits the checkpoint COSE_Sign1 bytes to a calendar (the `ots stamp`
 operation on those bytes). The calendar returns a proof that is pending
 until a Bitcoin attestation upgrades it. The verifier pins the 80-byte
 header at that height from a Bitcoin node it runs itself, and it calls
-`verifyCheckpointTimeAnchor` without `allowTestNetworkDifficulty`. A header
+`verifyCheckpointTimeAnchor` without `allowTestNetworkDifficulty`. That
+function takes the proof bytes. An audit presents the same bytes as
+`otsProofHex`, the lowercase hex in `built/SYNTHETIC-ots-proof.hex`, and
+does not take the proof as bytes. A header
 offered by the party under audit is not a pin.
 
 ## SHA-256

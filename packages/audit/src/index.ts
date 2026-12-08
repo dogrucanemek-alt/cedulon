@@ -23,6 +23,9 @@ import {
   strictHexBytes,
   totalsFromReceipts,
   validInclusionProof,
+  OTS_FILE_DIGEST_PREFIX,
+  OTS_MAX_PROOF_BYTES,
+  readOtsFileDigest,
   reviewCheckpointRetention,
   verifyCheckpoint,
   verifyCheckpointTimeAnchor,
@@ -1865,8 +1868,17 @@ export type PresentedRow = RailSettlement | EffectRow;
  * claim is the finding `time-anchor-endms-mismatch`, and it does not move
  * the comparison.
  */
-export type AuditTimeAnchorInput = Omit<VerifyCheckpointTimeAnchorInput, "endMs"> & {
+export type AuditTimeAnchorInput = Omit<
+  VerifyCheckpointTimeAnchorInput,
+  "endMs" | "otsProofBytes" | "checkpointCoseBytes"
+> & {
   endMs?: number;
+  /**
+   * OpenTimestamps proof, lowercase hex. The same grammar as `coseHex`:
+   * `hex-odd`, `hex-not-lowercase`, `hex-not-hex`. The audit does not take
+   * the proof as bytes. `verifyCheckpointTimeAnchor` still does.
+   */
+  otsProofHex?: string;
 };
 
 export type AuditInput = {
@@ -1915,10 +1927,11 @@ export type AuditInput = {
   profile?: ReconciliationProfile<PresentedRecord, PresentedRow>;
   /**
    * OpenTimestamps proofs for the presented checkpoints. One object covers
-   * one checkpoint; a list covers one checkpoint each. Omitted, the audit
-   * does not ask when the checkpoint bytes existed. The verifier does not
-   * fetch a block header. `pinnedBitcoinHeaders` are the verifier's own
-   * trust anchor, the same role as the rail key pin: a source the verifier
+   * one checkpoint; a list covers one checkpoint each. The proof is
+   * `otsProofHex`, lowercase hex with the same grammar as `coseHex`. Omitted,
+   * the audit does not ask when the checkpoint bytes existed. The verifier
+   * does not fetch a block header. `pinnedBitcoinHeaders` are the verifier's
+   * own trust anchor, the same role as the rail key pin: a source the verifier
    * chose, such as its own node, not the party under audit.
    *
    * The window end is the signed `endMs` of the checkpoint the proof digest
@@ -2086,6 +2099,18 @@ function assertAuditBounds(input: AuditInput): void {
   if ((input.inclusionReceipts?.length ?? 0) > AUDIT_MAX_INCLUSIONS) {
     throwAuditTooLarge("inclusions", input.inclusionReceipts?.length ?? 0, AUDIT_MAX_INCLUSIONS);
   }
+  assertTimeAnchorBound(input.timeAnchor);
+}
+
+function timeAnchorCount(raw: AuditInput["timeAnchor"]): number {
+  if (raw === undefined) return 0;
+  return Array.isArray(raw) ? raw.length : 1;
+}
+
+/** Same cap as checkpoints. One anchor over it is `audit-too-large`, not a report. */
+function assertTimeAnchorBound(raw: AuditInput["timeAnchor"]): void {
+  const count = timeAnchorCount(raw);
+  if (count > AUDIT_MAX_CHECKPOINTS) throwAuditTooLarge("timeAnchors", count, AUDIT_MAX_CHECKPOINTS);
 }
 
 function pushHashRefusal(
@@ -3480,9 +3505,24 @@ function listTimeAnchors(raw: AuditInput["timeAnchor"]): AuditTimeAnchorInput[] 
   return [raw];
 }
 
-function proofOf(anchor: AuditTimeAnchorInput): Uint8Array | undefined {
-  const proof = anchor.otsProofBytes;
-  return proof instanceof Uint8Array && proof.length > 0 ? proof : undefined;
+function proofHexOf(anchor: AuditTimeAnchorInput): string | undefined {
+  const hex = anchor.otsProofHex;
+  return typeof hex === "string" && hex.length > 0 ? hex : undefined;
+}
+
+/** Same order as `hexToBytes`: odd length, then uppercase, then a non-hex digit. */
+function otsHexRefusal(hex: string): "hex-odd" | "hex-not-lowercase" | "hex-not-hex" | null {
+  if (hex.length % 2 !== 0) return "hex-odd";
+  if (hex !== hex.toLowerCase()) return "hex-not-lowercase";
+  if (!/^[0-9a-f]*$/.test(hex)) return "hex-not-hex";
+  return null;
+}
+
+let verifyTimeAnchorImpl: typeof verifyCheckpointTimeAnchor = verifyCheckpointTimeAnchor;
+
+/** Test hook for the one full time-anchor verification each anchor gets. Null restores it. */
+export function setCheckpointTimeAnchorVerifierForTests(fn: typeof verifyCheckpointTimeAnchor | null): void {
+  verifyTimeAnchorImpl = fn ?? verifyCheckpointTimeAnchor;
 }
 
 function missingTimeAnchor(epoch: number): Finding {
@@ -3521,7 +3561,8 @@ function collectTimeAnchorNotes(
     for (const finding of found) findings.push({ window, finding });
     for (const finding of warned) warnings.push({ window, finding });
   };
-  const anchors = listTimeAnchors(raw).filter((anchor) => proofOf(anchor) !== undefined);
+  assertTimeAnchorBound(raw);
+  const anchors = listTimeAnchors(raw).filter((anchor) => proofHexOf(anchor) !== undefined);
   if (anchors.length === 0) {
     if (requireTimeAnchor !== true) return { findings, warnings };
     if (slots.length === 0) {
@@ -3541,57 +3582,99 @@ function collectTimeAnchorNotes(
   }
 
   const covered = new Set<SignedCheckpoint>();
-  for (const anchor of anchors) {
-    const proof = proofOf(anchor);
-    if (!proof) continue;
-    let mismatch: TimeAnchorResult | undefined;
-    let bound: { slot: TimeAnchorSlot; result: TimeAnchorResult } | undefined;
-    for (const slot of slots) {
-      const result = verifyCheckpointTimeAnchor({
-        checkpointCoseBytes: Buffer.from(slot.cp.coseHex, "hex"),
-        otsProofBytes: proof,
-        pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,
-        endMs: slot.cp.claims.endMs,
-        maxLagMs: anchor.maxLagMs,
-        blockTimeToleranceMs: anchor.blockTimeToleranceMs,
-        allowTestNetworkDifficulty: anchor.allowTestNetworkDifficulty,
+  const byDigest = new Map<string, TimeAnchorSlot>();
+  for (const slot of slots) {
+    const cose = strictHexBytes(slot.cp.coseHex);
+    if (!cose) continue;
+    const key = createHash("sha256").update(cose).digest("hex");
+    if (!byDigest.has(key)) byDigest.set(key, slot);
+  }
+  const noPresented = (): Finding => ({
+    code: "time-anchor-digest-mismatch",
+    id: "time-anchor",
+    detail: "OpenTimestamps proof digest matches no presented checkpoint",
+  });
+  const digestMissed = (): Finding => ({
+    code: "time-anchor-digest-mismatch",
+    id: "time-anchor",
+    detail: "OpenTimestamps file digest does not equal SHA-256 of the checkpoint COSE_Sign1 bytes",
+  });
+  // A proof whose header cannot be read names no checkpoint, so it covers none.
+  const unbound = (result: TimeAnchorResult) => {
+    const found: Finding[] = [];
+    const warned: Finding[] = [];
+    pushTimeAnchor(result, "time-anchor", found, warned);
+    place(null, found, warned);
+  };
+  const bind = (slot: TimeAnchorSlot, anchor: AuditTimeAnchorInput, result: TimeAnchorResult) => {
+    const found: Finding[] = [];
+    const warned: Finding[] = [];
+    if (anchor.endMs !== undefined && anchor.endMs !== slot.cp.claims.endMs) {
+      found.push({
+        code: "time-anchor-endms-mismatch",
+        id: `epoch-${slot.cp.claims.epoch}`,
+        detail: `caller endMs ${anchor.endMs} is not the signed checkpoint end ${slot.cp.claims.endMs} for epoch ${slot.cp.claims.epoch}`,
       });
-      if (result.code === "time-anchor-digest-mismatch") {
-        mismatch ??= result;
+    }
+    pushTimeAnchor(result, `epoch-${slot.cp.claims.epoch}`, found, warned);
+    place(slot.window, found, warned);
+    for (const other of slots) {
+      if (other.cp === slot.cp || other.cp.coseHex === slot.cp.coseHex) covered.add(other.cp);
+    }
+  };
+  for (const anchor of anchors) {
+    const hex = proofHexOf(anchor);
+    if (!hex) continue;
+    // The proof's own size bound, before any copy of those bytes.
+    if (hex.length > OTS_MAX_PROOF_BYTES * 2) {
+      if (slots.length === 0) {
+        place(null, [noPresented()], []);
         continue;
       }
-      bound = { slot, result };
-      break;
+      const read = readOtsFileDigest(new Uint8Array(0), Math.ceil(hex.length / 2));
+      if (!read.ok) unbound(read.result);
+      continue;
     }
-    if (!bound) {
+    const refusal = otsHexRefusal(hex);
+    if (refusal) {
+      place(null, [{ code: "presented-object-malformed", id: "time-anchor", detail: refusal }], []);
+      continue;
+    }
+    if (slots.length === 0) {
+      place(null, [noPresented()], []);
+      continue;
+    }
+    const byteLength = hex.length / 2;
+    const prefix = Math.min(byteLength, OTS_FILE_DIGEST_PREFIX);
+    const header = Buffer.from(hex.slice(0, prefix * 2), "hex");
+    const read = readOtsFileDigest(header, byteLength);
+    if (!read.ok) {
+      unbound(read.result);
+      continue;
+    }
+    const slot = byDigest.get(Buffer.from(read.digest).toString("hex"));
+    if (!slot) {
+      place(null, [digestMissed()], []);
+      continue;
+    }
+    const proof = hexToBytes(hex);
+    const result = verifyTimeAnchorImpl({
+      checkpointCoseBytes: strictHexBytes(slot.cp.coseHex) ?? undefined,
+      otsProofBytes: proof,
+      pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,
+      endMs: slot.cp.claims.endMs,
+      maxLagMs: anchor.maxLagMs,
+      blockTimeToleranceMs: anchor.blockTimeToleranceMs,
+      allowTestNetworkDifficulty: anchor.allowTestNetworkDifficulty,
+    });
+    if (result.code === "time-anchor-digest-mismatch") {
       const found: Finding[] = [];
       const warned: Finding[] = [];
-      if (mismatch) {
-        pushTimeAnchor(mismatch, "time-anchor", found, warned);
-      } else {
-        found.push({
-          code: "time-anchor-digest-mismatch",
-          id: "time-anchor",
-          detail: "OpenTimestamps proof digest matches no presented checkpoint",
-        });
-      }
+      pushTimeAnchor(result, "time-anchor", found, warned);
       place(null, found, warned);
       continue;
     }
-    const found: Finding[] = [];
-    const warned: Finding[] = [];
-    if (anchor.endMs !== undefined && anchor.endMs !== bound.slot.cp.claims.endMs) {
-      found.push({
-        code: "time-anchor-endms-mismatch",
-        id: `epoch-${bound.slot.cp.claims.epoch}`,
-        detail: `caller endMs ${anchor.endMs} is not the signed checkpoint end ${bound.slot.cp.claims.endMs} for epoch ${bound.slot.cp.claims.epoch}`,
-      });
-    }
-    pushTimeAnchor(bound.result, `epoch-${bound.slot.cp.claims.epoch}`, found, warned);
-    place(bound.slot.window, found, warned);
-    for (const slot of slots) {
-      if (slot.cp === bound.slot.cp || slot.cp.coseHex === bound.slot.cp.coseHex) covered.add(slot.cp);
-    }
+    bind(slot, anchor, result);
   }
 
   if (requireTimeAnchor === true) {
@@ -4416,6 +4499,7 @@ export type { WindowInput, WindowsInput, WindowsReport };
 export function auditWindows(input: WindowsInput): WindowsReport {
   return withIntentionalThrowScope(() => {
     try {
+      assertTimeAnchorBound(input.timeAnchor);
       const report = runWindows(input, {
         auditDetailed: (windowInput) => auditDetailedWalk(windowInput),
         guarantee: reportGuarantee,

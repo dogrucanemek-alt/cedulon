@@ -21,6 +21,7 @@ bytes.
 | Audit receipts | 4 096 | `audit-too-large` | `audit()` |
 | Audit settlements | 4 096 | `audit-too-large` | `audit()` |
 | Audit checkpoints | 256 | `audit-too-large` | `audit()` |
+| Audit time anchors | 256 | `audit-too-large` | `audit()` |
 | Audit inclusion receipts | 4 096 | `audit-too-large` | `audit()` |
 
 Constants live next to the check: `CBOR_MAX_*` in `@cedulon/cose` and

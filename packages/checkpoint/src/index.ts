@@ -58,9 +58,11 @@ export {
 export {
   DEFAULT_BLOCK_TIME_TOLERANCE_MS,
   DEFAULT_TIME_ANCHOR_LAG_MS,
+  OTS_FILE_DIGEST_PREFIX,
   OTS_MAX_DEPTH,
   OTS_MAX_OPS,
   OTS_MAX_PROOF_BYTES,
+  readOtsFileDigest,
   verifyCheckpointTimeAnchor,
   type PinnedBitcoinHeaders,
   type TimeAnchorNotice,

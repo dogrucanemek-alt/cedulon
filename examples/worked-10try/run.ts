@@ -484,6 +484,7 @@ function printAudits(example: WorkedExample): void {
   const unreceipted = example.pq.skipped
     ? auditUnreceipted(example)
     : auditHybrid(example, example.extractUnreceipted);
+  // Audit input spells this proof otsProofHex (lowercase hex). This call takes bytes.
   const anchor = verifyCheckpointTimeAnchor({
     checkpointCoseBytes: Buffer.from(example.checkpoint.coseHex, "hex"),
     otsProofBytes: example.synthetic.proof,

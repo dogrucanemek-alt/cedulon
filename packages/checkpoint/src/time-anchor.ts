@@ -34,6 +34,8 @@ const MAGIC = Buffer.from(
   "004f70656e54696d657374616d7073000050726f6f6600bf89e2e884e89294",
   "hex",
 );
+/** Magic, version, file-hash op, and the 32-byte file digest. No timestamp bytes. */
+export const OTS_FILE_DIGEST_PREFIX = MAGIC.length + 2 + 32;
 const BITCOIN_TAG = Buffer.from("0588960d73d71901", "hex");
 const PENDING_TAG = Buffer.from("83dfe30d2ef90c8e", "hex");
 const URI_CHARS = /^[A-Za-z0-9\-._/:]*$/;
@@ -511,6 +513,63 @@ function chooseBitcoin(results: TimeAnchorResult[]): TimeAnchorResult {
     return earliestHeader(pool);
   }
   return results.find((r) => r.code !== "time-anchor-header-unpinned") ?? results[0]!;
+}
+
+/**
+ * The file digest in an OpenTimestamps header.
+ *
+ * The size bound is the proof's byte length, which may be longer than the
+ * buffer when the caller has decoded only the prefix. A proof over the bound
+ * is refused before this function reads the header. The 32-byte digest is
+ * copied; the proof itself is not.
+ */
+export function readOtsFileDigest(
+  proof: Uint8Array,
+  byteLength = proof.length,
+): { ok: true; digest: Uint8Array } | { ok: false; result: TimeAnchorResult } {
+  if (byteLength > OTS_MAX_PROOF_BYTES) {
+    return {
+      ok: false,
+      result: failure(
+        "time-anchor-proof-too-large",
+        `OpenTimestamps proof is ${byteLength} bytes, above ${OTS_MAX_PROOF_BYTES}`,
+      ),
+    };
+  }
+  const short = (n: number): boolean => byteLength < n || proof.length < n;
+  if (short(MAGIC.length)) {
+    return { ok: false, result: failure("time-anchor-truncated", "OpenTimestamps proof ended early") };
+  }
+  for (let i = 0; i < MAGIC.length; i += 1) {
+    if ((proof[i] ?? 0) !== (MAGIC[i] ?? 0)) {
+      return { ok: false, result: failure("time-anchor-bad-magic", "OpenTimestamps proof magic does not match") };
+    }
+  }
+  if (short(MAGIC.length + 1)) {
+    return { ok: false, result: failure("time-anchor-truncated", "OpenTimestamps proof ended early") };
+  }
+  const version = proof[MAGIC.length] ?? 0;
+  if (version !== 1) {
+    return {
+      ok: false,
+      result: failure("time-anchor-bad-version", `OpenTimestamps proof version ${version} is not supported`),
+    };
+  }
+  if (short(MAGIC.length + 2)) {
+    return { ok: false, result: failure("time-anchor-truncated", "OpenTimestamps proof ended early") };
+  }
+  const fileOp = proof[MAGIC.length + 1] ?? 0;
+  if (fileOp !== 0x08) {
+    return {
+      ok: false,
+      result: failure("time-anchor-file-hash-op", "OpenTimestamps file-hash operation must be SHA-256"),
+    };
+  }
+  const at = MAGIC.length + 2;
+  if (short(at + 32)) {
+    return { ok: false, result: failure("time-anchor-truncated", "OpenTimestamps proof ended early") };
+  }
+  return { ok: true, digest: proof.slice(at, at + 32) };
 }
 
 export function verifyCheckpointTimeAnchor(input: VerifyCheckpointTimeAnchorInput): TimeAnchorResult {
