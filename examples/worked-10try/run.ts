@@ -405,15 +405,12 @@ export function artifactFiles(example: WorkedExample): ArtifactFile[] {
   return [
     ...seeds,
     { path: "built/issuer-ed25519-TEST-KEY.public.pem", bytes: lfText(example.issuerEd25519.publicKeyPem) },
-    { path: "built/issuer-ed25519-TEST-KEY.private.pem", bytes: lfText(example.issuerEd25519.privateKeyPem) },
     ...(example.issuerMlDsa87 === null
       ? []
       : [
           { path: "built/issuer-ml-dsa-87-TEST-KEY.public.pem", bytes: lfText(example.issuerMlDsa87.publicKeyPem) },
-          { path: "built/issuer-ml-dsa-87-TEST-KEY.private.pem", bytes: lfText(example.issuerMlDsa87.privateKeyPem) },
         ]),
     { path: "built/rail-ed25519-TEST-KEY.public.pem", bytes: lfText(example.rail.publicKeyPem) },
-    { path: "built/rail-ed25519-TEST-KEY.private.pem", bytes: lfText(example.rail.privateKeyPem) },
     { path: "built/policy.jcs.json", bytes: lfText(example.policyCanonical) },
     { path: "built/spend-receipt.json", bytes: jsonFile(example.receipt) },
     { path: "built/spend-receipt.cose.hex", bytes: hexFile(Buffer.from(example.receipt.coseHex!, "hex")) },

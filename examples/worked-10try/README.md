@@ -82,8 +82,8 @@ Node 24.6 or later. The PQ part skipped for this runtime is what the
 script prints when the probe does not succeed; the Ed25519 audits still
 run.
 
-The public and private PEMs are published, derived from the seed
-(PKCS#8, OID 2.16.840.1.101.3.4.3.19, 32-byte seed). Deriving them also
+The public PEMs are published. The private keys are not committed: `run.ts` derives them from the seeds on every run, so the seeds are the published test keys. The ML-DSA-87 key comes from its seed
+(PKCS#8, OID 2.16.840.1.101.3.4.3.19, 32-byte seed). Deriving it also
 needs that runtime. Node's `crypto.sign` for ML-DSA-87 is hedged. It
 draws a fresh randomness string on every call, and this Node does not
 expose the FIPS 204 deterministic mode (32 zero bytes of randomness).
@@ -146,11 +146,8 @@ is part of the file):
 | `seeds/issuer-ml-dsa-87-TEST-KEY.seed.hex` | `add682971d8a19675a15258e3ae5c202539888e161c4c8202f084a85f10c3e5a` |
 | `seeds/rail-ed25519-TEST-KEY.seed.hex` | `e39680b0dd87a65e78a7bc55143085aeb6ba8249b3848b49f6ecae505b76eb51` |
 | `built/issuer-ed25519-TEST-KEY.public.pem` | `7894577eaa4d78d2960fb904bedb6bb4b032fb5f15078c0be3416775584b795f` |
-| `built/issuer-ed25519-TEST-KEY.private.pem` | `1c7a3a77bae7bee98c62a4998969b3c0bb0b611c1252d72f5922f4d2128dd980` |
 | `built/issuer-ml-dsa-87-TEST-KEY.public.pem` | `40a035ee6e9b2e9d1483b828d29d13dc15b5e932fcb81966000c9d57a7d8908d` |
-| `built/issuer-ml-dsa-87-TEST-KEY.private.pem` | `782887c22ef4f50bf0bfa6d4935fa5ce0268510e75233680870476d53e51792b` |
 | `built/rail-ed25519-TEST-KEY.public.pem` | `67287be75360ca078855ca165f9c4592275fa6e14206a4cab70ae14b99c4797f` |
-| `built/rail-ed25519-TEST-KEY.private.pem` | `3c69ddb176d574f4ae1492cc6e5c0fde177753dbbef6b8f0c3cc22808df72840` |
 | `built/policy.jcs.json` | `3f9af47c215be0ff0339d10d47716f904e1faf1181350e34b8016a650a8ce846` |
 | `built/spend-receipt.json` | `2b7180aae0acad96c202a56ea7b8d85167ea551aedf4a3148c1d172b22c6389c` |
 | `built/spend-receipt.cose.hex` | `aeef58904c95bb4cba5bc7cbf6a462fea7611fcdcc810fe008d2008ee71093ee` |
