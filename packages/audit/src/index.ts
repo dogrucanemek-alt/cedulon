@@ -3518,11 +3518,15 @@ function otsHexRefusal(hex: string): "hex-odd" | "hex-not-lowercase" | "hex-not-
   return null;
 }
 
-let verifyTimeAnchorImpl: typeof verifyCheckpointTimeAnchor = verifyCheckpointTimeAnchor;
+let timeAnchorVerifications = 0;
 
-/** Test hook for the one full time-anchor verification each anchor gets. Null restores it. */
-export function setCheckpointTimeAnchorVerifierForTests(fn: typeof verifyCheckpointTimeAnchor | null): void {
-  verifyTimeAnchorImpl = fn ?? verifyCheckpointTimeAnchor;
+/**
+ * How many full time-anchor verifications this process has run. It is a
+ * read-only count: nothing outside this module can replace the verifier or
+ * change a result.
+ */
+export function timeAnchorVerificationCount(): number {
+  return timeAnchorVerifications;
 }
 
 function missingTimeAnchor(epoch: number): Finding {
@@ -3658,7 +3662,8 @@ function collectTimeAnchorNotes(
       continue;
     }
     const proof = hexToBytes(hex);
-    const result = verifyTimeAnchorImpl({
+    timeAnchorVerifications += 1;
+    const result = verifyCheckpointTimeAnchor({
       checkpointCoseBytes: strictHexBytes(slot.cp.coseHex) ?? undefined,
       otsProofBytes: proof,
       pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,

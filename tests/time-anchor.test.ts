@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { AUDIT_MAX_CHECKPOINTS, audit, auditWindows, type AuditReport } from "@cedulon/audit";
+import { AUDIT_MAX_CHECKPOINTS, audit, auditWindows, timeAnchorVerificationCount, type AuditReport } from "@cedulon/audit";
 import {
   DEFAULT_BLOCK_TIME_TOLERANCE_MS,
   DEFAULT_TIME_ANCHOR_LAG_MS,
@@ -1063,30 +1063,19 @@ describe("FAZ-A time anchor fixes", () => {
     );
   });
 
-  it("FAZ-A the full verifier runs at most once per anchor", async () => {
-    const auditMod = await import("@cedulon/audit");
-    const hook = (auditMod as { setCheckpointTimeAnchorVerifierForTests?: (fn: typeof verifyCheckpointTimeAnchor | null) => void })
-      .setCheckpointTimeAnchorVerifierForTests;
-    if (typeof hook !== "function") {
-      const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "packages", "audit", "src", "index.ts"), "utf8");
-      const start = src.indexOf("function collectTimeAnchorNotes");
-      const fn = src.slice(start, src.indexOf("function applyRetentionAudience"));
-      assert.ok(fn.includes("for (const slot of slots)") && fn.includes("verifyCheckpointTimeAnchor("));
-      assert.fail("base verifies every anchor against every checkpoint slot, and there is no verifier hook");
-    }
+  it("FAZ-A the full verifier runs at most once per anchor", () => {
     const input = bothBaseline("otsProofHex");
-    let calls = 0;
-    hook((presented) => {
-      calls += 1;
-      return verifyCheckpointTimeAnchor(presented);
-    });
-    try {
-      const report = audit(input);
-      assert.equal(report.warnings.filter((warning) => warning.code === "time-anchor-test-network").length, 2);
-      assert.ok(calls <= input.timeAnchor.length, `verifier ran ${calls} times for ${input.timeAnchor.length} anchors`);
-    } finally {
-      hook(null);
-    }
+    const before = timeAnchorVerificationCount();
+    const report = audit(input);
+    const calls = timeAnchorVerificationCount() - before;
+    assert.equal(report.warnings.filter((warning) => warning.code === "time-anchor-test-network").length, 2);
+    assert.ok(calls >= 1 && calls <= input.timeAnchor.length, `verifier ran ${calls} times for ${input.timeAnchor.length} anchors`);
+  });
+
+  it("no export can replace the time-anchor verifier", async () => {
+    const auditMod = (await import("@cedulon/audit")) as Record<string, unknown>;
+    const setters = Object.keys(auditMod).filter((name) => /TimeAnchor/i.test(name) && /^set/.test(name));
+    assert.deepEqual(setters, []);
   });
 
   it("FAZ-A valid time-anchor reports stay byte-for-byte the base", () => {
