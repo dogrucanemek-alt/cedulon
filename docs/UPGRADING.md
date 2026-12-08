@@ -7,8 +7,7 @@ kept the old behaviour would keep reporting a clean audit over a forged receipt.
 ## 0.21.0: optional checkpoint claims, and an OpenTimestamps time anchor
 
 0.21.0 adds optional checkpoint claims and optional audit inputs. It
-removes no existing behaviour. This tree prepares 0.21.0 and is not a
-published npm release. A checkpoint that does not carry the new claims,
+removes no existing behaviour. A checkpoint that does not carry the new claims,
 audited without the new options, gives the same results as 0.20.1.
 `tests/retention-audience.test.ts` holds a single audit and a window
 run to those reports, and `tests/time-anchor.test.ts` holds an audit
@@ -91,9 +90,9 @@ network. The keys are test keys and must not be used for real money.
 
 The launchers `cedulon` and `cedulon-mcp` move to 1.8.0 and depend on
 `^0.21.0`. `release.yml` publishes the nine `@cedulon/*` packages and does
-not publish the launchers; 1.8.0 is a separate publish. The 1.7.0
-launchers depend on `^0.20.0`. That range does not accept 0.21.0. It
-accepts a compatible 0.20.x and is not pinned to 0.20.0.
+not publish the launchers; 1.8.0 is a separate publish. 1.6.0 and 1.7.0
+were prepared and never published, so before 1.8.0 the launchers on npm
+were 1.5.0, which depend on `^0.18.0` and do not accept 0.19.0 or later.
 
 ## 0.20.1: a shared key identifier across roles is refused, and an empty crit array is refused
 
