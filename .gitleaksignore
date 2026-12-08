@@ -6,3 +6,9 @@ a4d975c3cbef17a236640f5bada051593a855b50:interop/mizan-ig/test-keys.mjs:private-
 adea6c3f2dc9aaca4f104d27a18a7af025ba531e:tests/spend-golden.test.ts:private-key:31
 adea6c3f2dc9aaca4f104d27a18a7af025ba531e:tests/spend-golden.test.ts:private-key:37
 adea6c3f2dc9aaca4f104d27a18a7af025ba531e:tests/spend-golden.test.ts:private-key:47
+# examples/worked-10try publishes its TEST keys on purpose, beside the seeds they
+# are derived from, so that anyone can re-run Appendix C byte for byte. The
+# file names and the README say they must never be used for real money.
+37b241964fcc417b53397cfab8d7ac62dc0a0921:examples/worked-10try/built/issuer-ed25519-TEST-KEY.private.pem:private-key:1
+37b241964fcc417b53397cfab8d7ac62dc0a0921:examples/worked-10try/built/issuer-ml-dsa-87-TEST-KEY.private.pem:private-key:1
+37b241964fcc417b53397cfab8d7ac62dc0a0921:examples/worked-10try/built/rail-ed25519-TEST-KEY.private.pem:private-key:1

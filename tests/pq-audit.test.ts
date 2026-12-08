@@ -2245,15 +2245,48 @@ describe("finding object version 1", () => {
       $defs: { finding: { properties: { code: { enum: string[] } } } };
     };
     assert.equal(schema.properties.findingObjectVersion.const, 1);
-    assert.equal(FINDING_CODES.length, 62);
+    assert.equal(FINDING_CODES.length, 93);
     assert.equal(FINDING_CODES[57], "presented-object-malformed");
     assert.deepEqual(FINDING_CODES.slice(0, 58), [...CLASSIC_FINDING_CODES]);
     assert.deepEqual(schema.$defs.finding.properties.code.enum.slice(0, 58), [...CLASSIC_FINDING_CODES]);
-    assert.deepEqual(FINDING_CODES.slice(58), [
+    assert.deepEqual(FINDING_CODES.slice(58, 62), [
       "pq-signature-missing",
       "pq-signature-bad",
       "pq-suite-mismatch",
       "pq-unsupported-runtime",
+    ]);
+    assert.deepEqual(FINDING_CODES.slice(62), [
+      "time-anchor-missing",
+      "time-anchor-pending",
+      "time-anchor-header-unpinned",
+      "time-anchor-late",
+      "time-anchor-block-time-skew",
+      "time-anchor-before-window-end",
+      "time-anchor-digest-mismatch",
+      "time-anchor-bad-magic",
+      "time-anchor-bad-version",
+      "time-anchor-file-hash-op",
+      "time-anchor-truncated",
+      "time-anchor-trailing-bytes",
+      "time-anchor-unknown-op",
+      "time-anchor-unknown-attestation",
+      "time-anchor-proof-too-large",
+      "time-anchor-too-deep",
+      "time-anchor-too-many-ops",
+      "time-anchor-msg-too-long",
+      "time-anchor-malformed",
+      "time-anchor-merkle-mismatch",
+      "time-anchor-block-hash-mismatch",
+      "time-anchor-header-difficulty",
+      "time-anchor-test-network",
+      "time-anchor-header-malformed",
+      "time-anchor-bad-window",
+      "time-anchor-endms-mismatch",
+      "retention-before-window-end",
+      "retention-unstated",
+      "retention-short",
+      "count-audience-unstated",
+      "count-audience-exceeded",
     ]);
     assert.deepEqual(schema.$defs.finding.properties.code.enum, [...FINDING_CODES]);
   });

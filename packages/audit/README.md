@@ -32,6 +32,16 @@ run's two outer edges leave the run conditional; each window's own report
 is returned as that window's audit made it. The rail pin, like the issuer
 pin, takes one key or a list of keys.
 
+`auditWindows` takes the same optional `timeAnchor` list and
+`requireTimeAnchor` flag as `audit`. The proof is `otsProofHex`, lowercase
+hex with the same grammar as `coseHex`. The audit does not take proof bytes.
+More than 256 anchors is `audit-too-large` on `timeAnchors`, the same bound
+as checkpoints. The window end is the signed `endMs`
+of the checkpoint the proof digest matches. A checkpoint without an anchor
+is `time-anchor-missing`, and that warning names the checkpoint's epoch.
+An anchor that matches no checkpoint in the run is
+`time-anchor-digest-mismatch`. With neither input set, the run is unchanged.
+
 ```ts
 import { checkPresentedForm, presentedInRange } from "@cedulon/audit";
 

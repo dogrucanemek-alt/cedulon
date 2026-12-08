@@ -361,6 +361,40 @@ describe("hybrid receipts and checkpoints", () => {
     assert.deepEqual(verifyHybridCheckpoint(noEncoding, policy), { ok: true });
   });
 
+  it("refuses a hybrid checkpoint whose retention claim changed and whose classic bytes did not", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const ed = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const classic = pemSigner(ed.privateKeyPem, ed.publicKeyPem);
+    const policy = bothRoles([{ ed: ed.publicKeyPem, pq: pq.publicKeyPem }]);
+    const signed = signHybridCheckpoint(
+      { ...checkpointClaims(), retentionUntilMs: 1_700_000_120_000 },
+      classic,
+      pemPqSignerOf(pq),
+    );
+    assert.equal(verifyCheckpoint(signed.checkpoint, ed.publicKeyPem), true);
+    assert.deepEqual(verifyHybridCheckpoint(signed, policy), { ok: true });
+    const tampered: HybridCheckpoint = {
+      ...signed,
+      checkpoint: {
+        ...signed.checkpoint,
+        claims: { ...signed.checkpoint.claims, retentionUntilMs: 1_700_000_180_000 },
+      },
+    };
+    assert.equal(tampered.checkpoint.coseHex, signed.checkpoint.coseHex);
+    assert.equal(tampered.pqCoseHex, signed.pqCoseHex);
+    assert.equal(verifyCheckpoint(tampered.checkpoint, ed.publicKeyPem), false);
+    const refused = verifyHybridCheckpoint(tampered, policy);
+    assert.equal(refused.ok, false);
+    if (!refused.ok) {
+      assert.equal(refused.code, "pq-suite-mismatch");
+      assert.equal(refused.detail, "claims");
+    }
+  });
+
   it("keeps one policy's PQ verdict away from another policy sharing the cache", () => {
     if (!requirePositiveRuntime()) return;
     const evidence = readJson("go-hybrid-receipt.json");

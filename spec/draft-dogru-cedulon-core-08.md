@@ -3529,7 +3529,7 @@ The codes of Appendix B are the core algorithm's.
 
 # Changes since -07 {#changes-07}
 
-- The local Windows measurement in Implementation Status is 1412 cases, 4 skipped. The nine workspace packages are prepared at 0.20.1 as this revision is written and are not a published npm release; npm serves those nine at 0.20.0.
+- The local Windows measurement in Implementation Status is 1475 cases, 4 skipped. The nine workspace packages are prepared at 0.20.1 as this revision is written and are not a published npm release; npm serves those nine at 0.20.0.
 - A protected `crit` array MUST have at least one element, as Section 3.1 of {{RFC9052}} requires. An empty array is refused as `cose-protected-header`.
 - {{CEDULON-PQ}} targets draft-dogru-cedulon-pq-hybrid-01.
 
@@ -3674,7 +3674,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1412 cases, 4 skipped with a stated reason rather than passing
+  1475 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to

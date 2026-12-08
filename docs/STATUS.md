@@ -62,7 +62,30 @@ pulls nine `@cedulon` packages, all at `0.20.1`. In clean installs of
 by 0.20.0 and refused by 0.20.1 with `cose-protected-header`; the same header
 without `crit`, or with `crit` naming `kid`, is accepted by both.
 `createHybridPolicy` and `verifyHybridEnvelope` are functions, and
-`FINDING_CODES` has 62 entries. The MCP Registry lists `0.20.1` with
+`FINDING_CODES` has 62 entries in those published packages. This tree
+appends, after `pq-unsupported-runtime`, the codes `time-anchor-missing`,
+`time-anchor-pending`, `time-anchor-header-unpinned`, `time-anchor-late`,
+`time-anchor-block-time-skew`, `time-anchor-before-window-end`,
+`time-anchor-digest-mismatch`, `time-anchor-bad-magic`,
+`time-anchor-bad-version`, `time-anchor-file-hash-op`,
+`time-anchor-truncated`, `time-anchor-trailing-bytes`,
+`time-anchor-unknown-op`, `time-anchor-unknown-attestation`,
+`time-anchor-proof-too-large`, `time-anchor-too-deep`,
+`time-anchor-too-many-ops`, `time-anchor-msg-too-long`,
+`time-anchor-malformed`, `time-anchor-merkle-mismatch`,
+`time-anchor-block-hash-mismatch`, `time-anchor-header-difficulty`,
+`time-anchor-test-network`, `time-anchor-header-malformed`,
+`time-anchor-bad-window`, `time-anchor-endms-mismatch`,
+`retention-before-window-end`, `retention-unstated`, `retention-short`,
+`count-audience-unstated` and `count-audience-exceeded`, plus the
+refusals `retention-until-invalid`, `dispute-period-invalid` and
+`count-audience-invalid`. An audit presents an OpenTimestamps proof as
+`otsProofHex`, lowercase hex with the same grammar as `coseHex`.
+`hex-odd`, `hex-not-lowercase` and `hex-not-hex` are
+`presented-object-malformed` on `time-anchor`. The audit does not accept
+the proof as bytes. `verifyCheckpointTimeAnchor` still takes
+`otsProofBytes`. More than 256 anchors throws `audit-too-large` on
+`timeAnchors`, the same bound as checkpoints. The MCP Registry lists `0.20.1` with
 `isLatest` true, and the GitHub release carries the desktop bundle with its
 SHA-256 in the notes; the bundle downloaded from the release hashes to that
 value. The tagged run published, registered and attached the bundle in one

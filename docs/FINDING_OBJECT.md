@@ -130,6 +130,27 @@ after `presented-object-malformed` and in this order:
 needs that expanded enum. An older copy of the enum rejects those four
 strings. `findingObjectVersion` stays 1.
 
+After those four, the same enum appends the time-anchor and retention
+diagnostics, in this order: `time-anchor-missing`,
+`time-anchor-pending`, `time-anchor-header-unpinned`,
+`time-anchor-late`, `time-anchor-block-time-skew`,
+`time-anchor-before-window-end`, `time-anchor-digest-mismatch`,
+`time-anchor-bad-magic`, `time-anchor-bad-version`,
+`time-anchor-file-hash-op`, `time-anchor-truncated`,
+`time-anchor-trailing-bytes`, `time-anchor-unknown-op`,
+`time-anchor-unknown-attestation`, `time-anchor-proof-too-large`,
+`time-anchor-too-deep`, `time-anchor-too-many-ops`,
+`time-anchor-msg-too-long`, `time-anchor-malformed`,
+`time-anchor-merkle-mismatch`, `time-anchor-block-hash-mismatch`,
+`time-anchor-header-difficulty`, `time-anchor-test-network`,
+`time-anchor-header-malformed`, `time-anchor-bad-window`,
+`time-anchor-endms-mismatch`, `retention-before-window-end`,
+`retention-unstated`, `retention-short`, `count-audience-unstated`,
+`count-audience-exceeded`. The refusals `retention-until-invalid`,
+`dispute-period-invalid` and `count-audience-invalid` are sign and
+decode names, not finding codes. Adding these codes is not a version
+bump. The published `0.20.1` packages still report 62 finding codes.
+
 ## Unknown codes
 
 Carry-and-mark, not fail-closed on the code itself.

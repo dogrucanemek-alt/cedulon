@@ -35,7 +35,33 @@ export const CHECKPOINT_CLAIM = {
   chainHeadHash: -70105,
   totals: -70106,
   prevCheckpointHash: -70107,
+  retentionUntilMs: -70108,
+  disputePeriodMs: -70109,
+  countAudience: -70110,
 } as const;
+
+/** Who may see receiptCount and the totals. Order is public, then parties, then auditor. */
+export const COUNT_AUDIENCES = ["public", "parties", "auditor"] as const;
+export type CountAudience = (typeof COUNT_AUDIENCES)[number];
+
+const AUDIENCE_RANK: Record<CountAudience, number> = {
+  public: 0,
+  parties: 1,
+  auditor: 2,
+};
+
+const CLAIM_FIELDS = new Set([
+  "epoch",
+  "startMs",
+  "endMs",
+  "receiptCount",
+  "chainHeadHash",
+  "totals",
+  "prevCheckpointHash",
+  "retentionUntilMs",
+  "disputePeriodMs",
+  "countAudience",
+]);
 
 export type CheckpointClaims = {
   epoch: number;
@@ -50,7 +76,132 @@ export type CheckpointClaims = {
    */
   totals: Record<string, string> | null;
   prevCheckpointHash: string | null;
+  /**
+   * Instant until which the issuer keeps the window's receipts and this checkpoint.
+   * Omitted when unstated. Never null: null is not a redaction of this claim.
+   */
+  retentionUntilMs?: number;
+  /** Dispute period the issuer assumed, in milliseconds. Omitted when unstated. */
+  disputePeriodMs?: number;
+  /** Who may see receiptCount and the totals. Omitted when unstated. */
+  countAudience?: CountAudience;
 };
+
+export function isCountAudience(value: unknown): value is CountAudience {
+  return value === "public" || value === "parties" || value === "auditor";
+}
+
+function isSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+/**
+ * Why these claims must not be signed, or null when they may.
+ * A retention instant below endMs is not a refusal: the signature can carry it,
+ * and the audit reports `retention-before-window-end`.
+ */
+export function checkpointClaimRefusal(claims: CheckpointClaims): string | null {
+  if (claims.retentionUntilMs !== undefined && !isSafeInt(claims.retentionUntilMs)) {
+    return "retention-until-invalid";
+  }
+  if (
+    claims.disputePeriodMs !== undefined &&
+    (!isSafeInt(claims.disputePeriodMs) || claims.disputePeriodMs < 0)
+  ) {
+    return "dispute-period-invalid";
+  }
+  if (claims.countAudience !== undefined && !isCountAudience(claims.countAudience)) {
+    return "count-audience-invalid";
+  }
+  return null;
+}
+
+export type CheckpointReview = {
+  code:
+    | "retention-before-window-end"
+    | "retention-short"
+    | "retention-unstated"
+    | "count-audience-unstated"
+    | "count-audience-exceeded";
+  severity: "fail" | "warn";
+  detail: string;
+};
+
+export type CheckpointReviewOptions = {
+  /** Caller-set dispute period. No default. A value that is not a non-negative safe integer is not known. */
+  disputePeriodMs?: number;
+  verifierRole?: CountAudience;
+  requireRetention?: boolean;
+  requireCountAudience?: boolean;
+};
+
+function knownDisputePeriod(value: unknown): number | undefined {
+  if (!isSafeInt(value) || value < 0) return undefined;
+  return value;
+}
+
+function retentionIsShort(until: number, endMs: number, period: number): boolean {
+  if (period > Number.MAX_SAFE_INTEGER - endMs) return true;
+  return until < endMs + period;
+}
+
+/** Retention and count-audience notes for one already-verified checkpoint. */
+export function reviewCheckpointRetention(
+  claims: CheckpointClaims,
+  options: CheckpointReviewOptions = {},
+): CheckpointReview[] {
+  const notes: CheckpointReview[] = [];
+  const epoch = claims.epoch;
+  if (isSafeInt(claims.retentionUntilMs) && isSafeInt(claims.endMs)) {
+    const until = claims.retentionUntilMs;
+    const endMs = claims.endMs;
+    if (until < endMs) {
+      notes.push({
+        code: "retention-before-window-end",
+        severity: "fail",
+        detail: `checkpoint epoch ${epoch} states retentionUntilMs ${until}, which is before the window end ${endMs}`,
+      });
+    }
+    const periods = [knownDisputePeriod(options.disputePeriodMs), knownDisputePeriod(claims.disputePeriodMs)].filter(
+      (period): period is number => period !== undefined,
+    );
+    if (periods.length > 0) {
+      const period = Math.max(...periods);
+      if (retentionIsShort(until, endMs, period)) {
+        notes.push({
+          code: "retention-short",
+          severity: "fail",
+          detail: `checkpoint epoch ${epoch} states retentionUntilMs ${until}, which is before endMs ${endMs} plus dispute period ${period}`,
+        });
+      }
+    }
+  } else if (options.requireRetention === true && claims.retentionUntilMs === undefined) {
+    notes.push({
+      code: "retention-unstated",
+      severity: "warn",
+      detail: `checkpoint epoch ${epoch} does not state retentionUntilMs, so retention is unstated and the completeness guarantee is conditional`,
+    });
+  }
+  if (options.requireCountAudience === true && claims.countAudience === undefined) {
+    notes.push({
+      code: "count-audience-unstated",
+      severity: "warn",
+      detail: `checkpoint epoch ${epoch} does not state countAudience, so who may see the count is unstated and the completeness guarantee is conditional`,
+    });
+  }
+  if (isCountAudience(claims.countAudience) && options.verifierRole !== undefined) {
+    const role = options.verifierRole;
+    const allowed = isCountAudience(role) && AUDIENCE_RANK[role] >= AUDIENCE_RANK[claims.countAudience];
+    if (!allowed) {
+      notes.push({
+        code: "count-audience-exceeded",
+        severity: "warn",
+        detail: `checkpoint epoch ${epoch} states countAudience ${claims.countAudience}, and verifier role ${role} is outside that audience`,
+      });
+    }
+  }
+  return notes;
+}
 
 export type SignedCheckpoint = {
   claims: CheckpointClaims;
@@ -163,23 +314,36 @@ function assertCheckpointUints(claims: CheckpointClaims): void {
   }
 }
 
-export function checkpointToCbor(claims: CheckpointClaims): Uint8Array {
-  assertCheckpointUints(claims);
-  return encodeCbor(
-    cborMap([
-      [CHECKPOINT_CLAIM.epoch, claims.epoch],
-      [CHECKPOINT_CLAIM.startMs, claims.startMs],
-      [CHECKPOINT_CLAIM.endMs, claims.endMs],
-      [CHECKPOINT_CLAIM.receiptCount, claims.receiptCount],
-      [CHECKPOINT_CLAIM.chainHeadHash, claims.chainHeadHash],
-      [CHECKPOINT_CLAIM.totals, claims.totals === null ? null : totalsToCbor(claims.totals)],
-      [CHECKPOINT_CLAIM.prevCheckpointHash, claims.prevCheckpointHash],
-    ]),
-  );
+function optionalInt(value: CborVal | undefined, refusal: string, nonNegative: boolean): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || (nonNegative && value < 0)) {
+    throw new Error(refusal);
+  }
+  return value;
 }
 
-export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
-  const map = asMap(decodeCbor(bytes));
+export function checkpointToCbor(claims: CheckpointClaims): Uint8Array {
+  assertCheckpointUints(claims);
+  const refusal = checkpointClaimRefusal(claims);
+  if (refusal) throw new Error(refusal);
+  const entries: Array<[CborVal, CborVal]> = [
+    [CHECKPOINT_CLAIM.epoch, claims.epoch],
+    [CHECKPOINT_CLAIM.startMs, claims.startMs],
+    [CHECKPOINT_CLAIM.endMs, claims.endMs],
+    [CHECKPOINT_CLAIM.receiptCount, claims.receiptCount],
+    [CHECKPOINT_CLAIM.chainHeadHash, claims.chainHeadHash],
+    [CHECKPOINT_CLAIM.totals, claims.totals === null ? null : totalsToCbor(claims.totals)],
+    [CHECKPOINT_CLAIM.prevCheckpointHash, claims.prevCheckpointHash],
+  ];
+  // Absent claims are omitted. Null is not a redaction of these three.
+  if (claims.retentionUntilMs !== undefined) entries.push([CHECKPOINT_CLAIM.retentionUntilMs, claims.retentionUntilMs]);
+  if (claims.disputePeriodMs !== undefined) entries.push([CHECKPOINT_CLAIM.disputePeriodMs, claims.disputePeriodMs]);
+  if (claims.countAudience !== undefined) entries.push([CHECKPOINT_CLAIM.countAudience, claims.countAudience]);
+  return encodeCbor(cborMap(entries));
+}
+
+/** The seven checkpoint-02 labels. A later label is not read here, whatever its value. */
+function readStructuralClaims(map: CborMap): CheckpointClaims {
   const num = (key: number): number => {
     const v = mapGet(map, key);
     if (!isCheckpointUint(v)) {
@@ -204,6 +368,51 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
     totals: totalsVal === null ? null : totalsFromCbor(totalsVal),
     prevCheckpointHash: textOrNull(CHECKPOINT_CLAIM.prevCheckpointHash),
   };
+}
+
+export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
+  const map = asMap(decodeCbor(bytes));
+  const claims = readStructuralClaims(map);
+  const retention = optionalInt(mapGet(map, CHECKPOINT_CLAIM.retentionUntilMs), "retention-until-invalid", false);
+  if (retention !== undefined) claims.retentionUntilMs = retention;
+  const period = optionalInt(mapGet(map, CHECKPOINT_CLAIM.disputePeriodMs), "dispute-period-invalid", true);
+  if (period !== undefined) claims.disputePeriodMs = period;
+  const audienceVal = mapGet(map, CHECKPOINT_CLAIM.countAudience);
+  if (audienceVal !== undefined) {
+    if (!isCountAudience(audienceVal)) throw new Error("count-audience-invalid");
+    claims.countAudience = audienceVal;
+  }
+  return claims;
+}
+
+/** Checkpoint-02: the seven structural claims only. Every other label is ignored. */
+function checkpoint02FromCbor(bytes: Uint8Array): CheckpointClaims {
+  return readStructuralClaims(asMap(decodeCbor(bytes)));
+}
+
+function structuralClaims(claims: CheckpointClaims): CheckpointClaims {
+  return {
+    epoch: claims.epoch,
+    startMs: claims.startMs,
+    endMs: claims.endMs,
+    receiptCount: claims.receiptCount,
+    chainHeadHash: claims.chainHeadHash,
+    totals: claims.totals,
+    prevCheckpointHash: claims.prevCheckpointHash,
+  };
+}
+
+function claimsForVerify(claims: CheckpointClaims, ignoreFurtherLabels: boolean): CheckpointClaims {
+  if (ignoreFurtherLabels) return structuralClaims(claims);
+  const out = structuralClaims(claims);
+  if (claims.retentionUntilMs !== undefined) out.retentionUntilMs = claims.retentionUntilMs;
+  if (claims.disputePeriodMs !== undefined) out.disputePeriodMs = claims.disputePeriodMs;
+  if (claims.countAudience !== undefined) out.countAudience = claims.countAudience;
+  return out;
+}
+
+function hasUnknownClaimField(claims: CheckpointClaims): boolean {
+  return Object.keys(claims).some((key) => !CLAIM_FIELDS.has(key));
 }
 
 function assertCheckpointHashes(claims: CheckpointClaims): void {
@@ -237,6 +446,8 @@ export function signCheckpoint(
 ): SignedCheckpoint {
   const signer = asSigner(key, publicKeyPem);
   assertCheckpointHashes(claims);
+  const refusal = checkpointClaimRefusal(claims);
+  if (refusal) throw new Error(refusal);
   return signedCoseCheckpoint(claims, checkpointToCbor(claims), signer);
 }
 
@@ -268,6 +479,27 @@ function checkpointHashGrammarOk(claims: unknown): boolean {
 }
 
 /**
+ * Compare the presented claims with the signed payload.
+ * A field the presenter added beside the signed labels is not a signed claim.
+ * The checkpoint-02 path reads only the seven structural labels and ignores
+ * every other label, whatever its value. It does not validate claims it
+ * does not know, including a later audience it would refuse by name.
+ */
+function payloadClaimsMatch(bytes: Uint8Array, claims: CheckpointClaims, ignoreFurtherLabels: boolean): boolean {
+  if (!ignoreFurtherLabels && hasUnknownClaimField(claims)) return false;
+  try {
+    const msg = decodeCoseSign1(bytes);
+    const decoded = ignoreFurtherLabels ? checkpoint02FromCbor(msg.payload) : checkpointFromCbor(msg.payload);
+    return (
+      canonical(claimsForVerify(decoded, ignoreFurtherLabels)) ===
+      canonical(claimsForVerify(claims, ignoreFurtherLabels))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * `expectedIssuerKeyPem` is the key the verifier holds out of band. Without it
  * the checkpoint is checked against the key it carries, which proves internal
  * consistency and nothing about who published the epoch.
@@ -285,13 +517,29 @@ export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?
   if (!bytes || !verifyCoseSign1(bytes, signed.publicKeyPem, CTY_CHECKPOINT)) {
     return false;
   }
-  try {
-    const msg = decodeCoseSign1(bytes);
-    const decoded = checkpointFromCbor(msg.payload);
-    return canonical(decoded) === canonical(signed.claims);
-  } catch {
+  return payloadClaimsMatch(bytes, signed.claims, false);
+}
+
+/**
+ * Checkpoint-02 verification: a further signed label is ignored. The signature
+ * is still over the whole payload, so a changed structural claim fails, and a
+ * changed retention or audience claim does not, because this path does not read it.
+ */
+export function verifyCheckpointIgnoringFurtherLabels(
+  signed: SignedCheckpoint,
+  expectedIssuerKeyPem?: string,
+): boolean {
+  if (!isPresentedCheckpoint(signed)) return false;
+  if (!checkpointHashGrammarOk(signed.claims)) return false;
+  if (typeof signed.publicKeyPem !== "string") return false;
+  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
     return false;
   }
+  const bytes = strictHexBytes(signed.coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, signed.publicKeyPem, CTY_CHECKPOINT)) {
+    return false;
+  }
+  return payloadClaimsMatch(bytes, signed.claims, true);
 }
 
 /** Signature under this pin, ignoring the carried PEM. Same question as receipts. */
@@ -302,13 +550,7 @@ export function verifyCheckpointUnderPin(signed: SignedCheckpoint, pinPem: strin
   if (!bytes || !verifyCoseSign1(bytes, pinPem, CTY_CHECKPOINT)) {
     return false;
   }
-  try {
-    const msg = decodeCoseSign1(bytes);
-    const decoded = checkpointFromCbor(msg.payload);
-    return canonical(decoded) === canonical(signed.claims);
-  } catch {
-    return false;
-  }
+  return payloadClaimsMatch(bytes, signed.claims, false);
 }
 
 export function checkpointHash(signed: SignedCheckpoint): string {

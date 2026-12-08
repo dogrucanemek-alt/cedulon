@@ -14,6 +14,33 @@ may still repeat. An empty COSE `crit` array is `cose-protected-header`
 in the TypeScript decoder and in the Go interop runner. `0.20.0`
 accepted both.
 
+This tree, which is not a new published release, also appends finding
+codes after the four hybrid codes. In order they are `time-anchor-missing`,
+`time-anchor-pending`, `time-anchor-header-unpinned`, `time-anchor-late`,
+`time-anchor-block-time-skew`, `time-anchor-before-window-end`,
+`time-anchor-digest-mismatch`, `time-anchor-bad-magic`,
+`time-anchor-bad-version`, `time-anchor-file-hash-op`,
+`time-anchor-truncated`, `time-anchor-trailing-bytes`,
+`time-anchor-unknown-op`, `time-anchor-unknown-attestation`,
+`time-anchor-proof-too-large`, `time-anchor-too-deep`,
+`time-anchor-too-many-ops`, `time-anchor-msg-too-long`,
+`time-anchor-malformed`, `time-anchor-merkle-mismatch`,
+`time-anchor-block-hash-mismatch`, `time-anchor-header-difficulty`,
+`time-anchor-test-network`, `time-anchor-header-malformed`,
+`time-anchor-bad-window`, `time-anchor-endms-mismatch`,
+`retention-before-window-end`, `retention-unstated`, `retention-short`,
+`count-audience-unstated` and `count-audience-exceeded`. The sign and
+decode refusals are `retention-until-invalid`, `dispute-period-invalid`
+and `count-audience-invalid`. An audit presents an OpenTimestamps proof
+as `otsProofHex`, lowercase hex with the same grammar as `coseHex`.
+`hex-odd`, `hex-not-lowercase` and `hex-not-hex` are
+`presented-object-malformed` on `time-anchor`. The audit does not accept
+the proof as bytes. `verifyCheckpointTimeAnchor` still takes
+`otsProofBytes`. More than 256 anchors throws `audit-too-large` on
+`timeAnchors`, the same bound as checkpoints. An audit that does not pass the new
+options is unchanged. The published 0.20.1 packages are unchanged and
+still have 62 finding codes.
+
 ## 0.20.0: a failed re-submission stays indeterminate, a repeated nonce is named, and hybrid signatures are opt-in
 
 These changes came out of a payment the issuer cannot see completed, a nonce
