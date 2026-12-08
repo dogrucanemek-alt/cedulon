@@ -65,7 +65,9 @@ options, gives the same results. `npm run example:worked` re-runs the worked
 example. The differences are listed in the 0.21.0 section of
 `docs/UPGRADING.md`. The published `0.20.1` packages still report 62 finding
 codes; this tree appends the time-anchor and retention codes after
-`pq-unsupported-runtime`.
+`pq-unsupported-runtime`. The launchers `cedulon` and `cedulon-mcp` move to
+1.8.0 and depend on `^0.21.0`; `release.yml` does not publish them, so
+1.8.0 is a separate publish.
 
 `0.20.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `76dffd5`, and it is what an

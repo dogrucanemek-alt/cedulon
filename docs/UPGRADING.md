@@ -89,9 +89,11 @@ the published test seeds in `examples/worked-10try`, including the
 checkpoint claims and a synthetic time anchor. It does not use the
 network. The keys are test keys and must not be used for real money.
 
-The launchers `cedulon` and `cedulon-mcp` stay at 1.7.0 and depend on
-`^0.20.0`. That range does not accept 0.21.0. `release.yml` publishes
-the nine `@cedulon/*` packages and does not publish the launchers.
+The launchers `cedulon` and `cedulon-mcp` move to 1.8.0 and depend on
+`^0.21.0`. `release.yml` publishes the nine `@cedulon/*` packages and does
+not publish the launchers; 1.8.0 is a separate publish. The 1.7.0
+launchers depend on `^0.20.0`. That range does not accept 0.21.0. It
+accepts a compatible 0.20.x and is not pinned to 0.20.0.
 
 ## 0.20.1: a shared key identifier across roles is refused, and an empty crit array is refused
 
