@@ -3529,7 +3529,7 @@ The codes of Appendix B are the core algorithm's.
 
 # Changes since -07 {#changes-07}
 
-- The local Windows measurement in Implementation Status is 1475 cases, 4 skipped. The nine workspace packages are prepared at 0.20.1 as this revision is written and are not a published npm release; npm serves those nine at 0.20.0.
+- The local Windows measurement in Implementation Status is 1475 cases, 4 skipped. The nine workspace packages are prepared at 0.21.0 as this revision is written and are not a published npm release; npm serves those nine at 0.20.1.
 - A protected `crit` array MUST have at least one element, as Section 3.1 of {{RFC9052}} requires. An empty array is refused as `cose-protected-header`.
 - {{CEDULON-PQ}} targets draft-dogru-cedulon-pq-hybrid-01.
 
@@ -3702,13 +3702,13 @@ ought to announce.
 Note on distribution: the posted series {{CEDULON-DT}} is not all in
 the packages at version 0.9.0. That series itself places the extended
 `MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
-and the nine workspace packages are prepared at 0.20.1 as this
+and the nine workspace packages are prepared at 0.21.0 as this
 revision is written and are not a published npm release; npm serves
-those nine at 0.20.0. Private packages
+those nine at 0.20.1. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those nine
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: every change the 0.20.1 section of
+working tree, with one limit: every change the 0.21.0 section of
 the companion repository's `docs/UPGRADING.md` lists as new is in this
 working tree and in no published version yet. That section is the
 list. This sentence does not repeat it.

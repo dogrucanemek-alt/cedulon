@@ -23,10 +23,21 @@ const REQUEST_TIMEOUT_MS = 8_000;
  * before it ends the tree. Measured on Windows at 12 ms.
  */
 const CLOSE_EXIT_MS = 30_000;
+/**
+ * How long close() waits, after the tree kill was sent, for the server's
+ * exit to be seen. Not KILL_GRACE_MS. Measured 2026-12-08 on a 24-core
+ * Windows machine, while `node --test` ran this suite at its default file
+ * concurrency (`os.availableParallelism() - 1`, 23 of 115 files):
+ * `taskkill /T /F` on a stubborn Node process took 736–2447 ms (idle, the
+ * suite not running: 433–581 ms). SIGKILL of that taskkill at 1000 ms left
+ * the target alive. A server still alive at this ceiling is refused. A
+ * stand-in killer that never exits is still ended at KILL_GRACE_MS.
+ */
+const TREE_GONE_MS = 15_000;
 
 /** The `{ timeout }` of a case that sends `requests` requests and closes one server. */
 function caseTimeout(requests: number, exitWaitMs = CLOSE_EXIT_MS): number {
-  return requests * REQUEST_TIMEOUT_MS + exitWaitMs + 3 * KILL_GRACE_MS + 10_000;
+  return requests * REQUEST_TIMEOUT_MS + exitWaitMs + TREE_GONE_MS + 3 * KILL_GRACE_MS + 10_000;
 }
 
 /** A stand-in server: it answers every request, and ignores both its stdin closing and SIGTERM. */
@@ -94,21 +105,24 @@ function endsWithin(proc: ChildProcess, ms: number): Promise<boolean> {
 }
 
 /**
- * Waits KILL_GRACE_MS for the process ending a tree to exit. One still
+ * Waits `exitBoundMs` for the process ending a tree to exit. One still
  * running is sent SIGKILL and waited on for KILL_GRACE_MS more; one running
- * after that is unref()'d, so that it cannot hold the suite. Returns why the
- * tree may not have been ended.
+ * after that is unref()'d, so that it cannot hold the suite. A stand-in
+ * killer uses KILL_GRACE_MS. The real Windows taskkill uses TREE_GONE_MS:
+ * 1000 ms is not long enough for it while 23 test files run, and killing
+ * it early leaves the server alive. Returns why the tree may not have
+ * been ended.
  */
-async function awaitTreeKiller(killer: ChildProcess): Promise<string | undefined> {
-  if (await endsWithin(killer, KILL_GRACE_MS)) {
+async function awaitTreeKiller(killer: ChildProcess, exitBoundMs: number): Promise<string | undefined> {
+  if (await endsWithin(killer, exitBoundMs)) {
     return killer.pid === undefined ? "its tree killer could not start" : undefined;
   }
   killer.kill("SIGKILL");
   if (await endsWithin(killer, KILL_GRACE_MS)) {
-    return `its tree killer had not exited ${KILL_GRACE_MS} ms after it started, and was ended`;
+    return `its tree killer had not exited ${exitBoundMs} ms after it started, and was ended`;
   }
   killer.unref();
-  return `its tree killer had not exited ${KILL_GRACE_MS} ms after it started, nor ${KILL_GRACE_MS} ms after it was ended, and was let go`;
+  return `its tree killer had not exited ${exitBoundMs} ms after it started, nor ${KILL_GRACE_MS} ms after it was ended, and was let go`;
 }
 
 const TOOL_NAMES = [
@@ -156,6 +170,8 @@ class StdioRpc {
   private readonly endTree: (pid: number) => Promise<string | undefined>;
   private readonly startKiller: ((pid: number) => ChildProcess) | undefined;
   private readonly signal: GroupKill;
+  /** Wall clock when close() sent the tree kill. Undefined if the server exited on its own. */
+  killSentAt: number | undefined;
 
   constructor({ env = {}, args, label = "mcp-server", exitWaitMs = CLOSE_EXIT_MS, endTree, killer, signal }: StdioRpcOptions = {}) {
     this.label = label;
@@ -163,6 +179,7 @@ class StdioRpc {
     this.endTree = endTree ?? ((pid) => this.endTreeOf(pid));
     this.startKiller = killer;
     this.signal = signal ?? ((p, s) => void process.kill(p, s));
+    this.killSentAt = undefined;
     // On POSIX the server leads its own process group, so close() can end
     // what it started with it.
     this.child = spawn(process.execPath, [...(args ?? ["--experimental-strip-types", "--conditions=development", serverEntry])], {
@@ -254,26 +271,38 @@ class StdioRpc {
 
   /**
    * Close stdin and wait up to exitWaitMs for the server to exit. If it does
-   * not, end its tree: SIGKILL to the process group it leads on POSIX,
-   * `taskkill /T /F` on Windows, both from scripts/bounded-run.ts. The
-   * taskkill process is itself bounded, as awaitTreeKiller describes. A
-   * server still running KILL_GRACE_MS after that is refused by name. On
-   * POSIX the group is sent SIGKILL once the server has exited, as
-   * runBounded does, so nothing it started outlives the case.
+   * not, end its tree at that bound: SIGKILL to the process group it leads
+   * on POSIX, `taskkill /T /F` on Windows, both from scripts/bounded-run.ts.
+   * The kill is sent at the bound. The server is then given TREE_GONE_MS to
+   * be gone, which is the measured Windows taskkill ceiling, not
+   * KILL_GRACE_MS. A stand-in killer that does not exit is still ended at
+   * KILL_GRACE_MS, and the server is then given that grace. A server still
+   * running once its ceiling has passed is refused by name. On POSIX the
+   * group is sent SIGKILL once the server has exited, as runBounded does,
+   * so nothing it started outlives the case.
    */
   async close(): Promise<void> {
     const pid = this.child.pid;
     if (pid === undefined) return;
     this.child.stdin.end();
     if (!(await this.waitForExit(this.exitWaitMs))) {
+      const killSentAt = Date.now();
+      this.killSentAt = killSentAt;
       const unended = await this.endTree(pid);
-      if (!(await this.waitForExit(KILL_GRACE_MS))) {
+      // undefined: the kill was sent and its killer returned cleanly (or the
+      // caller claims the tree was ended). The process then has the ceiling.
+      // A reason: the killer was already given its own bound, and the server
+      // gets KILL_GRACE_MS on top of that, as the stand-in cases require.
+      const goneMs = unended === undefined ? TREE_GONE_MS : KILL_GRACE_MS;
+      const used = Date.now() - killSentAt;
+      const remain = unended === undefined ? Math.max(0, goneMs - used) : goneMs;
+      if (!(await this.waitForExit(remain))) {
         this.child.stdout.destroy();
         this.child.stderr.destroy();
         this.child.unref();
         const why = unended === undefined ? "" : `; ${unended}`;
         throw new Error(
-          `${this.label} (pid ${pid}) is still running ${this.exitWaitMs} ms after its stdin closed and ${KILL_GRACE_MS} ms after its tree was ended${why}`,
+          `${this.label} (pid ${pid}) is still running ${this.exitWaitMs} ms after its stdin closed and ${goneMs} ms after its tree was ended${why}`,
         );
       }
     }
@@ -314,7 +343,8 @@ class StdioRpc {
 
   /** Ends the tree the server leads; returns why the tree may not have been ended. */
   private async endTreeOf(pid: number): Promise<string | undefined> {
-    if (isWindows || this.startKiller !== undefined) return awaitTreeKiller((this.startKiller ?? taskkillTree)(pid));
+    if (this.startKiller !== undefined) return awaitTreeKiller(this.startKiller(pid), KILL_GRACE_MS);
+    if (isWindows) return awaitTreeKiller(taskkillTree(pid), TREE_GONE_MS);
     const code = signalGroup(pid, "SIGKILL", this.signal, {
       leaderReaped: this.exited,
       platform: process.platform,
@@ -884,8 +914,12 @@ describe("closing the stdio server leaves no process behind", () => {
       await rpc.close();
       const elapsed = Date.now() - started;
       assert.equal(rpc.exited, true, "close() returned before the server exited");
-      assert.ok(elapsed >= exitWaitMs - 50, `close() ended the server after ${elapsed} ms, before its ${exitWaitMs} ms wait`);
-      assert.ok(elapsed < exitWaitMs + 3 * KILL_GRACE_MS + 3000, `close() took ${elapsed} ms`);
+      if (rpc.killSentAt === undefined) assert.fail("close() returned without sending the tree kill");
+      const sent = rpc.killSentAt - started;
+      assert.ok(sent >= exitWaitMs - 50, `the kill was sent at ${sent} ms, before the ${exitWaitMs} ms bound`);
+      assert.ok(sent < exitWaitMs + 2_000, `the kill was sent at ${sent} ms, not at the ${exitWaitMs} ms bound`);
+      assert.ok(elapsed >= sent, `close() returned at ${elapsed} ms, before the kill was sent`);
+      assert.ok(elapsed < exitWaitMs + TREE_GONE_MS + 2_000, `close() took ${elapsed} ms, past the ${TREE_GONE_MS} ms ceiling`);
     } finally {
       rpc.endQuietly();
     }
@@ -893,11 +927,15 @@ describe("closing the stdio server leaves no process behind", () => {
 
   it("RED then GREEN: a server still running after its tree was ended is refused by name", { timeout: caseTimeout(1, 1000) }, async () => {
     const exitWaitMs = 1000;
+    let sentAt = 0;
     const rpc = new StdioRpc({
       args: ["-e", STUBBORN_SERVER],
       label: "stubborn server",
       exitWaitMs,
-      endTree: async () => undefined,
+      endTree: async () => {
+        sentAt = Date.now();
+        return undefined;
+      },
     });
     const pid = rpc.pid;
     try {
@@ -906,11 +944,15 @@ describe("closing the stdio server leaves no process behind", () => {
       await assert.rejects(
         async () => rpc.close(),
         new Error(
-          `stubborn server (pid ${pid}) is still running ${exitWaitMs} ms after its stdin closed and ${KILL_GRACE_MS} ms after its tree was ended`,
+          `stubborn server (pid ${pid}) is still running ${exitWaitMs} ms after its stdin closed and ${TREE_GONE_MS} ms after its tree was ended`,
         ),
       );
       const elapsed = Date.now() - started;
-      assert.ok(elapsed >= exitWaitMs + KILL_GRACE_MS - 50, `close() gave up after ${elapsed} ms`);
+      const sent = sentAt - started;
+      assert.ok(sent >= exitWaitMs - 50, `the kill was sent at ${sent} ms, before the ${exitWaitMs} ms bound`);
+      assert.ok(sent < exitWaitMs + 2_000, `the kill was sent at ${sent} ms, not at the ${exitWaitMs} ms bound`);
+      assert.ok(elapsed >= exitWaitMs + TREE_GONE_MS - 50, `close() gave up after ${elapsed} ms, before the ${TREE_GONE_MS} ms ceiling`);
+      assert.ok(elapsed < exitWaitMs + TREE_GONE_MS + 2_000, `close() gave up after ${elapsed} ms, past the ceiling`);
     } finally {
       rpc.endQuietly();
     }
