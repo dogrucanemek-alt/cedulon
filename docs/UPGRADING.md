@@ -4,19 +4,67 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
-## 0.20.1: a shared key identifier across roles is refused, and an empty crit array is refused
+## 0.21.0: optional checkpoint claims, and an OpenTimestamps time anchor
 
-`createHybridPolicy` refuses two different DER keys that share a key
-identifier in one algorithm anywhere in the policy, including across
-the receipt role and the checkpoint role. The refusal is
-`hybrid-pin-invalid` with detail `kid-ambiguous`. The same DER bytes
-may still repeat. An empty COSE `crit` array is `cose-protected-header`
-in the TypeScript decoder and in the Go interop runner. `0.20.0`
-accepted both.
+0.21.0 adds optional checkpoint claims and optional audit inputs. It
+removes no existing behaviour. This tree prepares 0.21.0 and is not a
+published npm release. A checkpoint that does not carry the new claims,
+audited without the new options, gives the same results as 0.20.1.
+`tests/retention-audience.test.ts` holds a single audit and a window
+run to those reports, and `tests/time-anchor.test.ts` holds an audit
+that does not pass `timeAnchor` or `requireTimeAnchor`.
 
-This tree, which is not a new published release, also appends finding
-codes after the four hybrid codes. In order they are `time-anchor-missing`,
-`time-anchor-pending`, `time-anchor-header-unpinned`, `time-anchor-late`,
+A checkpoint may carry three optional claims. `retentionUntilMs`
+(-70108) is the instant until which the issuer keeps the window's
+receipts and the checkpoint. `disputePeriodMs` (-70109) is the dispute
+period the issuer assumed, in milliseconds. `countAudience` (-70110) is
+who may see `receiptCount` and the totals: `public`, then `parties`,
+then `auditor`. The claims are omitted when unstated. Null is not a
+value of them. Signing and decoding refuse `retention-until-invalid`,
+`dispute-period-invalid` and `count-audience-invalid`. A retention
+instant below `endMs` can still be signed; the audit reports it.
+Changing a signed claim breaks the signature.
+`verifyCheckpointIgnoringFurtherLabels` still accepts a checkpoint that
+carries the new labels and still checks the structural ones.
+
+`audit` and `auditWindows` report the claims as follows.
+`retention-before-window-end` is a finding when `retentionUntilMs` is
+below `endMs`, and the audit fails. `retention-short` is a finding when
+retention is before `endMs` plus the dispute period, and the audit
+fails. The period is the greater of the caller's `disputePeriodMs` and
+the signed claim; a caller value that is not a non-negative safe
+integer is not a known period, and zero is not substituted for it.
+Retention equal to `endMs`, or equal to `endMs` plus the period, is not
+short. One millisecond short is `retention-short`. `retention-unstated`
+is a warning, and the guarantee is conditional, only when
+`requireRetention` is true and the checkpoint does not state
+`retentionUntilMs`. `count-audience-unstated` is a warning, and the
+guarantee is conditional, only when `requireCountAudience` is true and
+`countAudience` is absent. `count-audience-exceeded` is a warning, and
+the guarantee is conditional, when `verifierRole` is outside the stated
+audience. A later role may read an earlier audience, and only `public`
+is open to every role. With no `verifierRole`, that warning is not
+raised. Each note names the checkpoint's epoch.
+
+`audit` takes `timeAnchor` as one object or a list. The proof is
+`otsProofHex`, lowercase hex with the same grammar as `coseHex`. The
+audit does not accept the proof as bytes. `hex-odd`,
+`hex-not-lowercase` and `hex-not-hex` are `presented-object-malformed`
+on `time-anchor`. `requireTimeAnchor` true warns `time-anchor-missing`
+for each presented checkpoint that has no proof, names that
+checkpoint's epoch, and leaves the guarantee conditional. The window
+end compared with the block time is the signed `endMs` of the
+checkpoint the proof digest matches. `endMs` on the anchor object does
+not replace that claim. The verifier does not fetch a block header.
+`pinnedBitcoinHeaders` are the verifier's own trust anchor.
+
+`verifyCheckpointTimeAnchor`, in `@cedulon/checkpoint`, is the check
+the audit calls after it has decoded the hex. It takes `otsProofBytes`.
+Its result is `anchored`, `pending` or `failure`.
+
+The finding codes appended after `pq-unsupported-runtime`, in order,
+are `time-anchor-missing`, `time-anchor-pending`,
+`time-anchor-header-unpinned`, `time-anchor-late`,
 `time-anchor-block-time-skew`, `time-anchor-before-window-end`,
 `time-anchor-digest-mismatch`, `time-anchor-bad-magic`,
 `time-anchor-bad-version`, `time-anchor-file-hash-op`,
@@ -29,17 +77,31 @@ codes after the four hybrid codes. In order they are `time-anchor-missing`,
 `time-anchor-test-network`, `time-anchor-header-malformed`,
 `time-anchor-bad-window`, `time-anchor-endms-mismatch`,
 `retention-before-window-end`, `retention-unstated`, `retention-short`,
-`count-audience-unstated` and `count-audience-exceeded`. The sign and
-decode refusals are `retention-until-invalid`, `dispute-period-invalid`
-and `count-audience-invalid`. An audit presents an OpenTimestamps proof
-as `otsProofHex`, lowercase hex with the same grammar as `coseHex`.
-`hex-odd`, `hex-not-lowercase` and `hex-not-hex` are
-`presented-object-malformed` on `time-anchor`. The audit does not accept
-the proof as bytes. `verifyCheckpointTimeAnchor` still takes
-`otsProofBytes`. More than 256 anchors throws `audit-too-large` on
-`timeAnchors`, the same bound as checkpoints. An audit that does not pass the new
-options is unchanged. The published 0.20.1 packages are unchanged and
-still have 62 finding codes.
+`count-audience-unstated` and `count-audience-exceeded`.
+`findingObjectVersion` stays 1. The published 0.20.1 packages still
+report 62 finding codes.
+
+More than `AUDIT_MAX_CHECKPOINTS` anchors throws `audit-too-large` on
+`timeAnchors`. That cap is 256, the same bound as checkpoints.
+
+`npm run example:worked` re-runs the Appendix C 10.00 TRY spend from
+the published test seeds in `examples/worked-10try`, including the
+checkpoint claims and a synthetic time anchor. It does not use the
+network. The keys are test keys and must not be used for real money.
+
+The launchers `cedulon` and `cedulon-mcp` stay at 1.7.0 and depend on
+`^0.20.0`. That range does not accept 0.21.0. `release.yml` publishes
+the nine `@cedulon/*` packages and does not publish the launchers.
+
+## 0.20.1: a shared key identifier across roles is refused, and an empty crit array is refused
+
+`createHybridPolicy` refuses two different DER keys that share a key
+identifier in one algorithm anywhere in the policy, including across
+the receipt role and the checkpoint role. The refusal is
+`hybrid-pin-invalid` with detail `kid-ambiguous`. The same DER bytes
+may still repeat. An empty COSE `crit` array is `cose-protected-header`
+in the TypeScript decoder and in the Go interop runner. `0.20.0`
+accepted both.
 
 ## 0.20.0: a failed re-submission stays indeterminate, a repeated nonce is named, and hybrid signatures are opt-in
 

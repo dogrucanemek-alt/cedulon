@@ -148,8 +148,10 @@ diagnostics, in this order: `time-anchor-missing`,
 `retention-unstated`, `retention-short`, `count-audience-unstated`,
 `count-audience-exceeded`. The refusals `retention-until-invalid`,
 `dispute-period-invalid` and `count-audience-invalid` are sign and
-decode names, not finding codes. Adding these codes is not a version
-bump. The published `0.20.1` packages still report 62 finding codes.
+decode names, not finding codes. Adding these codes does not change
+`findingObjectVersion`, which stays 1. The published `0.20.1` packages
+still report 62 finding codes. This tree prepares the longer list at
+0.21.0 and is not a published npm release.
 
 ## Unknown codes
 
