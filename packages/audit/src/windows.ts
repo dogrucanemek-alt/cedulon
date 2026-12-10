@@ -338,6 +338,10 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
     }
     for (const note of anchorNotes.warnings) {
       const index = note.window === null ? 0 : note.window;
+      if (details.length === 0) {
+        runWarnings.push(note.finding);
+        continue;
+      }
       if (index >= 0 && index < details.length) extraWarnings[index]!.push(note.finding);
       else findings.push(note.finding);
     }
@@ -353,7 +357,10 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
         findings: windowFindings,
         warnings: windowWarnings,
         guarantee: deps.guarantee(windowWarnings, windowFindings),
-        summary: deps.summary(windowFindings, profile.words, profile.codes.rowWithoutRecord),
+        summary:
+          windowFindings.length === 0 && (d.report.checksNotRun?.length ?? 0) > 0
+            ? d.report.summary
+            : deps.summary(windowFindings, profile.words, profile.codes.rowWithoutRecord),
       };
     });
   }

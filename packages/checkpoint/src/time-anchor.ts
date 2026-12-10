@@ -1,6 +1,5 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createPublicKey, timingSafeEqual } from "node:crypto";
 import { canonical } from "@cedulon/core";
-import { toSpkiDer } from "@cedulon/cose";
 
 /**
  * Offline OpenTimestamps check for a checkpoint.
@@ -317,7 +316,10 @@ function parseProof(bytes: Buffer): ParsedProof {
   return { fileDigest, attestations };
 }
 
-function decodeHeader(hex: string): Buffer | TimeAnchorResult {
+function decodeHeader(hex: unknown): Buffer | TimeAnchorResult {
+  if (typeof hex !== "string") {
+    return failure("time-anchor-header-malformed", "pinned Bitcoin header must be 80 bytes of hex");
+  }
   const text = hex.trim();
   if (!/^[0-9a-fA-F]{160}$/.test(text)) {
     return failure("time-anchor-header-malformed", "pinned Bitcoin header must be 80 bytes of hex");
@@ -355,9 +357,9 @@ function easierThanMainnet(header: Buffer): boolean {
   return decoded.target > MAINNET_MIN_TARGET;
 }
 
-function lookupHeader(headers: PinnedBitcoinHeaders | undefined, height: number): string | undefined {
+function lookupHeader(headers: PinnedBitcoinHeaders | undefined, height: number): unknown {
   if (!headers) return undefined;
-  const record = headers as Readonly<Record<string, string>>;
+  const record = headers as Readonly<Record<string, unknown>>;
   return record[height] ?? record[String(height)];
 }
 
@@ -714,10 +716,22 @@ function hasInheritedEnumerable(value: object): boolean {
   return false;
 }
 
+/** RFC 7493 §2.1: no surrogates and no noncharacters, in names or in string values. */
+function ijsonTextOk(text: string): boolean {
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    if (cp >= 0xd800 && cp <= 0xdfff) return false;
+    if (cp >= 0xfdd0 && cp <= 0xfdef) return false;
+    if ((cp & 0xffff) >= 0xfffe) return false;
+  }
+  return true;
+}
+
 /** A plain copy, or IJSON_REFUSED when the value is not I-JSON. */
 function ijsonCopy(value: unknown): unknown {
   if (value === null) return null;
-  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "string") return ijsonTextOk(value) ? value : IJSON_REFUSED;
+  if (typeof value === "boolean") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : IJSON_REFUSED;
   if (typeof value !== "object") return IJSON_REFUSED;
   if (Array.isArray(value)) {
@@ -746,6 +760,7 @@ function ijsonCopy(value: unknown): unknown {
   }
   const copy: Record<string, unknown> = Object.create(null);
   for (const name of Object.keys(value)) {
+    if (!ijsonTextOk(name)) return IJSON_REFUSED;
     const item = ijsonCopy((value as Record<string, unknown>)[name]);
     if (item === IJSON_REFUSED) return IJSON_REFUSED;
     copy[name] = item;
@@ -753,11 +768,40 @@ function ijsonCopy(value: unknown): unknown {
   return copy;
 }
 
-/** SubjectPublicKeyInfo only. A PKCS#8 private key is not an anchor key. */
+const PEM_BLOCK = /-----BEGIN ([A-Za-z0-9 ]+)-----([\s\S]*?)-----END \1-----/g;
+
+/**
+ * SubjectPublicKeyInfo only. The PEM label must be exactly `PUBLIC KEY`.
+ * Text outside the armour is not a label. Bare base64 is SPKI DER.
+ * `BEGIN` inside that base64 is not a label.
+ */
 function spkiDerForAnchor(key: string): Buffer | null {
-  if (key.includes("PRIVATE KEY")) return null;
-  if (key.includes("BEGIN") && !key.includes("BEGIN PUBLIC KEY")) return null;
-  return toSpkiDer(key);
+  let der: Buffer;
+  if (key.includes("-----")) {
+    const blocks: { label: string; body: string }[] = [];
+    for (const match of key.matchAll(PEM_BLOCK)) {
+      blocks.push({ label: match[1] ?? "", body: match[2] ?? "" });
+    }
+    if (blocks.length !== 1 || blocks[0]!.label !== "PUBLIC KEY") return null;
+    const body = blocks[0]!.body.replace(/\s+/g, "");
+    if (body.length === 0 || body.length % 4 === 1) return null;
+    der = Buffer.from(body, "base64");
+    if (der.length === 0) return null;
+  } else {
+    const body = key.replace(/\s+/g, "");
+    if (body.length === 0 || body.length % 4 === 1) return null;
+    der = Buffer.from(body, "base64");
+    if (der.length === 0) return null;
+  }
+  try {
+    const exported = createPublicKey({ key: der, format: "der", type: "spki" }).export({
+      type: "spki",
+      format: "der",
+    });
+    return Buffer.isBuffer(exported) ? exported : Buffer.from(exported);
+  } catch {
+    return null;
+  }
 }
 
 type PreparedExtract = { octets: Uint8Array; windowEndMs: number | undefined };

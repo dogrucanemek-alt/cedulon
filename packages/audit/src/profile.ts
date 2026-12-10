@@ -49,8 +49,11 @@ export type ReconciliationProfile<Rec, Row> = {
   rowKey(row: Row): string;
   bind(record: Rec, row: Row): BindResult;
   aggregate(ref: string, records: Rec[], rows: Row[]): ProfileFinding[];
-  /** Broken-field list against the named terms document; empty if none. */
-  terms(record: Rec, manifestTerms: unknown): string[];
+  /**
+   * Broken-field list against the named terms document; empty if none.
+   * `omitReceiptTime` skips the expiry comparison before receipt time is read.
+   */
+  terms(record: Rec, manifestTerms: unknown, options?: { omitReceiptTime?: boolean }): string[];
   checkpointTotals(records: Rec[]): Record<string, string>;
   /**
    * Finding codes the match walk emits. Spend keeps today's names.
@@ -145,7 +148,11 @@ function spendAggregate(ref: string, records: SignedReceipt[], rows: RailSettlem
   return findings;
 }
 
-function spendTerms(record: SignedReceipt, manifestTerms: unknown): string[] {
+function spendTerms(
+  record: SignedReceipt,
+  manifestTerms: unknown,
+  options?: { omitReceiptTime?: boolean },
+): string[] {
   const terms = manifestTerms as SpendTerms;
   const broken: string[] = [];
   if (record.claims.amount !== terms.amount) {
@@ -154,7 +161,8 @@ function spendTerms(record: SignedReceipt, manifestTerms: unknown): string[] {
   if (record.claims.currency !== terms.currency) {
     broken.push(`currency ${record.claims.currency} against manifest ${terms.currency}`);
   }
-  if (record.claims.timestampMs > terms.expiresAtMs) {
+  // The flag is tested before the receipt time is read. Amount, currency and payee still run.
+  if (options?.omitReceiptTime !== true && record.claims.timestampMs > terms.expiresAtMs) {
     broken.push(`settled at ${record.claims.timestampMs} after the manifest expired at ${terms.expiresAtMs}`);
   }
   if (typeof terms.payee === "string" && record.claims.payee !== terms.payee) {

@@ -117,6 +117,11 @@ export function scopedIdentifier(
   if (keyBytes.length === 0) throw new Error("scoped-identifier-key-empty");
   if (role !== "payer" && role !== "payee") throw new Error("scoped-identifier-role-invalid");
   if (interactionId === "") throw new Error("scoped-identifier-interaction-empty");
+  // Refuse before UTF-8 encoding. Buffer.from maps an unpaired surrogate to U+FFFD,
+  // so two different ids would otherwise share one HMAC message.
+  if (!(interactionId as unknown as { isWellFormed(): boolean }).isWellFormed()) {
+    throw new Error("scoped-identifier-interaction-malformed");
+  }
   const id = Buffer.from(interactionId, "utf8");
   const message = Buffer.concat([
     Buffer.from("cedulon-scoped-identifier-v1", "ascii"),

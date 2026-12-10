@@ -1,6 +1,6 @@
 import { TEST_HASH } from "./hash-fixtures.ts";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -532,6 +532,15 @@ describe("only I-JSON is anchored", () => {
     const hidden = { ...mainExtract.body };
     Object.defineProperty(hidden, "windowEndMs", { value: 1, enumerable: false, writable: true, configurable: true });
     assert.equal(anchoredExtractOctets({ ...mainExtract, body: hidden }), null);
+
+    const named = { ...mainExtract.body, "\uFDD0": "x" };
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: named }), null);
+    const valued = { ...mainExtract.body, note: "\uFDD0" };
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: valued }), null);
+    const other = { ...mainExtract.body, note: "\uFFFF" };
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: other }), null);
+    const surrogate = { ...mainExtract.body, note: "\uD800" };
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: surrogate }), null);
   });
 
   it("accepts only a SubjectPublicKeyInfo and returns a result for malformed input", () => {
@@ -547,6 +556,63 @@ describe("only I-JSON is anchored", () => {
     const malformed = verifyExtractTimeAnchor(null as never, proof.proof);
     assert.equal(malformed.status, "failure");
     assert.equal(typeof malformed.code, "string");
+
+    const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pkcs1 = publicKey.export({ type: "pkcs1", format: "pem" }).toString();
+    const labelled = `BEGIN PUBLIC KEY is text outside the armour\n${pkcs1}`;
+    assert.equal(anchoredExtractOctets({ ...mainExtract, publicKeyPem: labelled }), null);
+
+    const beginSpki =
+      "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEABEGINEHbSqW+YCGV9adAI9XwJfzpL6MYoYIIRculxX5F5LVj/ogv85Ij+tNqJMh+ICmKeaKCYF19S3vY/aJOBYWFHXFmlJKZoysPuGkWCMDOk5640OoC8ngZU8RIvxmvZ/9Ngu7Jn8yblB5C+usK3Xz/voqFjG2TgIysydndvwFd2osK3UMtJSFZm296fMhhj8c+ZXu/m/L2zPg/AHw8n4n5B3wFAgzowpeTby1FOTcDabnx5kzlo1LQvFRo9KoDmY7aSryNbZM/EdBXyUvCqG9ea4oFd5CmS4M1ijUnIuhjsswx3vqYxxVd8X8FdfwkFmOT+Kvf5tfe8EWacPUYKwIDAQAB";
+    assert.equal(beginSpki.includes("BEGIN"), true);
+    assert.equal(beginSpki.includes("BEGIN PUBLIC KEY"), false);
+    const pem = `-----BEGIN PUBLIC KEY-----\n${beginSpki.match(/.{1,64}/g)!.join("\n")}\n-----END PUBLIC KEY-----\n`;
+    const asDer = anchoredExtractOctets({ ...mainExtract, publicKeyPem: beginSpki });
+    const asPem = anchoredExtractOctets({ ...mainExtract, publicKeyPem: pem });
+    assert.ok(asDer);
+    assert.ok(asPem);
+    assert.equal(Buffer.from(asDer).equals(Buffer.from(asPem)), true);
+  });
+
+  it("returns time-anchor-header-malformed for a numeric pinned header", () => {
+    const made = anchorOf(mainExtract);
+    let thrown: unknown;
+    let result: TimeAnchorResult | undefined;
+    try {
+      result = verifyExtractTimeAnchor(mainExtract, made.proof, {
+        pinnedBitcoinHeaders: { [HEIGHT]: 1 as unknown as string },
+        allowTestNetworkDifficulty: true,
+      });
+    } catch (err) {
+      thrown = err;
+    }
+    assert.equal(thrown, undefined);
+    assert.equal(result?.status, "failure");
+    assert.equal(result?.code, "time-anchor-header-malformed");
+  });
+
+  it("uses the hashed windowEndMs when a later read returns a different value", () => {
+    const made = anchorOf(mainExtract);
+    const realEnd = mainExtract.body.windowEndMs;
+    let reads = 0;
+    const body = { ...mainExtract.body };
+    Object.defineProperty(body, "windowEndMs", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return reads === 1 ? realEnd : realEnd + 86_400_000;
+      },
+    });
+    const result = verifyExtractTimeAnchor(
+      { ...mainExtract, body },
+      made.proof,
+      { pinnedBitcoinHeaders: made.pinnedBitcoinHeaders, allowTestNetworkDifficulty: true },
+    );
+    assert.ok(reads >= 1);
+    assert.equal(result.status, "anchored");
+    assert.equal(result.code, undefined);
+    assert.notEqual(result.code, "time-anchor-before-window-end");
   });
 });
 
@@ -568,6 +634,8 @@ describe("a proof that does not verify does not cover", () => {
     assert.equal(report.findings.some((finding) => finding.code === "time-anchor-truncated"), true);
     const missing = report.warnings.filter((warning) => warning.code === "time-anchor-missing");
     assert.equal(missing.some((warning) => namesExtract(warning.id, warning.detail, mainExtract)), true);
+    assert.equal(missing.some((warning) => warning.detail.includes("no valid OpenTimestamps proof was established")), true);
+    assert.equal(missing.some((warning) => warning.detail.includes("no OpenTimestamps proof was supplied")), false);
     assert.equal(report.guarantee, "conditional");
   });
 });
@@ -588,6 +656,24 @@ describe("no behaviour change without the options", () => {
     assert.equal(JSON.stringify(report.findings), JSON.stringify(plain.findings));
     assert.equal(JSON.stringify(report.warnings), JSON.stringify(plain.warnings));
     assert.equal(report.guarantee, plain.guarantee);
+
+    const described = new Proxy(input, {
+      get(target, prop, receiver) {
+        if (prop === "extractAnchors" || prop === "requireExtractAnchor") {
+          throw new Error(`read ${String(prop)}`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        if (prop === "extractAnchors" || prop === "requireExtractAnchor") {
+          throw new Error(`descriptor ${String(prop)}`);
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+    });
+    const describedReport = audit(described as typeof input);
+    assert.equal(JSON.stringify(describedReport.findings), JSON.stringify(plain.findings));
+    assert.equal(describedReport.findings.some((finding) => finding.code === "presented-object-malformed"), false);
 
     let optionReads = 0;
     const foreign = Buffer.from("not-the-checkpoint");
@@ -627,6 +713,12 @@ describe("empty window run", () => {
     assert.equal(report.findings.some((finding) => finding.code === "time-anchor-missing"), false);
     assert.equal(report.findings.some((finding) => finding.code === "extract-scope-mismatch"), true);
     assert.equal(report.warnings.some((warning) => warning.code === "time-anchor-missing"), false);
+  });
+
+  it("requireTimeAnchor on no windows does not put a warn into findings", () => {
+    const report = auditWindows({ windows: [], requireTimeAnchor: true });
+    assert.equal(report.findings.some((finding) => finding.severity === "warn"), false);
+    assert.equal(report.warnings.some((warning) => warning.code === "time-anchor-missing"), true);
   });
 });
 

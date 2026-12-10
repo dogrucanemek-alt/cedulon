@@ -4,10 +4,17 @@ Input for checkpoint-03. This note is not a posted draft.
 
 Spend receipts keep their twelve labels. This note adds nothing to a receipt.
 
-A checkpoint MAY carry three further signed claims. An older verifier MUST
-accept the checkpoint: a further signed label is ignored, and the signature
-over the whole payload still binds the labels that verifier does know.
+A checkpoint MAY carry three further signed claims. The signature over the
+whole payload still binds the labels a verifier knows.
 A further signed label MUST be ignored.
+Released 0.21.0 `verifyCheckpoint`, `verifyCheckpointUnderPin`, and
+`verifyHybridCheckpoint` accept these three claims and refuse a checkpoint
+object that also carries `identifierScope` or `timingAudience`. Released
+0.21.0 `verifyCheckpointIgnoringFurtherLabels` accepts that object.
+`checkpointClaimsFor0210Verifier` returns the claims view those three 0.21.0
+entry points accept: the structural claims plus these three, without
+`identifierScope` or `timingAudience`. The signed bytes stay the same.
+That view is how such a checkpoint is handed to a 0.21.0 verifier.
 
 Absent claims MUST be omitted, not encoded as null. The map MUST be
 deterministic CBOR (RFC 8949 §4.2.1). A null under one of these labels is

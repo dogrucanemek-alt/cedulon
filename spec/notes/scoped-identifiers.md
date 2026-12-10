@@ -24,7 +24,11 @@ identifier.
 An empty key is refused as `scoped-identifier-key-empty`. An empty
 interaction id is refused as `scoped-identifier-interaction-empty`. Any
 role other than `payer` or `payee` is refused as
-`scoped-identifier-role-invalid`.
+`scoped-identifier-role-invalid`. An interaction id that is not
+well-formed Unicode is refused as `scoped-identifier-interaction-malformed`
+before the id is encoded as UTF-8. A well-formed id outside the Basic
+Multilingual Plane is accepted. A byte key is used as the raw HMAC key
+and is not decoded as text.
 
 Only the domain can resolve an identifier, and it discloses the mapping in a dispute.
 
@@ -35,6 +39,12 @@ A checkpoint may carry `identifierScope` at label -70111. The values are
 Null is refused as `identifier-scope-invalid`, and so is any other value.
 The claim is covered by the issuer signature and by the pq-hybrid half.
 It is not redactable. `verifyCheckpointIgnoringFurtherLabels` ignores it.
+Released 0.21.0 `verifyCheckpoint`, `verifyCheckpointUnderPin`, and
+`verifyHybridCheckpoint` refuse a checkpoint object that carries
+`identifierScope`. Released 0.21.0 `verifyCheckpointIgnoringFurtherLabels`
+accepts that object. `checkpointClaimsFor0210Verifier` omits this claim,
+leaving the claims a 0.21.0 verifier knows, so those three entry points
+can verify the same signed bytes.
 
 `global` means AUDIT item 2 is not met. When the caller sets
 `requireIdentifierScope` and the claim is absent, the audit warns

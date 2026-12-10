@@ -4,6 +4,7 @@ export {
   IDENTIFIER_SCOPES,
   buildCheckpointClaims,
   checkpointClaimRefusal,
+  checkpointClaimsFor0210Verifier,
   checkpointFromCbor,
   checkpointHash,
   checkpointToCbor,

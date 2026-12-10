@@ -8,7 +8,12 @@ see per-receipt timestamps. The values are `public`, `parties`, and
 may read an earlier audience. The claim is omitted when absent. Null and
 any other value are refused as `timing-audience-invalid`. The claim is
 covered by the issuer signature and by the pq-hybrid half. It is not
-redactable. An older verifier ignores it.
+redactable. Released 0.21.0 `verifyCheckpoint`, `verifyCheckpointUnderPin`,
+and `verifyHybridCheckpoint` refuse a checkpoint object that carries
+`timingAudience`. Released 0.21.0 `verifyCheckpointIgnoringFurtherLabels`
+accepts that object. `checkpointClaimsFor0210Verifier` omits this claim,
+leaving the claims a 0.21.0 verifier knows, so those three entry points
+can verify the same signed bytes.
 
 There is no `requireTimingAudience`. An absent claim, or a verifier that
 states no role, produces no `timing-audience-exceeded` warning. When
@@ -29,19 +34,24 @@ warning says which checkpoint excluded the role.
 
 If only some trusted checkpoints carry a stricter `timingAudience`,
 receipt-time comparisons are withheld only for that checkpoint's window.
-The other trusted windows still run. `checksNotRun` is omitted, because
-the checks did run for the windows that include the role.
-`timing-audience-exceeded` names each withheld epoch, so a missing
-finding on that epoch is not a pass, and the guarantee is conditional.
+The other trusted windows still run. `checksNotRun` names each withheld
+window. Membership in that window is the checkpoint `chainHeadHash` and
+the receipt chain (`prevReceiptHash` and the receipt hash), not receipt
+`timestampMs`. Count, totals, and the checkpoint head of a withheld
+checkpoint are not run. Those three checks of a checkpoint that includes
+the role use that chain segment. `timing-audience-exceeded` names each
+withheld epoch, so a missing finding on that epoch is not a pass, and
+the guarantee is conditional.
 
 A verifier outside `timingAudience` cannot check window membership per
 receipt. The checks that read receipt `timestampMs` are not run. The
 audit lists those checks and does not report a pass for them. The reason
 is that per-receipt timestamps were not available to this verifier. Window
 adjacency, the receipt chain, and the checkpoint chain do not read receipt
-`timestampMs` and still run. Count, totals, and the checkpoint head do
-read receipt `timestampMs` for membership, so they are not run and are not
-reported as passed.
+`timestampMs` and still run. Count, totals, and the checkpoint head are not run for a withheld window
+and are not reported as passed. When every coverage checkpoint excludes
+the role, those checks are not run, so receipt `timestampMs` is not read
+for membership.
 
 Handing out receipts one by one reveals a count.
 

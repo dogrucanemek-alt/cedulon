@@ -7,7 +7,10 @@
  */
 import { TEST_HASH } from "./hash-fixtures.ts";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { audit, type AuditReport } from "@cedulon/audit";
 import { buildCheckpointClaims, signCheckpoint } from "@cedulon/checkpoint";
 import {
@@ -466,5 +469,23 @@ describe("duplicate nonce", () => {
       listed(auditSpend(base, matching(base)), ["duplicate-nonce"]),
       listed(auditSpend(pseudo, matching(pseudo)), ["duplicate-nonce"]),
     );
+  });
+
+  it("the shared steps and the corrected rows name the fields they read", () => {
+    const note = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "spec", "notes", "control-fields.md"), "utf8");
+    assert.equal(note.includes("Checkpoint signature and payload equality"), true);
+    assert.equal(note.includes("verifyCheckpointUnderPin"), true);
+    const boundary = note.slice(note.indexOf("| step 5 boundary"));
+    const boundaryRow = boundary.slice(0, boundary.indexOf("\n"));
+    assert.equal(boundaryRow.includes("timestampMs"), true);
+    assert.equal(boundaryRow.includes("nonce"), true);
+    const step8 = note.slice(note.indexOf("| step 8 completeness"));
+    const step8Row = step8.slice(0, step8.indexOf("\n"));
+    assert.equal(step8Row.includes("amount"), true);
+    assert.equal(step8Row.includes("currency"), true);
+    const counterparty = note.slice(note.indexOf("| counterparty unbound"));
+    const counterpartyRow = counterparty.slice(0, counterparty.indexOf("\n"));
+    assert.equal(counterpartyRow.includes("`counterparty`"), true);
+    assert.equal(counterpartyRow.includes("both"), true);
   });
 });

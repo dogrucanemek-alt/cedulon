@@ -628,6 +628,21 @@ export function verifyCheckpointUnderPin(signed: SignedCheckpoint, pinPem: strin
   return payloadClaimsMatch(bytes, signed.claims, false);
 }
 
+/**
+ * Claims a released 0.21.0 verifier can be shown. `identifierScope` and
+ * `timingAudience` are omitted. The signed bytes are unchanged.
+ * 0.21.0 `verifyCheckpoint`, `verifyCheckpointUnderPin` and `verifyHybridCheckpoint`
+ * refuse a checkpoint object that still carries either field.
+ * `verifyCheckpointIgnoringFurtherLabels` accepts the object as presented.
+ */
+export function checkpointClaimsFor0210Verifier(claims: CheckpointClaims): CheckpointClaims {
+  const out = structuralClaims(claims);
+  if (claims.retentionUntilMs !== undefined) out.retentionUntilMs = claims.retentionUntilMs;
+  if (claims.disputePeriodMs !== undefined) out.disputePeriodMs = claims.disputePeriodMs;
+  if (claims.countAudience !== undefined) out.countAudience = claims.countAudience;
+  return out;
+}
+
 export function checkpointHash(signed: SignedCheckpoint): string {
   const bytes = strictHexBytes(signed.coseHex);
   if (!bytes) {

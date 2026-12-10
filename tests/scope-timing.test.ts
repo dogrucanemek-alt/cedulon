@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { FINDING_CODES, audit, auditWindows, formatAudit, type AuditReport } from "@cedulon/audit";
+import { FINDING_CODES, SPEND_PROFILE, audit, auditWindows, formatAudit, type AuditReport } from "@cedulon/audit";
+import * as checkpointMod from "@cedulon/checkpoint";
 import {
   CHECKPOINT_CLAIM,
   buildCheckpointClaims,
@@ -48,6 +49,8 @@ import { ed25519Pair, mlDsa87Pair, requirePositiveRuntime } from "./pq-fixtures.
 
 const T0 = 1_700_000_000_000;
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+/** Published 0.21.0 tree. Read only; its dist is the verifier under test. */
+const RELEASED_0210 = "C:\\Users\\emek.dogru\\.cursor\\worktrees\\cedulon\\cedulon-surum-0210";
 
 /** Checks that read receipt timestampMs, in control-fields table order. */
 const RECEIPT_TIME_CHECKS = [
@@ -235,6 +238,23 @@ describe("scoped identifier", () => {
     assert.equal(messageOf(() => scopedIdentifier("k", "world" as "payer", "ix-1")), "scoped-identifier-role-invalid");
     assert.equal(messageOf(() => scopedIdentifier("k", "" as "payer", "ix-1")), "scoped-identifier-role-invalid");
     assert.equal(scopedIdentifier("k", "payer", "ix-1"), expectedIdentifier("k", "payer", "ix-1"));
+  });
+
+  it("refuses an interaction id that is not well-formed Unicode", () => {
+    assert.equal(messageOf(() => scopedIdentifier("k", "payee", "\uD800")), "scoped-identifier-interaction-malformed");
+    assert.equal(messageOf(() => scopedIdentifier("k", "payer", "\uDFFF")), "scoped-identifier-interaction-malformed");
+    assert.equal(messageOf(() => scopedIdentifier("k", "payee", "a\uD800b")), "scoped-identifier-interaction-malformed");
+    assert.equal(scopedIdentifier("k", "payer", "\uD83D\uDE00"), expectedIdentifier("k", "payer", "\uD83D\uDE00"));
+    const note = readFileSync(join(root, "spec", "notes", "scoped-identifiers.md"), "utf8");
+    assert.equal(note.includes("scoped-identifier-interaction-malformed"), true);
+  });
+
+  it("keeps a fixed HMAC vector for a raw key that is not valid UTF-8", () => {
+    const rawKey = Uint8Array.of(0xff, 0xfe, 0x80);
+    assert.equal(
+      scopedIdentifier(rawKey, "payee", "ix-1"),
+      "f2ed9640c97f5542a81d85a525723de4e97c7657fffec4714e2b4e7b05e482ca",
+    );
   });
 
   it("a scoped payee passes step 8 and beneficiary-mismatch when the row carries the same text", () => {
@@ -524,6 +544,90 @@ describe("identifierScope", () => {
     assert.equal(warning(quiet, "identifier-scope-global"), undefined);
     assert.equal(quiet.ok, true);
   });
+
+  it("0.21.0 verifyCheckpoint, verifyCheckpointUnderPin and verifyHybridCheckpoint refuse the new claims", async () => {
+    const oldCheckpoint = (await import(pathToFileURL(join(RELEASED_0210, "packages", "checkpoint", "dist", "index.js")).href)) as {
+      verifyCheckpoint: typeof verifyCheckpoint;
+      verifyCheckpointUnderPin: typeof verifyCheckpointUnderPin;
+      verifyCheckpointIgnoringFurtherLabels: typeof verifyCheckpointIgnoringFurtherLabels;
+      verifyHybridCheckpoint: typeof verifyHybridCheckpoint;
+    };
+    const oldCose = (await import(pathToFileURL(join(RELEASED_0210, "packages", "cose", "dist", "index.js")).href)) as {
+      createHybridPolicy: typeof createHybridPolicy;
+    };
+    const keys = receipts.generateReceiptKeys();
+    const rec = spend(keys);
+    const claims = buildCheckpointClaims(1, [rec], T0, T0 + 10_000, null);
+    const withBoth = signCheckpoint(
+      { ...claims, identifierScope: "domain", timingAudience: "auditor", countAudience: "parties" },
+      keys.privateKeyPem,
+      keys.publicKeyPem,
+    );
+    assert.equal(oldCheckpoint.verifyCheckpoint(withBoth), false);
+    assert.equal(oldCheckpoint.verifyCheckpointUnderPin(withBoth, keys.publicKeyPem), false);
+    assert.equal(oldCheckpoint.verifyCheckpointIgnoringFurtherLabels(withBoth), true);
+    const known = {
+      epoch: withBoth.claims.epoch,
+      startMs: withBoth.claims.startMs,
+      endMs: withBoth.claims.endMs,
+      receiptCount: withBoth.claims.receiptCount,
+      chainHeadHash: withBoth.claims.chainHeadHash,
+      totals: withBoth.claims.totals,
+      prevCheckpointHash: withBoth.claims.prevCheckpointHash,
+      countAudience: withBoth.claims.countAudience,
+    };
+    const handed = { ...withBoth, claims: known };
+    assert.equal(oldCheckpoint.verifyCheckpoint(handed), true);
+    assert.equal(oldCheckpoint.verifyCheckpointUnderPin(handed, keys.publicKeyPem), true);
+    for (const only of ["identifierScope", "timingAudience"] as const) {
+      const one = signCheckpoint({ ...claims, [only]: only === "identifierScope" ? "interaction" : "parties" }, keys.privateKeyPem, keys.publicKeyPem);
+      assert.equal(oldCheckpoint.verifyCheckpoint(one), false, only);
+      const { [only]: _dropped, ...rest } = one.claims;
+      assert.equal(oldCheckpoint.verifyCheckpoint({ ...one, claims: rest }), true, only);
+    }
+    const viewFn = (checkpointMod as { checkpointClaimsFor0210Verifier?: (claims: CheckpointClaims) => CheckpointClaims })
+      .checkpointClaimsFor0210Verifier;
+    assert.equal(typeof viewFn, "function");
+    const view = viewFn!(withBoth.claims);
+    assert.equal(view.identifierScope, undefined);
+    assert.equal(view.timingAudience, undefined);
+    assert.equal(view.countAudience, "parties");
+    assert.equal(oldCheckpoint.verifyCheckpoint({ ...withBoth, claims: view }), true);
+    assert.equal(oldCheckpoint.verifyCheckpointUnderPin({ ...withBoth, claims: view }, keys.publicKeyPem), true);
+    const scopedNote = readFileSync(join(root, "spec", "notes", "scoped-identifiers.md"), "utf8");
+    const timingNote = readFileSync(join(root, "spec", "notes", "timing-audience.md"), "utf8");
+    const retentionNote = readFileSync(join(root, "spec", "notes", "retention-audience.md"), "utf8");
+    for (const note of [scopedNote, timingNote, retentionNote]) {
+      assert.equal(note.includes("verifyCheckpoint"), true);
+      assert.equal(note.includes("verifyCheckpointUnderPin"), true);
+      assert.equal(note.includes("verifyHybridCheckpoint"), true);
+      assert.equal(note.includes("verifyCheckpointIgnoringFurtherLabels"), true);
+      assert.equal(note.includes("0.21.0"), true);
+    }
+    if (!requirePositiveRuntime()) return;
+    const ed = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const created = oldCose.createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "scope-timing-0210",
+      receiptPairs: [{ ed25519Spki: ed.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+      checkpointPairs: [{ ed25519Spki: ed.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const hybrid = signHybridCheckpoint(
+      { ...claims, identifierScope: "interaction", timingAudience: "auditor" },
+      pemSigner(ed.privateKeyPem, ed.publicKeyPem),
+      pemPqSigner(pq.privateKeyPem, pq.publicKeyPem),
+    );
+    const refused = oldCheckpoint.verifyHybridCheckpoint(hybrid, created.policy);
+    assert.equal(refused.ok, false);
+    const accepted = oldCheckpoint.verifyHybridCheckpoint(
+      { ...hybrid, checkpoint: { ...hybrid.checkpoint, claims: viewFn!(hybrid.checkpoint.claims) } },
+      created.policy,
+    );
+    assert.equal(accepted.ok, true);
+  });
 });
 
 describe("timingAudience", () => {
@@ -625,7 +729,10 @@ describe("timingAudience", () => {
     for (const item of held.checksNotRun ?? []) assert.equal("passed" in item, false);
     const text = formatAudit(held);
     assert.equal(text.includes("check-not-run\twindow\t" + TIME_REASON), true);
-    assert.equal(text.includes("result\tbalanced findings=0"), true);
+    assert.equal(text.includes("result\tconditional findings=0\t" + TIME_REASON), true);
+    assert.equal(text.includes("result\tbalanced findings=0"), false);
+    assert.equal(held.summary.includes("conditional"), true);
+    assert.equal(held.summary.includes(TIME_REASON), true);
 
     const outside = spend(keys, { timestampMs: T0 - 1, nonce: "n-out-----------" });
     const withheld = run({
@@ -1014,7 +1121,138 @@ describe("timingAudience", () => {
     assert.equal(finding(report, "checkpoint-total-mismatch", "epoch-2-count"), undefined);
     assert.notEqual(warning(report, "timing-audience-exceeded"), undefined);
     assert.equal(report.guarantee, "conditional");
+    assert.equal(
+      (report.checksNotRun ?? []).some(
+        (item) => item.check === "count" && item.window?.includes(checkpointHash(closed)),
+      ),
+      true,
+    );
+    assert.equal(
+      (report.checksNotRun ?? []).some((item) => item.window?.includes(checkpointHash(open))),
+      false,
+    );
+  });
+
+  it("does not read receipt timestampMs when manifest expiry is withheld", () => {
+    let reads = 0;
+    const record = {
+      claims: {
+        amount: "9",
+        currency: "EUR",
+        payee: "other",
+        get timestampMs() {
+          reads += 1;
+          return 50;
+        },
+      },
+    };
+    const broken = SPEND_PROFILE.terms(
+      record as never,
+      { amount: "1", currency: "USD", expiresAtMs: 10, payee: "q" },
+      { omitReceiptTime: true },
+    );
+    assert.equal(reads, 0);
+    assert.equal(broken.some((line) => line.includes("amount")), true);
+    assert.equal(broken.some((line) => line.includes("currency")), true);
+    assert.equal(broken.some((line) => line.includes("payee")), true);
+    assert.equal(broken.some((line) => line.startsWith("settled at ")), false);
+  });
+
+  it("does not warn timing-audience-exceeded from a carried key when no issuer pin is set", () => {
+    const attacker = receipts.generateReceiptKeys();
+    const inside = spend(attacker, { timestampMs: T0 });
+    const report = run({
+      keys: attacker,
+      receipts: [inside],
+      checkpoints: [checkpointFor(attacker, [inside], { timingAudience: "auditor" })],
+      rows: [row("ref-1")],
+      verifierRole: "public",
+      issuerPem: null,
+    });
+    assert.equal(warning(report, "timing-audience-exceeded"), undefined);
     assert.equal(report.checksNotRun, undefined);
+  });
+
+  it("two trusted checkpoints of one epoch do not share a withheld audience", () => {
+    const keys = receipts.generateReceiptKeys();
+    const first = spend(keys, { timestampMs: T0 + 1, nonce: "n1--------------", x402PaymentRef: "ref-1" });
+    const second = spend(keys, {
+      timestampMs: T0 + 2,
+      nonce: "n2--------------",
+      x402PaymentRef: "ref-2",
+      prevReceiptHash: receiptHash(first),
+    });
+    const open = checkpointFor(
+      keys,
+      [first],
+      { timingAudience: "public", receiptCount: 0 },
+      { start: T0, end: T0 + 10_000, epoch: 1 },
+    );
+    const closed = checkpointFor(
+      keys,
+      [second],
+      { timingAudience: "auditor", receiptCount: 0 },
+      { start: T0, end: T0 + 10_000, epoch: 1, prev: checkpointHash(open) },
+    );
+    const report = run({
+      keys,
+      receipts: [first, second],
+      checkpoints: [open, closed],
+      rows: [row("ref-1", { timestampMs: T0 + 1 }), row("ref-2", { timestampMs: T0 + 2 })],
+      verifierRole: "public",
+    });
+    assert.notEqual(finding(report, "equivocation"), undefined);
+    assert.notEqual(finding(report, "checkpoint-total-mismatch", "epoch-1-count"), undefined);
+    assert.equal(finding(report, "checkpoint-total-mismatch", "epoch-1"), undefined);
+    const windows = (report.checksNotRun ?? []).map((item) => item.window);
+    assert.equal(windows.some((window) => window?.includes(checkpointHash(closed))), true);
+    assert.equal(windows.some((window) => window?.includes(checkpointHash(open))), false);
+  });
+
+  it("mixed audiences place a receipt by the checkpoint chain, not by its timestamp", () => {
+    const keys = receipts.generateReceiptKeys();
+    const openReceipt = spend(keys, {
+      timestampMs: T0 + 15_000,
+      nonce: "n-open----------",
+      x402PaymentRef: "ref-open",
+    });
+    const closedReceipt = spend(keys, {
+      timestampMs: T0 + 15_000,
+      nonce: "n-closed--------",
+      x402PaymentRef: "ref-closed",
+      prevReceiptHash: receiptHash(openReceipt),
+    });
+    const open = checkpointFor(
+      keys,
+      [openReceipt],
+      { timingAudience: "public", receiptCount: 0 },
+      { start: T0, end: T0 + 10_000, epoch: 1 },
+    );
+    const closed = checkpointFor(
+      keys,
+      [closedReceipt],
+      { timingAudience: "auditor", receiptCount: 0 },
+      { start: T0 + 10_000, end: T0 + 20_000, epoch: 2, prev: checkpointHash(open) },
+    );
+    const report = run({
+      keys,
+      receipts: [openReceipt, closedReceipt],
+      checkpoints: [open, closed],
+      rows: [
+        row("ref-open", { timestampMs: T0 + 15_000 }),
+        row("ref-closed", { timestampMs: T0 + 15_000 }),
+      ],
+      verifierRole: "public",
+      window: { start: T0, end: T0 + 20_000 },
+    });
+    assert.notEqual(finding(report, "checkpoint-total-mismatch", "epoch-1-count"), undefined);
+    assert.equal(finding(report, "checkpoint-total-mismatch", "epoch-2-count"), undefined);
+    assert.equal(
+      (report.checksNotRun ?? []).some(
+        (item) => item.check === "count" && item.window?.includes(checkpointHash(closed)),
+      ),
+      true,
+    );
   });
 
   it("an unreadable issuer pin does not let a carried key withhold checks", () => {
