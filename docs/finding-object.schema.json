@@ -211,7 +211,8 @@
             "count-audience-exceeded",
             "identifier-scope-unstated",
             "identifier-scope-global",
-            "timing-audience-exceeded"
+            "timing-audience-exceeded",
+            "disclosure-absent"
           ]
         },
         "id": { "type": "string", "minLength": 1 },

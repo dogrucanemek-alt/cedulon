@@ -43,11 +43,13 @@ import {
 } from "@cedulon/checkpoint";
 import { manifestBodyDiffers, manifestHash, manifestSignedBody, verifyManifest, type SignedManifest } from "@cedulon/manifest";
 import {
+  blindedIssuedOctets,
   claimsFromCbor,
   countersignDeliveredHashHex,
   hashClaimRefusal,
   receiptEncodeRefusal,
   receiptHash,
+  verifyBlindedReceipt,
   verifyCounterSignature,
   verifyReceipt,
   verifyReceiptUnderPin,
@@ -203,6 +205,7 @@ export const FINDING_CODES = [
   "identifier-scope-unstated",
   "identifier-scope-global",
   "timing-audience-exceeded",
+  "disclosure-absent",
 ] as const;
 
 export type FindingCode = (typeof FINDING_CODES)[number];
@@ -318,7 +321,67 @@ function checkpointUnsignedClaims(cp: SignedCheckpoint): SignedCheckpoint {
   }
 }
 
+const BLINDED_REDACTABLE = ["payer", "payee", "amount", "currency", "x402PaymentRef"] as const;
+const blindedGaps = new WeakMap<object, ReadonlySet<string>>();
+const blindedAudience = new WeakMap<object, string>();
+
+function claimHidden(record: object, name: string): boolean {
+  return blindedGaps.get(record)?.has(name) === true;
+}
+
+function disclosureAbsent(check: string, id: string): Finding {
+  return {
+    code: "disclosure-absent",
+    id,
+    severity: "warn",
+    detail: `${check} was not run: a claim it reads has no disclosure`,
+  };
+}
+
+function blindedPresentation(r: { encoding?: string; coseHex?: string }): boolean {
+  if (r.encoding !== "cose" || typeof r.coseHex !== "string") return false;
+  try {
+    return blindedIssuedOctets(hexToBytes(r.coseHex)) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function adaptBlindedReceipt(r: PresentedRecord, audience: string | undefined): PresentedRecord {
+  if (!blindedPresentation(r) || typeof r.coseHex !== "string") return receiptUnsignedClaims(r);
+  const pins = typeof r.publicKeyPem === "string" ? [r.publicKeyPem] : [];
+  if (audience === undefined) {
+    blindedGaps.set(r, new Set(BLINDED_REDACTABLE));
+    return r;
+  }
+  let verified: ReturnType<typeof verifyBlindedReceipt>;
+  try {
+    verified = verifyBlindedReceipt(hexToBytes(r.coseHex), { aud: audience, pins });
+  } catch {
+    blindedGaps.set(r, new Set(BLINDED_REDACTABLE));
+    return r;
+  }
+  if (!verified.ok) {
+    blindedGaps.set(r, new Set(BLINDED_REDACTABLE));
+    return r;
+  }
+  const next = { ...r, claims: verified.claims } as PresentedRecord;
+  blindedGaps.set(next, verified.gaps);
+  blindedAudience.set(next, audience);
+  return next;
+}
+
 function receiptAttestedByPins(r: SignedReceipt, pins: readonly string[]): boolean {
+  if (blindedAudience.has(r)) {
+    const aud = blindedAudience.get(r);
+    if (aud === undefined || typeof r.coseHex !== "string") return false;
+    try {
+      return verifyBlindedReceipt(hexToBytes(r.coseHex), { aud, pins }).ok;
+    } catch {
+      return false;
+    }
+  }
+  if (blindedGaps.has(r)) return false;
   return pins.some((pem) => toSpkiDer(pem) !== null && verifyReceiptUnderPin(r, pem));
 }
 
@@ -641,6 +704,12 @@ function chainSegmentStart(
  * link, not receipt time. Null when that link cannot be authenticated.
  * `chainHeadHash === null` is an authenticated empty segment.
  */
+const CHAIN_PREV_MISSING = "the previous checkpoint is not in the set";
+const CHAIN_FORK = "more than one receipt names the same predecessor";
+const CHAIN_UNNAMED = "the authenticated chain segment could not be named";
+
+type ChainSegment = { records: PresentedRecord[] | null; reason: string | null };
+
 function receiptsOnAuthenticatedChain(
   receipts: readonly PresentedRecord[],
   cp: SignedCheckpoint,
@@ -648,10 +717,10 @@ function receiptsOnAuthenticatedChain(
   expectedRootPrev: string | null,
   expectedFirstPrevCheckpoint: string | null,
   pop: Population,
-): PresentedRecord[] | null {
-  if (cp.claims.chainHeadHash === null) return [];
+): ChainSegment {
+  if (cp.claims.chainHeadHash === null) return { records: [], reason: null };
   const start = chainSegmentStart(cp, checkpoints, expectedRootPrev, expectedFirstPrevCheckpoint);
-  if (start === undefined) return null;
+  if (start === undefined) return { records: null, reason: CHAIN_PREV_MISSING };
   const byPrev = new Map<string | null, number[]>();
   receipts.forEach((record, index) => {
     const prev = recordPrevHash(record, pop);
@@ -666,18 +735,18 @@ function receiptsOnAuthenticatedChain(
   while (segment.length <= receipts.length) {
     const raw = byPrev.get(prev) ?? [];
     const unseen = raw.filter((index) => !seen.has(index));
-    if (raw.length > 0 && unseen.length === 0) return null;
-    if (unseen.length !== 1) return unseen.length === 0 ? segment : null;
+    if (raw.length > 0 && unseen.length === 0) return { records: null, reason: CHAIN_UNNAMED };
+    if (unseen.length !== 1) return unseen.length === 0 ? { records: segment, reason: null } : { records: null, reason: CHAIN_FORK };
     const index = unseen[0]!;
     const record = receipts[index]!;
     const digest = recordDigest(record, pop);
-    if (digest === null) return null;
+    if (digest === null) return { records: null, reason: CHAIN_UNNAMED };
     seen.add(index);
     segment.push(record);
-    if (digest === head) return segment;
+    if (digest === head) return { records: segment, reason: null };
     prev = digest;
   }
-  return null;
+  return { records: null, reason: CHAIN_UNNAMED };
 }
 
 export function receiptsInWindow<T extends { claims: { timestampMs: number } }>(
@@ -784,6 +853,11 @@ export function orderByIssuerChain(
 }
 
 function receiptVerifiesForChain(receipt: SignedReceipt, pinPems?: readonly string[]): boolean {
+  if (blindedAudience.has(receipt)) {
+    const pins = pinPems && pinPems.length > 0 ? pinPems : [receipt.publicKeyPem];
+    return receiptAttestedByPins(receipt, pins);
+  }
+  if (blindedGaps.has(receipt)) return false;
   if (pinPems && pinPems.length > 0) {
     return pinPems.some((pem) => toSpkiDer(pem) !== null && verifyReceiptUnderPin(receipt, pem));
   }
@@ -916,6 +990,10 @@ export function findReceiptSelfConsistency(receipts: SignedReceipt[]): Finding[]
 export function findReceiptDefects(receipts: SignedReceipt[]): Finding[] {
   const findings: Finding[] = [];
   for (const r of receipts.filter(isSettled)) {
+    if (claimHidden(r, "x402PaymentRef")) {
+      findings.push(disclosureAbsent("settled-without-ref", r.claims.nonce));
+      continue;
+    }
     if (receiptRef(r) === null) {
       findings.push({
         code: "settled-without-ref",
@@ -936,6 +1014,11 @@ export function findReceiptRefClashes(receipts: SignedReceipt[]): Finding[] {
   const findings: Finding[] = [];
   const withRef = receipts
     .filter(isSettled)
+    .filter((r) => {
+      if (!claimHidden(r, "x402PaymentRef")) return true;
+      findings.push(disclosureAbsent("duplicate-ref", r.claims.nonce));
+      return false;
+    })
     .map((r) => ({ ref: receiptRef(r), id: r.claims.nonce, side: "receipt" as const }))
     .filter((x): x is typeof x & { ref: string } => x.ref !== null);
   pushDuplicateRefs(withRef, findings);
@@ -1197,7 +1280,9 @@ function classifySettlementMatches(
     const rowGroup = (settlementGroups.get(ref) ?? []).filter((item) => item.ref === ref);
     if (recordGroup.length > 0 && rowGroup.length > 0) {
       countedRepeated.add(ref);
-      for (const f of profile.aggregate(
+      if (recordGroup.some((item) => claimHidden(item.receipt, "amount") || claimHidden(item.receipt, "currency"))) {
+        findings.push(disclosureAbsent("step 9 aggregate", ref));
+      } else for (const f of profile.aggregate(
         ref,
         recordGroup.map((item) => item.receipt),
         rowGroup.map((item) => item.settlement),
@@ -1211,7 +1296,10 @@ function classifySettlementMatches(
       }
     } else if (recordGroup.length > 0) {
       if (profile.id === SPEND_PROFILE.id) {
-        for (const item of recordGroup) noteUnreadableAmount(findings, ref, spendClaimAmount(item.receipt));
+        for (const item of recordGroup) {
+          if (claimHidden(item.receipt, "amount")) continue;
+          noteUnreadableAmount(findings, ref, spendClaimAmount(item.receipt));
+        }
       }
       for (const item of recordGroup) oneSidedReceipts.push({ ref, receipt: item.receipt });
     } else if (rowGroup.length > 0) {
@@ -1295,15 +1383,21 @@ function classifySettlementMatches(
     counts.settlements.matched += 1;
     counts.receipts.matched += 1;
     matched.push(ref);
-    const bound = profile.bind(r, s);
-    if (!bound.ok) {
-      findings.push({
-        code: (bound.code ?? profile.codes.bindFailure) as FindingCode,
-        id: ref,
-        detail: bound.detail,
-      });
+    if (claimHidden(r, "amount") || claimHidden(r, "currency")) {
+      findings.push(disclosureAbsent("step 8 match", ref));
+    } else {
+      const bound = profile.bind(r, s);
+      if (!bound.ok) {
+        findings.push({
+          code: (bound.code ?? profile.codes.bindFailure) as FindingCode,
+          id: ref,
+          detail: bound.detail,
+        });
+      }
     }
-    if (
+    if ("beneficiary" in s && typeof s.beneficiary === "string" && claimHidden(r, "payee")) {
+      findings.push(disclosureAbsent("beneficiary", ref));
+    } else if (
       "beneficiary" in s &&
       typeof s.beneficiary === "string" &&
       "payee" in r.claims &&
@@ -1509,6 +1603,7 @@ export function findCheckpointTotalMismatches(
   verify: (cp: SignedCheckpoint) => boolean = (cp) => verifyCheckpoint(cp),
   withholdReceiptTimes = false,
   withheldCheckpoints: ReadonlySet<SignedCheckpoint> = new Set(),
+  segmentSkips?: CheckNotRun[],
 ): Finding[] {
   const findings: Finding[] = [];
   // Out of scope: verify / totalsFn mutating receipts during the audit.
@@ -1539,9 +1634,21 @@ export function findCheckpointTotalMismatches(
         expectedFirstPrevCheckpoint,
         pop,
       );
-      if (segment === null) continue;
-      inWindow = segment;
-      inWindowOnChain = segment;
+      if (segment.records === null) {
+        let windowId = `epoch-${cp.claims.epoch}`;
+        try {
+          windowId = `epoch-${cp.claims.epoch}:${checkpointHash(cp)}`;
+        } catch {
+          // A checkpoint whose bytes cannot be hashed still names the epoch.
+        }
+        const reason = segment.reason ?? CHAIN_UNNAMED;
+        for (const check of ["count", "totals", "checkpoint head"]) {
+          segmentSkips?.push({ check, reason, window: windowId });
+        }
+        continue;
+      }
+      inWindow = segment.records;
+      inWindowOnChain = segment.records;
     } else {
       inWindow = receiptsInWindow(receipts, cp);
       inWindowOnChain =
@@ -1558,16 +1665,22 @@ export function findCheckpointTotalMismatches(
     // MUST-T10-13: an amount that cannot be read is a finding. It must not
     // abort the audit. Only the totals comparison is skipped for this
     // checkpoint; receiptCount and the chain head still run below.
+    // A hidden amount is not zero and is not summed. The check stays open.
     let expected: Record<string, string> | undefined;
-    try {
-      expected = totalsFn(inWindow);
-    } catch (err) {
-      const message = err instanceof Error && err.message !== "" ? err.message : "unreadable";
-      findings.push({
-        code: "malformed-amount",
-        id: `epoch-${cp.claims.epoch}`,
-        detail: `a record in checkpoint epoch ${cp.claims.epoch}'s window has an amount that could not be read as an integer, so the totals were not compared: ${message}`,
-      });
+    const moneyHidden = inWindow.some((record) => claimHidden(record, "amount") || claimHidden(record, "currency"));
+    if (moneyHidden) {
+      findings.push(disclosureAbsent("totals", `epoch-${cp.claims.epoch}`));
+    } else {
+      try {
+        expected = totalsFn(inWindow);
+      } catch (err) {
+        const message = err instanceof Error && err.message !== "" ? err.message : "unreadable";
+        findings.push({
+          code: "malformed-amount",
+          id: `epoch-${cp.claims.epoch}`,
+          detail: `a record in checkpoint epoch ${cp.claims.epoch}'s window has an amount that could not be read as an integer, so the totals were not compared: ${message}`,
+        });
+      }
     }
     if (expected !== undefined && cp.claims.totals !== null && !sameTotals(expected, cp.claims.totals)) {
       findings.push({
@@ -2116,6 +2229,11 @@ export type AuditInput = {
    * `identifier-scope-global`. Both leave the guarantee conditional.
    */
   requireIdentifierScope?: boolean;
+  /**
+   * Audience the verifier expects in a blinded receipt's key binding token.
+   * Classic audits omit it. A blinded receipt with no audience fails closed.
+   */
+  presentationAudience?: string;
 };
 
 /** Largest honest audit in this suite is 41 receipts (case 86). 100× that. */
@@ -2463,7 +2581,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // caller's object is left as it was presented.
   const input: AuditInput = {
     ...raw,
-    receipts: raw.receipts.map(receiptUnsignedClaims),
+    receipts: raw.receipts.map((receipt) => adaptBlindedReceipt(receiptUnsignedClaims(receipt), raw.presentationAudience)),
     checkpoints: raw.checkpoints.map(checkpointUnsignedClaims),
     ...(raw.anchorCheckpoint ? { anchorCheckpoint: checkpointUnsignedClaims(raw.anchorCheckpoint) } : {}),
     ...(raw.inclusionReceipts
@@ -3045,7 +3163,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   }
 
   const receiptTime = receiptTimeGate(input, issuerPinUsable ? coverageCheckpoints : [], issuerPinUsable);
-  const timesWithheld = receiptTime.all;
+  let timesWithheld = receiptTime.all;
   const hiddenReceipts = new Set<PresentedRecord>();
   if (!timesWithheld) {
     for (const cp of receiptTime.withheld) {
@@ -3057,8 +3175,14 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         expectedFirstPrevCheckpoint,
         pop,
       );
-      if (segment === null) continue;
-      for (const record of segment) hiddenReceipts.add(record);
+      if (segment.records === null) {
+        // Fail closed: without its chain, which records a withheld window covers cannot be
+        // told, so no receipt time is used anywhere in this audit.
+        timesWithheld = true;
+        hiddenReceipts.clear();
+        break;
+      }
+      for (const record of segment.records) hiddenReceipts.add(record);
     }
   }
 
@@ -3088,6 +3212,12 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     } else {
     for (const r of issuerPinUsable ? attested : unpinnedWorkingSet) {
       if (isDecisionRecord(r, pop) || r.claims.noManifest === true || r.claims.manifestHash !== presentedHash) continue;
+      if (claimHidden(r, "amount") || claimHidden(r, "currency") || claimHidden(r, "payee")) {
+        const note = disclosureAbsent("step 4 manifest terms", profile.recordRef(r) ?? r.claims.nonce);
+        if (issuerPinUsable) findings.push(note);
+        else warnings.push(note);
+        continue;
+      }
       const hideTime = timesWithheld || hiddenReceipts.has(r);
       const broken = profile.terms(r, terms, hideTime ? { omitReceiptTime: true } : undefined);
       if (broken.length > 0) {
@@ -3403,6 +3533,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // checkpoints under inspection. Under an unreadable pin that is the pinless
   // arm, not the empty coverage set - otherwise an honest chain would raise
   // false count/head mismatches while settlement correctly stays uncovered.
+  const segmentSkips: CheckNotRun[] = [];
   findings.push(
     ...findCheckpointTotalMismatches(
       diagnosticReceipts,
@@ -3415,6 +3546,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       pinVerify,
       timesWithheld,
       new Set(receiptTime.withheld),
+      segmentSkips,
     ),
   );
   findings.push(
@@ -3654,24 +3786,24 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     warnings.push(f);
   }
   const hard = findings.filter((f) => f.severity !== "warn");
+  const timeNotRun = timesWithheld
+    ? checksNotRunFor(profile.id)
+    : receiptTime.withheld.length > 0
+      ? receiptTime.withheld.flatMap((cp) => checksNotRunForCheckpoint(profile.id, cp))
+      : [];
+  const checksNotRun = [...timeNotRun, ...segmentSkips];
+  const timeReason = timesWithheld || receiptTime.withheld.length > 0 ? RECEIPT_TIME_REASON : undefined;
+  const openReason =
+    timeReason ?? (warnings.some((item) => item.code === "disclosure-absent") ? "disclosure-absent" : undefined);
   return {
     report: {
       ok: hard.length === 0,
       findings: hard,
       warnings,
       guarantee: reportGuarantee(warnings, hard),
-      summary: reportSummary(
-        hard,
-        w,
-        profile.codes.rowWithoutRecord,
-        timesWithheld || receiptTime.withheld.length > 0 ? RECEIPT_TIME_REASON : undefined,
-      ),
+      summary: reportSummary(hard, w, profile.codes.rowWithoutRecord, openReason),
       counts,
-      ...(timesWithheld
-        ? { checksNotRun: checksNotRunFor(profile.id) }
-        : receiptTime.withheld.length > 0
-          ? { checksNotRun: receiptTime.withheld.flatMap((cp) => checksNotRunForCheckpoint(profile.id, cp)) }
-          : {}),
+      ...(checksNotRun.length > 0 ? { checksNotRun } : {}),
       ...(input.extract
         ? {
             scope: {
@@ -4442,6 +4574,19 @@ function conditionalTimeReason(snap: {
   return typeof named?.reason === "string" ? named.reason : "checks not run";
 }
 
+function conditionalResultReason(snap: {
+  ok: unknown;
+  findings: readonly unknown[] | null;
+  checksNotRun?: readonly PlainCheckNotRun[];
+  warnings: PlainWarning[] | null;
+}): string | undefined {
+  const time = conditionalTimeReason(snap);
+  if (time !== undefined) return time;
+  if (snap.ok !== true || snap.findings === null || snap.findings.length !== 0) return undefined;
+  if (snap.warnings?.some((item) => item.code === "disclosure-absent")) return "disclosure-absent";
+  return undefined;
+}
+
 function formatResultLine(
   ok: unknown,
   findings: readonly unknown[] | null,
@@ -4964,7 +5109,7 @@ export function formatAudit(report: AuditReport, _receiptCount?: number): string
       }
     }
 
-    const timeReason = conditionalTimeReason(snap);
+    const timeReason = conditionalResultReason(snap);
     return [
       `summary\t${slots.text(snap.summary)}`,
       formatResultLine(snap.ok, snap.findings, slots.invalid, timeReason),
@@ -4973,6 +5118,23 @@ export function formatAudit(report: AuditReport, _receiptCount?: number): string
   } catch {
     return "result\tinconsistent ok=invalid findings=invalid";
   }
+}
+
+/** Top line of a consecutive-window run. A window whose time checks did not run is conditional. */
+export function formatWindows(report: WindowsReport): string {
+  const reason = report.windows
+    .flatMap((window) => window.checksNotRun ?? [])
+    .find((item) => item.check === "window" || item.check === "decision window, count, totals")?.reason;
+  const hard = report.findings.length + report.windows.reduce((sum, window) => sum + window.findings.length, 0);
+  const lines = [`summary\t${report.summary}`];
+  if (report.ok && hard === 0 && reason !== undefined) {
+    lines.push(`result\tconditional findings=0\t${reason}`);
+  } else if (report.ok && hard === 0) {
+    lines.push("result\tbalanced findings=0");
+  } else {
+    lines.push(`result\tfail findings=${hard}`);
+  }
+  return lines.join("\n");
 }
 
 export type PresentedEntry = {

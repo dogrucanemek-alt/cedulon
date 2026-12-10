@@ -50,6 +50,17 @@ A verifier outside `timingAudience` does not receive a pass for the checks
 that read a receipt timestamp. `scopedIdentifier` is HMAC-SHA-256 of a
 fixed encoding of role and interaction id.
 
+## Prepared after 0.21.0: blinded spend receipt
+
+This section is not a published release. The packages on npm at 0.21.0
+do not include it.
+
+A blinded receipt is an SD-CWT. The chain identity is the issued octets.
+`disclosure-absent` is appended after `timing-audience-exceeded`. The
+finding list here is 97. It is a warning, not a sign or decode refusal.
+A check that needs a claim with no disclosure stays open. The result is
+conditional. `findingObjectVersion` stays 1.
+
 ## 0.21.0: optional checkpoint claims, and an OpenTimestamps time anchor
 
 0.21.0 adds optional checkpoint claims and optional audit inputs. It

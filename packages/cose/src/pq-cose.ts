@@ -16,8 +16,13 @@ import {
   COSE_HDR_ALG,
   COSE_HDR_CONTENT_TYPE,
   COSE_HDR_KID,
+  CTY_BLINDED_RECEIPT,
   CTY_CHECKPOINT,
   CTY_RECEIPT,
+  COSE_HDR_SD_ALG,
+  COSE_HDR_TYP,
+  SD_ALG_SHA256,
+  SD_CWT_TYP,
   decodeCoseSign1,
   decodeProtectedHeader,
   encodeCoseSign1,
@@ -471,12 +476,21 @@ function profileProblem(
   if (mapGet(pqHeader, COSE_HDR_ALG) !== COSE_ALG_ML_DSA_87) {
     return "pq-alg";
   }
-  const expected = role === "receipt" ? CTY_RECEIPT : CTY_CHECKPOINT;
-  if (
-    mapGet(classicHeader, COSE_HDR_CONTENT_TYPE) !== expected ||
-    mapGet(pqHeader, COSE_HDR_CONTENT_TYPE) !== expected
-  ) {
+  const classicCt = mapGet(classicHeader, COSE_HDR_CONTENT_TYPE);
+  const expected =
+    role === "receipt"
+      ? classicCt === CTY_BLINDED_RECEIPT
+        ? CTY_BLINDED_RECEIPT
+        : CTY_RECEIPT
+      : CTY_CHECKPOINT;
+  if (classicCt !== expected || mapGet(pqHeader, COSE_HDR_CONTENT_TYPE) !== expected) {
     return "content-type";
+  }
+  if (
+    expected === CTY_BLINDED_RECEIPT &&
+    (mapGet(classicHeader, COSE_HDR_TYP) !== SD_CWT_TYP || mapGet(classicHeader, COSE_HDR_SD_ALG) !== SD_ALG_SHA256)
+  ) {
+    return "protected-label";
   }
   if (!bytesEqual(classicPayload, pqPayload)) {
     return "payload";
@@ -486,6 +500,7 @@ function profileProblem(
 }
 
 function labelProblem(header: CborMap, pq: boolean): string | null {
+  const blinded = mapGet(header, COSE_HDR_CONTENT_TYPE) === CTY_BLINDED_RECEIPT;
   let sawPair = false;
   for (const [key] of header.$map) {
     if (key === COSE_HDR_ALG || key === 2 || key === COSE_HDR_CONTENT_TYPE || key === COSE_HDR_KID) {
@@ -496,6 +511,9 @@ function labelProblem(header: CborMap, pq: boolean): string | null {
       if (!pq) {
         return "classic-pair-label";
       }
+      continue;
+    }
+    if (blinded && (key === COSE_HDR_TYP || key === COSE_HDR_SD_ALG)) {
       continue;
     }
     return "protected-label";

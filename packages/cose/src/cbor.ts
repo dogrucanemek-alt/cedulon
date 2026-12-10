@@ -7,9 +7,31 @@ export type CborVal =
   | string
   | Uint8Array
   | CborVal[]
-  | CborMap;
+  | CborMap
+  | CborSimple;
 
 export type CborMap = { readonly $map: Array<[CborVal, CborVal]> };
+
+/** CBOR simple value 32..255 (RFC 8949). simple(59) is SD-CWT `redacted_claim_keys`. */
+export type CborSimple = { readonly $simple: number };
+
+export function cborSimple(value: number): CborSimple {
+  if (!Number.isInteger(value) || value < 32 || value > 255) {
+    throw new Error("cbor-unsupported");
+  }
+  return { $simple: value };
+}
+
+export function isCborSimple(value: CborVal): value is CborSimple {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !ArrayBuffer.isView(value) &&
+    "$simple" in value &&
+    !("$map" in value)
+  );
+}
 
 export function cborMap(entries: Array<[CborVal, CborVal]>): CborMap {
   return { $map: entries };
@@ -88,6 +110,9 @@ function encodeParts(value: CborVal): Buffer[] {
       parts.push(e.key, e.val);
     }
     return parts;
+  }
+  if (isCborSimple(value)) {
+    return [Buffer.from([0xf8, value.$simple])];
   }
   const parts: Buffer[] = [head(MT_ARRAY, value.length)];
   for (const item of value) {
@@ -194,9 +219,15 @@ function readVal(r: Reader, depth: number): CborVal {
   if (ib === 0xf4) return false;
   if (ib === 0xf5) return true;
   if (ib === 0xf6) return null;
-  // Major 6 is tags; major 7 is floats and unassigned simple values. Read the
-  // length first and a 64-bit float's payload is treated as an integer, which
-  // threw cbor-too-large. Reject the type before touching the payload.
+  // simple values 32..255 (one extra byte). Floats, tags, and the short form
+  // of simple 0..31 stay refused: a float's payload must not be read as a length.
+  if (major === 7 && ai === 24) {
+    if (remaining(r) < 1) throw new Error("cbor-eof");
+    const simple = r.bytes[r.offset]!;
+    r.offset += 1;
+    if (simple < 32) throw new Error("cbor-non-deterministic");
+    return cborSimple(simple);
+  }
   if (major > MT_MAP) {
     throw new Error("cbor-unsupported");
   }
@@ -298,6 +329,13 @@ function readLength(r: Reader, ai: number): number {
 export function mapGet(map: CborMap, key: number | string): CborVal | undefined {
   for (const [k, v] of map.$map) {
     if (k === key) return v;
+  }
+  return undefined;
+}
+
+export function mapGetSimple(map: CborMap, simple: number): CborVal | undefined {
+  for (const [k, v] of map.$map) {
+    if (isCborSimple(k) && k.$simple === simple) return v;
   }
   return undefined;
 }

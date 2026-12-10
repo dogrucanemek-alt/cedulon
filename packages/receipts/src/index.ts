@@ -23,6 +23,9 @@ import {
   type PqSigner,
   type Signer,
 } from "@cedulon/cose";
+import { blindedIssuedOctets } from "./blinded.ts";
+
+export { blindedIssuedOctets };
 
 export { pemSigner, type Signer } from "@cedulon/cose";
 
@@ -578,7 +581,11 @@ export function verifyCounterSignature(signed: SignedReceipt, payeePublicKeyPem?
  */
 export function receiptHash(signed: SignedReceipt): string {
   if (signed.encoding === "cose" && signed.coseHex) {
-    return sha256Hex(Buffer.from(hexToBytes(signed.coseHex)));
+    const bytes = hexToBytes(signed.coseHex);
+    // A blinded presentation hashes to the issued SD-CWT. A classic receipt
+    // hashes its own bytes; blindedIssuedOctets returns null for that profile.
+    const issued = blindedIssuedOctets(bytes);
+    return sha256Hex(Buffer.from(issued ?? bytes));
   }
   return sha256Hex(canonical({ claims: signed.claims, signature: signed.signature }));
 }
@@ -753,3 +760,16 @@ export function verifyDisputeBundle(bundle: DisputeEvidenceBundle): boolean {
     bundle.receiptCanonical.length > 0
   );
 }
+
+export {
+  presentBlindedReceipt,
+  sdCwtRedactedClaimHash,
+  signBlindedReceipt,
+  signHybridBlindedReceipt,
+  verifyBlindedReceipt,
+  verifyHybridBlindedReceipt,
+  type BlindedReceipt,
+  type BlindedSignOptions,
+  type BlindedSpendClaims,
+  type BlindedVerifyResult,
+} from "./blinded.ts";

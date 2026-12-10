@@ -166,6 +166,15 @@ After `count-audience-exceeded` this tree appends
 finding object lists checks that were not run; it is omitted when empty.
 The published 0.21.0 packages still report 93 finding codes.
 
+After `timing-audience-exceeded` this tree appends `disclosure-absent`.
+It is a warning. A blinded receipt did not disclose a claim that one
+check reads, so that check was not run. The guarantee is conditional.
+It is not a pass and it is not a balanced result. The refusal names of
+the blinded profile (`missing-kbt`, `kbt-aud`, `kbt-cnf`,
+`disclosure-digest-mismatch`, `disclosure-structural`,
+`duplicate-disclosure`) are sign and verify names, not finding codes.
+`findingObjectVersion` stays 1. This tree's `FINDING_CODES` is 97.
+
 ## Unknown codes
 
 Carry-and-mark, not fail-closed on the code itself.

@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { FINDING_CODES, SPEND_PROFILE, audit, auditWindows, formatAudit, type AuditReport } from "@cedulon/audit";
+import { FINDING_CODES, SPEND_PROFILE, audit, auditWindows, formatAudit, formatWindows, type AuditReport } from "@cedulon/audit";
 import * as checkpointMod from "@cedulon/checkpoint";
 import {
   CHECKPOINT_CLAIM,
@@ -1374,5 +1374,124 @@ describe("notes and finding codes", () => {
     }
     assert.equal(FINDING_CODES.includes("identifier-scope-invalid" as (typeof FINDING_CODES)[number]), false);
     assert.equal(FINDING_CODES.includes("timing-audience-invalid" as (typeof FINDING_CODES)[number]), false);
+  });
+
+  it("names the open checkpoint's count, totals, and head when its chain segment cannot be authenticated", () => {
+    const keys = receipts.generateReceiptKeys();
+    const closedReceipt = spend(keys, { nonce: "closed----------", x402PaymentRef: "ref-closed" });
+    const openReceipt = spend(keys, {
+      nonce: "open------------",
+      x402PaymentRef: "ref-open",
+      timestampMs: T0 + 20_000,
+      prevReceiptHash: receiptHash(closedReceipt),
+    });
+    const closed = checkpointFor(keys, [closedReceipt], { timingAudience: "auditor" });
+    const open = checkpointFor(
+      keys,
+      [openReceipt],
+      { timingAudience: "public", prevCheckpointHash: TEST_HASH },
+      { start: T0 + 10_000, end: T0 + 30_000, epoch: 2, prev: checkpointHash(closed) },
+    );
+    const report = run({
+      keys,
+      receipts: [closedReceipt, openReceipt],
+      checkpoints: [closed, open],
+      rows: [row("ref-closed"), row("ref-open", { timestampMs: T0 + 20_000 })],
+      window: { start: T0, end: T0 + 30_000 },
+      verifierRole: "public",
+    });
+    const openWindow = `epoch-2:${checkpointHash(open)}`;
+    const skipped = (report.checksNotRun ?? []).filter((item) => item.window === openWindow);
+    for (const check of ["count", "totals", "checkpoint head"]) {
+      const item = skipped.find((row) => row.check === check);
+      assert.ok(item, check);
+      assert.equal(item.reason.includes("previous checkpoint is not in the set"), true);
+      assert.equal(item.reason === "pass", false);
+    }
+  });
+
+  it("withholds every receipt time when a withheld checkpoint's chain segment cannot be authenticated", () => {
+    const keys = receipts.generateReceiptKeys();
+    const firstReceipt = spend(keys, { nonce: "first-----------", x402PaymentRef: "ref-first" });
+    const hiddenReceipt = spend(keys, {
+      nonce: "hidden----------",
+      x402PaymentRef: "ref-hidden",
+      timestampMs: T0 + 20_000,
+      prevReceiptHash: receiptHash(firstReceipt),
+    });
+    const first = checkpointFor(keys, [firstReceipt], { timingAudience: "public" });
+    const withheld = checkpointFor(
+      keys,
+      [hiddenReceipt],
+      { timingAudience: "auditor", prevCheckpointHash: TEST_HASH },
+      { start: T0 + 10_000, end: T0 + 30_000, epoch: 2, prev: checkpointHash(first) },
+    );
+    const report = run({
+      keys,
+      receipts: [firstReceipt, hiddenReceipt],
+      checkpoints: [first, withheld],
+      rows: [row("ref-first"), row("ref-hidden", { timestampMs: T0 + 20_000 })],
+      window: { start: T0, end: T0 + 30_000 },
+      verifierRole: "public",
+    });
+    // Which records the withheld window covers cannot be told without its chain, so no receipt
+    // time may be used: the time checks are reported as not run for the whole audit.
+    const wholeAudit = (report.checksNotRun ?? []).filter((item) => item.window === undefined);
+    assert.ok(wholeAudit.length > 0, JSON.stringify(report.checksNotRun));
+  });
+
+  it("says conditional on the multi-window summary when a window's time checks did not run", () => {
+    const keys = receipts.generateReceiptKeys();
+    const rail = generateExtractKeys();
+    const start = T0;
+    const mid = T0 + 3_600_000;
+    const far = mid + 3_600_000;
+    const r0 = spend(keys, { nonce: "w0--------------", timestampMs: start + 1_800_000, x402PaymentRef: "x402-w0" });
+    const r1 = spend(keys, {
+      nonce: "w1--------------",
+      timestampMs: mid + 1_800_000,
+      x402PaymentRef: "x402-w1",
+      prevReceiptHash: receiptHash(r0),
+    });
+    const cp0 = checkpointFor(keys, [r0], { timingAudience: "parties" }, { start, end: mid });
+    const cp1 = checkpointFor(
+      keys,
+      [r1],
+      { timingAudience: "public" },
+      { start: mid, end: far, epoch: 2, prev: checkpointHash(cp0) },
+    );
+    const extract = (from: number, to: number, ref: string, ts: number) =>
+      signRailExtract(
+        {
+          accountId: "acct-1",
+          railId: "mock-rail",
+          windowStartMs: from,
+          windowEndMs: to,
+          settlements: [{ ref, amount: "1", currency: "USD", timestampMs: ts, beneficiary: "q" }],
+        },
+        rail.privateKeyPem,
+        rail.publicKeyPem,
+      );
+    const report = auditWindows({
+      trust: {
+        publicKeyPem: rail.publicKeyPem,
+        accountId: "acct-1",
+        railId: "mock-rail",
+        windowStartMs: start,
+        windowEndMs: far,
+      },
+      issuerTrust: { publicKeyPem: keys.publicKeyPem },
+      verifierRole: "public",
+      windows: [
+        { receipts: [r0], checkpoints: [cp0], extract: extract(start, mid, "x402-w0", start + 1_800_000) },
+        { receipts: [r1], checkpoints: [cp1], extract: extract(mid, far, "x402-w1", mid + 1_800_000) },
+      ],
+    });
+    assert.equal(report.summary.includes("conditional"), true);
+    assert.equal(report.summary.includes(TIME_REASON), true);
+    assert.equal(report.summary === "audit: balanced", false);
+    const printed = formatWindows(report);
+    assert.equal(printed.includes("result\tconditional findings=0\t"), true);
+    assert.equal(printed.includes(TIME_REASON), true);
   });
 });

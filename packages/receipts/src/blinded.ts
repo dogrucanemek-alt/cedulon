@@ -1,0 +1,564 @@
+/**
+ * Blinded spend receipt: an SD-CWT (draft-ietf-spice-sd-cwt-09, 30 Oct 2026)
+ * whose chain identity is the issued octets, not a presentation.
+ * The classic twelve-label receipt is a separate profile and is not produced here.
+ */
+import { createHash, createPublicKey, randomBytes, timingSafeEqual } from "node:crypto";
+import { AMOUNT_RE, hashClaimRefusal, isUintClaim } from "@cedulon/core";
+import {
+  COSE_ALG_ED25519,
+  COSE_HDR_ALG,
+  COSE_HDR_CONTENT_TYPE,
+  COSE_HDR_KCWT,
+  COSE_HDR_KID,
+  COSE_HDR_SD_ALG,
+  COSE_HDR_SD_CLAIMS,
+  COSE_HDR_TYP,
+  CTY_BLINDED_RECEIPT,
+  CTY_KBT,
+  KBT_TYP,
+  SD_ALG_SHA256,
+  SD_CWT_TYP,
+  asMap,
+  bytesToHex,
+  cborMap,
+  cborSimple,
+  decodeCbor,
+  decodeCoseSign1,
+  decodeCoseSign1AllowingUnprotected,
+  encodeCbor,
+  isCborMap,
+  kidFromPublicKeyPem,
+  mapGet,
+  mapGetSimple,
+  signCoseSign1WithHeader,
+  signPqCoseSign1,
+  toSpkiDer,
+  verifyCoseSign1,
+  verifyHybridEnvelope,
+  type CborMap,
+  type CborVal,
+  type HybridPolicy,
+  type HybridVerifyResult,
+  type PqSigner,
+  type Signer,
+} from "@cedulon/cose";
+
+const CWT_ISS = 1;
+const CWT_SUB = 2;
+const CWT_AUD = 3;
+const CWT_IAT = 6;
+const CWT_CTI = 7;
+const CWT_CNF = 8;
+/** draft-ietf-spice-sd-cwt-09 §4.1: redacted_claim_keys is simple value 59. */
+const REDACTED_CLAIM_KEYS = 59;
+/** draft §10: decoys are optional. Two hide how many claims were redacted. */
+const DECOY_COUNT = 2;
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+
+const CLAIM = {
+  payer: -70001,
+  payee: -70002,
+  amount: -70003,
+  currency: -70004,
+  policyHash: -70005,
+  manifestHash: -70006,
+  noManifest: -70007,
+  x402PaymentRef: -70008,
+  timestampMs: -70009,
+  nonce: -70010,
+  prevReceiptHash: -70011,
+  outcome: -70012,
+} as const;
+
+const REDACTABLE: Record<string, number> = {
+  payer: CLAIM.payer,
+  payee: CLAIM.payee,
+  amount: CLAIM.amount,
+  currency: CLAIM.currency,
+  x402PaymentRef: CLAIM.x402PaymentRef,
+};
+
+const REDACTABLE_KEYS = new Set<number>(Object.values(REDACTABLE));
+
+export type BlindedSpendClaims = {
+  payer: string;
+  payee: string;
+  amount: string;
+  currency: string;
+  policyHash: string;
+  manifestHash: string | null;
+  noManifest: boolean;
+  x402PaymentRef: string | null;
+  timestampMs: number;
+  nonce: string;
+  prevReceiptHash: string | null;
+  outcome: "settled" | "aborted";
+};
+
+export type BlindedSignOptions = {
+  /** Claim names that may be redacted. A structural name is refused. */
+  redactable?: readonly string[];
+  /** The issuer keeps no clear twelve-label copy. Asking for one is refused. */
+  retainClearCopy?: boolean;
+};
+
+export type BlindedReceipt = {
+  /** SD-CWT with an empty unprotected header. This byte string is the receipt. */
+  issued: Uint8Array;
+  /** Salted disclosures for the holder. Not part of the issued octets. */
+  disclosures: Uint8Array[];
+  /** Decoy disclosures. A verifier that is shown one learns no claim. */
+  decoys: Uint8Array[];
+  /** SHA-256 of `issued`. */
+  receiptHash: string;
+};
+
+export type BlindedVerifyResult =
+  | { ok: true; claims: BlindedSpendClaims; gaps: ReadonlySet<string> }
+  | { ok: false; code: string };
+
+/**
+ * SHA-256 of the CBOR encoding of the disclosure bstr, bstr head included.
+ * draft-ietf-spice-sd-cwt-09 §3.2, Figures 7 and 8.
+ */
+export function sdCwtRedactedClaimHash(disclosureInner: Uint8Array): Uint8Array {
+  return new Uint8Array(createHash("sha256").update(encodeCbor(disclosureInner)).digest());
+}
+
+/** Issued octets when `bytes` are a blinded presentation or SD-CWT; otherwise null. */
+export function blindedIssuedOctets(bytes: Uint8Array): Uint8Array | null {
+  try {
+    const msg = decodeCoseSign1AllowingUnprotected(bytes);
+    const header = decodeCbor(msg.protectedHeader);
+    if (!isCborMap(header)) return null;
+    const typ = mapGet(header, COSE_HDR_TYP);
+    const contentType = mapGet(header, COSE_HDR_CONTENT_TYPE);
+    if (typ === KBT_TYP || contentType === CTY_KBT) {
+      const kcwt = mapGet(header, COSE_HDR_KCWT);
+      if (!Array.isArray(kcwt) || kcwt.length !== 4) return null;
+      if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
+        return null;
+      }
+      return encodeCbor([kcwt[0], cborMap([]), kcwt[2], kcwt[3]]);
+    }
+    if (typ === SD_CWT_TYP || contentType === CTY_BLINDED_RECEIPT) {
+      if (msg.unprotected.$map.length === 0) return bytes;
+      return encodeCbor([msg.protectedHeader, cborMap([]), msg.payload, msg.signature]);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function assertText(value: unknown, name: string): void {
+  if (typeof value !== "string") throw new Error(`${name}-tstr`);
+}
+
+function assertSpendClaims(claims: BlindedSpendClaims): void {
+  assertText(claims.payer, "payer");
+  assertText(claims.payee, "payee");
+  assertText(claims.currency, "currency");
+  assertText(claims.nonce, "nonce");
+  if (claims.x402PaymentRef !== null) assertText(claims.x402PaymentRef, "x402PaymentRef");
+  if (claims.noManifest !== (claims.manifestHash === null)) {
+    throw new Error("noManifest flag must match missing manifestHash");
+  }
+  if (claims.outcome !== "settled" && claims.outcome !== "aborted") {
+    throw new Error("outcome must be settled or aborted");
+  }
+  if (claims.outcome === "settled" && claims.x402PaymentRef === null) {
+    throw new Error("settled receipt requires rail ref");
+  }
+  if (typeof claims.amount !== "string" || !AMOUNT_RE.test(claims.amount)) {
+    throw new Error("amount grammar");
+  }
+  if (Buffer.byteLength(claims.nonce, "utf8") < 16) throw new Error("nonce-too-short");
+  if (!isUintClaim(claims.timestampMs)) throw new Error("malformed-timestampMs");
+  const policy = hashClaimRefusal("policyHash", claims.policyHash);
+  if (policy) throw new Error(policy);
+  const manifest = hashClaimRefusal("manifestHash", claims.manifestHash, true);
+  if (manifest) throw new Error(manifest);
+  const prev = hashClaimRefusal("prevReceiptHash", claims.prevReceiptHash, true);
+  if (prev) throw new Error(prev);
+}
+
+function assertNotDerivable(claims: BlindedSpendClaims): void {
+  if (typeof claims.x402PaymentRef === "string" && claims.x402PaymentRef.includes(claims.nonce)) {
+    throw new Error("derivable-ref");
+  }
+}
+
+function selectedRedactable(options: BlindedSignOptions | undefined): string[] {
+  const names = options?.redactable ?? Object.keys(REDACTABLE);
+  for (const name of names) {
+    if (REDACTABLE[name] === undefined) throw new Error("redactable-structural");
+  }
+  return [...names];
+}
+
+/** Fresh 16-byte salt. draft §4.1 fixes the length; §6.1 requires 128 bits. */
+function freshSalt(used: Set<string>): Uint8Array {
+  for (;;) {
+    const salt = randomBytes(16);
+    const hex = Buffer.from(salt).toString("hex");
+    if (used.has(hex)) continue;
+    used.add(hex);
+    return salt;
+  }
+}
+
+function identity(prefix: string, pem: string): string {
+  const der = toSpkiDer(pem);
+  if (der === null) throw new Error("cnf-key");
+  return prefix + createHash("sha256").update(der).digest("hex");
+}
+
+function holderCoseKey(pem: string): CborMap {
+  const der = toSpkiDer(pem);
+  if (der === null || der.length !== ED25519_SPKI_PREFIX.length + 32) throw new Error("cnf-key");
+  if (!der.subarray(0, ED25519_SPKI_PREFIX.length).equals(ED25519_SPKI_PREFIX)) throw new Error("cnf-key");
+  const raw = new Uint8Array(der.subarray(ED25519_SPKI_PREFIX.length));
+  return cborMap([
+    [
+      1,
+      cborMap([
+        [1, 1],
+        [-1, 6],
+        [-2, raw],
+      ]),
+    ],
+  ]);
+}
+
+function pemFromCoseKey(key: CborVal): string | null {
+  if (!isCborMap(key)) return null;
+  if (mapGet(key, 1) !== 1 || mapGet(key, -1) !== 6) return null;
+  const raw = mapGet(key, -2);
+  if (!(raw instanceof Uint8Array) || raw.length !== 32) return null;
+  const der = Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(raw)]);
+  try {
+    return createPublicKey({ key: der, format: "der", type: "spki" }).export({ type: "spki", format: "pem" }).toString();
+  } catch {
+    return null;
+  }
+}
+
+function digestListed(list: CborVal, hash: Uint8Array): boolean {
+  if (!Array.isArray(list)) return false;
+  const want = Buffer.from(hash);
+  for (const item of list) {
+    if (!(item instanceof Uint8Array) || item.length !== want.length) continue;
+    if (timingSafeEqual(Buffer.from(item), want)) return true;
+  }
+  return false;
+}
+
+function claimValue(map: CborMap, label: number): CborVal | undefined {
+  return mapGet(map, label);
+}
+
+export function signBlindedReceipt(
+  claims: BlindedSpendClaims,
+  signer: Signer,
+  holderPublicKeyPem: string,
+  options?: BlindedSignOptions,
+): BlindedReceipt {
+  if (options?.retainClearCopy === true) throw new Error("blinded-clear-copy");
+  const redactable = selectedRedactable(options);
+  assertSpendClaims(claims);
+  assertNotDerivable(claims);
+  const used = new Set<string>();
+  const disclosures: Uint8Array[] = [];
+  const digests: Uint8Array[] = [];
+  for (const name of redactable) {
+    const label = REDACTABLE[name]!;
+    const value = claims[name as keyof BlindedSpendClaims] as CborVal;
+    const inner = encodeCbor([freshSalt(used), value, label]);
+    disclosures.push(inner);
+    digests.push(sdCwtRedactedClaimHash(inner));
+  }
+  const decoys: Uint8Array[] = [];
+  for (let i = 0; i < DECOY_COUNT; i += 1) {
+    const inner = encodeCbor([freshSalt(used)]);
+    decoys.push(inner);
+    digests.push(sdCwtRedactedClaimHash(inner));
+  }
+  digests.sort((a, b) => Buffer.compare(a, b));
+  const payload = encodeCbor(
+    cborMap([
+      [CLAIM.policyHash, claims.policyHash],
+      [CLAIM.manifestHash, claims.manifestHash],
+      [CLAIM.noManifest, claims.noManifest],
+      [CLAIM.timestampMs, claims.timestampMs],
+      [CLAIM.nonce, claims.nonce],
+      [CLAIM.prevReceiptHash, claims.prevReceiptHash],
+      [CLAIM.outcome, claims.outcome],
+      [CWT_ISS, identity("cedulon:issuer:", signer.publicKeyPem)],
+      [CWT_SUB, identity("cedulon:holder:", holderPublicKeyPem)],
+      [CWT_CNF, holderCoseKey(holderPublicKeyPem)],
+      [cborSimple(REDACTED_CLAIM_KEYS), digests],
+    ]),
+  );
+  const protectedHeader = encodeCbor(
+    cborMap([
+      [COSE_HDR_ALG, COSE_ALG_ED25519],
+      [COSE_HDR_CONTENT_TYPE, CTY_BLINDED_RECEIPT],
+      [COSE_HDR_KID, kidFromPublicKeyPem(signer.publicKeyPem)],
+      [COSE_HDR_TYP, SD_CWT_TYP],
+      [COSE_HDR_SD_ALG, SD_ALG_SHA256],
+    ]),
+  );
+  const issued = signCoseSign1WithHeader(payload, signer, protectedHeader);
+  return {
+    issued,
+    disclosures,
+    decoys,
+    receiptHash: createHash("sha256").update(issued).digest("hex"),
+  };
+}
+
+export function presentBlindedReceipt(
+  issued: Uint8Array,
+  disclosures: readonly Uint8Array[],
+  holder: Signer,
+  opts: { aud: string; iat?: number },
+): Uint8Array {
+  if (typeof opts.aud !== "string" || opts.aud.length === 0) throw new Error("kbt-aud");
+  const msg = decodeCoseSign1(issued);
+  const unprotected =
+    disclosures.length === 0
+      ? cborMap([])
+      : cborMap([[COSE_HDR_SD_CLAIMS, disclosures.map((item) => new Uint8Array(item))]]);
+  const presentation: CborVal[] = [msg.protectedHeader, unprotected, msg.payload, msg.signature];
+  const kbtClaims: Array<[CborVal, CborVal]> = [[CWT_AUD, opts.aud]];
+  if (opts.iat !== undefined) {
+    if (!isUintClaim(opts.iat)) throw new Error("kbt-time");
+    kbtClaims.push([CWT_IAT, opts.iat]);
+  } else {
+    kbtClaims.push([CWT_CTI, randomBytes(16)]);
+  }
+  const protectedHeader = encodeCbor(
+    cborMap([
+      [COSE_HDR_ALG, COSE_ALG_ED25519],
+      [COSE_HDR_CONTENT_TYPE, CTY_KBT],
+      [COSE_HDR_KID, kidFromPublicKeyPem(holder.publicKeyPem)],
+      [COSE_HDR_TYP, KBT_TYP],
+      [COSE_HDR_KCWT, presentation],
+    ]),
+  );
+  return signCoseSign1WithHeader(encodeCbor(cborMap(kbtClaims)), holder, protectedHeader);
+}
+
+function headerMap(bytes: Uint8Array): CborMap | null {
+  try {
+    const decoded = decodeCbor(bytes);
+    return isCborMap(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+export function verifyBlindedReceipt(
+  presentation: Uint8Array,
+  opts: { aud: string; pins: readonly string[] },
+): BlindedVerifyResult {
+  let outer;
+  try {
+    outer = decodeCoseSign1AllowingUnprotected(presentation);
+  } catch {
+    return { ok: false, code: "missing-kbt" };
+  }
+  const outerHeader = headerMap(outer.protectedHeader);
+  if (outerHeader === null) return { ok: false, code: "missing-kbt" };
+  const typ = mapGet(outerHeader, COSE_HDR_TYP);
+  const contentType = mapGet(outerHeader, COSE_HDR_CONTENT_TYPE);
+  if (typ !== KBT_TYP && contentType !== CTY_KBT) return { ok: false, code: "missing-kbt" };
+  const kcwt = mapGet(outerHeader, COSE_HDR_KCWT);
+  if (!Array.isArray(kcwt) || kcwt.length !== 4) return { ok: false, code: "missing-kbt" };
+  if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
+    return { ok: false, code: "missing-kbt" };
+  }
+  if (!isCborMap(kcwt[1])) return { ok: false, code: "missing-kbt" };
+  const issued = encodeCbor([kcwt[0], cborMap([]), kcwt[2], kcwt[3]]);
+  const pinOk = opts.pins.some((pin) => {
+    try {
+      return verifyCoseSign1(issued, pin, CTY_BLINDED_RECEIPT);
+    } catch {
+      return false;
+    }
+  });
+  if (!pinOk) return { ok: false, code: "issuer-signature" };
+
+  let payload: CborMap;
+  try {
+    payload = asMap(decodeCbor(kcwt[2]));
+  } catch {
+    return { ok: false, code: "issuer-signature" };
+  }
+  const innerHeader = headerMap(kcwt[0]);
+  if (
+    innerHeader === null ||
+    mapGet(innerHeader, COSE_HDR_TYP) !== SD_CWT_TYP ||
+    mapGet(innerHeader, COSE_HDR_SD_ALG) !== SD_ALG_SHA256 ||
+    mapGet(innerHeader, COSE_HDR_CONTENT_TYPE) !== CTY_BLINDED_RECEIPT
+  ) {
+    return { ok: false, code: "issuer-signature" };
+  }
+  const iss = claimValue(payload, CWT_ISS);
+  const sub = claimValue(payload, CWT_SUB);
+  if (typeof iss !== "string" || typeof sub !== "string") return { ok: false, code: "issuer-signature" };
+  const issMatches = opts.pins.some((pin) => {
+    try {
+      return identity("cedulon:issuer:", pin) === iss;
+    } catch {
+      return false;
+    }
+  });
+  if (!issMatches) return { ok: false, code: "issuer-signature" };
+
+  let kbtPayload: CborMap;
+  try {
+    kbtPayload = asMap(decodeCbor(outer.payload));
+  } catch {
+    return { ok: false, code: "kbt-claims" };
+  }
+  if (mapGet(kbtPayload, CWT_ISS) !== undefined || mapGet(kbtPayload, CWT_SUB) !== undefined) {
+    return { ok: false, code: "kbt-claims" };
+  }
+  if (mapGet(kbtPayload, CWT_AUD) !== opts.aud) return { ok: false, code: "kbt-aud" };
+  const hasIat = mapGet(kbtPayload, CWT_IAT) !== undefined;
+  const hasCti = mapGet(kbtPayload, CWT_CTI) !== undefined;
+  if (hasIat === hasCti) return { ok: false, code: "kbt-time" };
+  if (hasIat && !isUintClaim(mapGet(kbtPayload, CWT_IAT))) return { ok: false, code: "kbt-time" };
+  if (hasCti && !(mapGet(kbtPayload, CWT_CTI) instanceof Uint8Array)) return { ok: false, code: "kbt-time" };
+
+  const confirmation = mapGet(payload, CWT_CNF);
+  if (confirmation === undefined || !isCborMap(confirmation)) return { ok: false, code: "kbt-cnf" };
+  const coseKey = mapGet(confirmation, 1);
+  const holderPem = coseKey === undefined ? null : pemFromCoseKey(coseKey);
+  if (holderPem === null || !verifyCoseSign1(presentation, holderPem, CTY_KBT)) {
+    return { ok: false, code: "kbt-cnf" };
+  }
+
+  const digests = mapGetSimple(payload, REDACTED_CLAIM_KEYS);
+  if (!Array.isArray(digests)) return { ok: false, code: "issuer-signature" };
+  const sd = mapGet(kcwt[1], COSE_HDR_SD_CLAIMS);
+  const revealed = new Map<number, CborVal>();
+  if (sd !== undefined) {
+    if (!Array.isArray(sd) || sd.length === 0) return { ok: false, code: "sd-claims-empty" };
+    const seenDigest = new Set<string>();
+    const seenKey = new Set<number>();
+    for (const item of sd) {
+      if (!(item instanceof Uint8Array)) return { ok: false, code: "disclosure-digest-mismatch" };
+      const hash = sdCwtRedactedClaimHash(item);
+      const hex = bytesToHex(hash);
+      if (seenDigest.has(hex)) return { ok: false, code: "duplicate-disclosure" };
+      seenDigest.add(hex);
+      let decoded: CborVal;
+      try {
+        decoded = decodeCbor(item);
+      } catch {
+        return { ok: false, code: "disclosure-digest-mismatch" };
+      }
+      if (!Array.isArray(decoded)) return { ok: false, code: "disclosure-digest-mismatch" };
+      if (decoded.length === 1) {
+        if (!digestListed(digests, hash)) return { ok: false, code: "disclosure-digest-mismatch" };
+        continue;
+      }
+      if (decoded.length !== 3 || typeof decoded[2] !== "number") {
+        return { ok: false, code: "disclosure-digest-mismatch" };
+      }
+      if (!REDACTABLE_KEYS.has(decoded[2])) return { ok: false, code: "disclosure-structural" };
+      if (seenKey.has(decoded[2])) return { ok: false, code: "duplicate-disclosure" };
+      seenKey.add(decoded[2]);
+      if (!digestListed(digests, hash)) return { ok: false, code: "disclosure-digest-mismatch" };
+      revealed.set(decoded[2], decoded[1]);
+    }
+  }
+
+  const textOrNull = (label: number): string | null | undefined => {
+    const value = claimValue(payload, label);
+    if (value === null || typeof value === "string") return value;
+    return undefined;
+  };
+  const policyHash = textOrNull(CLAIM.policyHash);
+  const manifestHash = textOrNull(CLAIM.manifestHash);
+  const nonce = textOrNull(CLAIM.nonce);
+  const prev = textOrNull(CLAIM.prevReceiptHash);
+  const outcome = textOrNull(CLAIM.outcome);
+  const noManifest = claimValue(payload, CLAIM.noManifest);
+  const timestampMs = claimValue(payload, CLAIM.timestampMs);
+  if (
+    typeof policyHash !== "string" ||
+    (manifestHash !== null && typeof manifestHash !== "string") ||
+    typeof nonce !== "string" ||
+    (prev !== null && typeof prev !== "string") ||
+    (outcome !== "settled" && outcome !== "aborted") ||
+    typeof noManifest !== "boolean" ||
+    typeof timestampMs !== "number"
+  ) {
+    return { ok: false, code: "issuer-signature" };
+  }
+  const rebuilt: Partial<BlindedSpendClaims> = {
+    policyHash,
+    manifestHash,
+    noManifest,
+    timestampMs,
+    nonce,
+    prevReceiptHash: prev,
+    outcome,
+  };
+  const gaps = new Set<string>();
+  for (const [name, label] of Object.entries(REDACTABLE)) {
+    if (!revealed.has(label)) {
+      gaps.add(name);
+      continue;
+    }
+    const value = revealed.get(label);
+    if (name === "x402PaymentRef") {
+      if (value !== null && typeof value !== "string") return { ok: false, code: "disclosure-digest-mismatch" };
+      rebuilt.x402PaymentRef = value as string | null;
+      continue;
+    }
+    if (typeof value !== "string") return { ok: false, code: "disclosure-digest-mismatch" };
+    if (name === "payer") rebuilt.payer = value;
+    else if (name === "payee") rebuilt.payee = value;
+    else if (name === "amount") rebuilt.amount = value;
+    else if (name === "currency") rebuilt.currency = value;
+  }
+  return { ok: true, claims: rebuilt as BlindedSpendClaims, gaps };
+}
+
+export function signHybridBlindedReceipt(
+  claims: BlindedSpendClaims,
+  signer: Signer,
+  holderPublicKeyPem: string,
+  pqSigner: PqSigner,
+  options?: BlindedSignOptions,
+): BlindedReceipt & { pqCoseHex: string } {
+  const signed = signBlindedReceipt(claims, signer, holderPublicKeyPem, options);
+  const pq = signPqCoseSign1(signed.issued, pqSigner, CTY_BLINDED_RECEIPT);
+  return { ...signed, pqCoseHex: bytesToHex(pq) };
+}
+
+export function verifyHybridBlindedReceipt(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
+  return verifyHybridEnvelope(evidence, policy, "receipt", (payload) => {
+    try {
+      const map = asMap(decodeCbor(payload));
+      if (!isCborMap(mapGet(map, CWT_CNF) as CborVal)) {
+        return { ok: false, code: "pq-suite-mismatch", detail: "cnf" };
+      }
+      if (typeof mapGet(map, CWT_ISS) !== "string" || typeof mapGet(map, CWT_SUB) !== "string") {
+        return { ok: false, code: "pq-suite-mismatch", detail: "iss" };
+      }
+      if (mapGet(map, CLAIM.payer) !== undefined || mapGet(map, CLAIM.amount) !== undefined) {
+        return { ok: false, code: "pq-suite-mismatch", detail: "clear-copy" };
+      }
+      return null;
+    } catch {
+      return { ok: false, code: "pq-suite-mismatch", detail: "payload" };
+    }
+  });
+}

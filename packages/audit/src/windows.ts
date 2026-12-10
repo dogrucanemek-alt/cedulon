@@ -47,7 +47,7 @@ export type WindowTimeAnchorNotes = {
 export type WindowsDeps = {
   auditDetailed: (input: AuditInput) => WindowDetail;
   guarantee: (warnings: Finding[], hard: Finding[]) => AuditReport["guarantee"];
-  summary: (hard: Finding[], words: ProfileWords, rowWithoutRecord: string) => string;
+  summary: (hard: Finding[], words: ProfileWords, rowWithoutRecord: string, timeReason?: string) => string;
   defaultProfile: { words: ProfileWords; codes: { rowWithoutRecord: string } };
   /** Same grouping as one window's audit, including the shared-ref skip. */
   nonceClashes: (receipts: SignedReceipt[]) => Finding[];
@@ -231,6 +231,7 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
       trust: trustForWindow(input.trust, extract, tilingOk),
       disputePeriodMs: input.disputePeriodMs,
       verifierRole: input.verifierRole,
+      ...(input.presentationAudience !== undefined ? { presentationAudience: input.presentationAudience } : {}),
       requireRetention: input.requireRetention,
       requireCountAudience: input.requireCountAudience,
       requireIdentifierScope: input.requireIdentifierScope,
@@ -382,10 +383,20 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
   return {
     ok: windows.every((r) => r.ok) && findings.length === 0,
     guarantee: deps.guarantee(warnings, hard),
-    summary: deps.summary(hard, profile.words, profile.codes.rowWithoutRecord),
+    summary: deps.summary(hard, profile.words, profile.codes.rowWithoutRecord, windowsTimeReason(windows)),
     windows,
     findings,
     warnings: runWarnings,
     resolved,
   };
+}
+
+function windowsTimeReason(windows: AuditReport[]): string | undefined {
+  for (const report of windows) {
+    const hit = report.checksNotRun?.find(
+      (item) => item.check === "window" || item.check === "decision window, count, totals",
+    );
+    if (hit) return hit.reason;
+  }
+  return undefined;
 }
