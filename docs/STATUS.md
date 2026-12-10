@@ -92,6 +92,17 @@ the 0.19.0 and 0.20.0 paragraphs below, were prepared and never published, so
 until 1.8.0 the `latest` launchers on npm were 1.5.0, which depend on
 `^0.18.0`.
 
+Prepared in this tree after the published 0.21.0 packages, and not in
+those npm packages: an OpenTimestamps proof may be supplied for a
+presented extract as `extractAnchors`, with `otsProofHex` and
+`requireExtractAnchor`. The proof commits to SHA-256 of the RFC 8785
+encoding of the body, the signature and the carried key's
+SubjectPublicKeyInfo, not to the body alone. The window end is the
+signed `windowEndMs`. The same `time-anchor-*` codes name the extract
+by account, rail and window. More than 256 such anchors is
+`audit-too-large` on `extractAnchors`. An audit that does not pass
+these options is unchanged. `FINDING_CODES` stays 93.
+
 `0.20.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `76dffd5`, and it is what an
 installed package answered until 0.21.0. Measured from the published packages rather

@@ -60,8 +60,8 @@ export type WindowsDeps = {
   issuerPinUsable: (issuerTrust: AuditInput["issuerTrust"]) => boolean;
   /**
    * The same anchor rules as a single-window audit, over every checkpoint
-   * in the run. Empty when the caller passed no anchor input and did not
-   * set requireTimeAnchor.
+   * in the run, and over each window's extract when an extract anchor was
+   * asked for. Empty when the caller passed none of those inputs.
    */
   timeAnchors: (input: WindowsInput) => WindowTimeAnchorNotes;
 };
@@ -323,8 +323,9 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
     }
   });
 
-  // Same time-anchor rules as one window, over every checkpoint in the run.
-  // Absent input leaves each report object untouched.
+  // Same time-anchor rules as one window, over every checkpoint in the run
+  // and, when asked, over each window's extract. Absent input leaves each
+  // report object untouched.
   const anchorNotes = deps.timeAnchors(input);
   if (anchorNotes.findings.length > 0 || anchorNotes.warnings.length > 0) {
     const profile = input.profile ?? deps.defaultProfile;

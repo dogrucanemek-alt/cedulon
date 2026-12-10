@@ -42,6 +42,18 @@ is `time-anchor-missing`, and that warning names the checkpoint's epoch.
 An anchor that matches no checkpoint in the run is
 `time-anchor-digest-mismatch`. With neither input set, the run is unchanged.
 
+`extractAnchors` is the same kind of input for presented extracts,
+including a neighbour extract used at a boundary. The proof is again
+`otsProofHex`. It commits to SHA-256 of the anchored extract octets
+(the body, the signature and the carried key together), and the window
+end is that extract's signed `windowEndMs`. More than 256 such anchors
+is `audit-too-large` on `extractAnchors`. `requireExtractAnchor: true`
+warns `time-anchor-missing` for each presented extract without a proof,
+and that warning names the extract's account, rail and window. One
+anchor does not cover another extract. On a window run each window's
+extract is named once. With neither extract option set, the report is
+unchanged.
+
 ```ts
 import { checkPresentedForm, presentedInRange } from "@cedulon/audit";
 

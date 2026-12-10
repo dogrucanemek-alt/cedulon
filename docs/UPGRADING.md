@@ -4,6 +4,37 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## Prepared after 0.21.0: an OpenTimestamps anchor for a signed extract
+
+This section is not a published release. The packages on npm at 0.21.0
+do not include it.
+
+`anchoredExtractOctets` and `verifyExtractTimeAnchor`, in
+`@cedulon/checkpoint`, build and check an OpenTimestamps proof for a
+presented extract. The anchored octets are the UTF-8 of the RFC 8785
+encoding of `{ "body", "signature", "spki" }`: the scoped body as
+received, the signature string as received, and the base64 of the
+carried key's SubjectPublicKeyInfo DER. The proof commits to SHA-256 of
+those octets. A proof over the body alone does not match.
+
+`audit` and `auditWindows` take `extractAnchors` as one object or a
+list. The proof is `otsProofHex`, lowercase hex with the same grammar
+as `timeAnchor`. `hex-odd`, `hex-not-lowercase` and `hex-not-hex` are
+`presented-object-malformed` on `time-anchor`. More than 256 anchors
+throws `audit-too-large` on `extractAnchors`. The window end compared
+with the block time is the signed `windowEndMs` of the extract the
+proof digest matches. `endMs` on the anchor object does not replace
+that claim; a different value is `time-anchor-endms-mismatch`. An
+anchor whose digest matches no presented extract is
+`time-anchor-digest-mismatch`. `requireExtractAnchor` true warns
+`time-anchor-missing` for each presented extract that has no proof, and
+that warning names the extract's account, rail and window. One anchor
+does not cover another extract. A neighbour extract used for a boundary
+decision is in that set. On `auditWindows` each window's extract is
+named once. These checks reuse the existing `time-anchor-*` codes.
+`FINDING_CODES` stays 93. An audit that passes neither new option
+produces the same report as before.
+
 ## 0.21.0: optional checkpoint claims, and an OpenTimestamps time anchor
 
 0.21.0 adds optional checkpoint claims and optional audit inputs. It

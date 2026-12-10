@@ -1,4 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { canonical } from "@cedulon/core";
+import { toSpkiDer } from "@cedulon/cose";
 
 /**
  * Offline OpenTimestamps check for a checkpoint.
@@ -366,6 +368,7 @@ function timeOnHeader(
   endMs: number | undefined,
   maxLagMs: number | undefined,
   blockTimeToleranceMs: number | undefined,
+  endLabel: string,
 ): TimeAnchorResult {
   const blockHeaderTime = header.readUInt32LE(68);
   const where = { height, blockHeaderTime, blockHash };
@@ -387,11 +390,11 @@ function timeOnHeader(
   }
   const blockTimeMs = blockHeaderTime * 1000;
   if (blockTimeMs < endMs - tolerance) {
-    const detail = `Bitcoin block ${height} time ${blockHeaderTime} is earlier than checkpoint end ${endMs} by more than the ${tolerance} ms block-time tolerance`;
+    const detail = `Bitcoin block ${height} time ${blockHeaderTime} is earlier than ${endLabel} ${endMs} by more than the ${tolerance} ms block-time tolerance`;
     return failure("time-anchor-before-window-end", detail, where);
   }
   if (blockTimeMs < endMs) {
-    const detail = `Bitcoin block ${height} time ${blockHeaderTime} is earlier than checkpoint end ${endMs}, inside the ${tolerance} ms block-time tolerance`;
+    const detail = `Bitcoin block ${height} time ${blockHeaderTime} is earlier than ${endLabel} ${endMs}, inside the ${tolerance} ms block-time tolerance`;
     return {
       status: "anchored",
       height,
@@ -402,7 +405,7 @@ function timeOnHeader(
     };
   }
   if (blockTimeMs > endMs + lag) {
-    const detail = `Bitcoin block ${height} time ${blockHeaderTime} is later than checkpoint end ${endMs} by more than ${lag} ms`;
+    const detail = `Bitcoin block ${height} time ${blockHeaderTime} is later than ${endLabel} ${endMs} by more than ${lag} ms`;
     return {
       status: "anchored",
       height,
@@ -443,6 +446,7 @@ function verifyBitcoin(
   maxLagMs: number | undefined,
   blockTimeToleranceMs: number | undefined,
   allowTestNetworkDifficulty: boolean | undefined,
+  endLabel: string,
 ): TimeAnchorResult {
   const hex = lookupHeader(headers, att.height);
   if (hex === undefined) {
@@ -486,6 +490,7 @@ function verifyBitcoin(
     endMs,
     maxLagMs,
     blockTimeToleranceMs,
+    endLabel,
   );
   return easy ? withTestNetwork(timed, att.height) : timed;
 }
@@ -572,6 +577,73 @@ export function readOtsFileDigest(
   return { ok: true, digest: proof.slice(at, at + 32) };
 }
 
+type ParsedAnchorOptions = {
+  mismatchDetail: string;
+  absentDetail: string;
+  endMs: number | undefined;
+  /** Phrase the time rule uses for the window end. Checkpoints say "checkpoint end". */
+  endLabel: string;
+  pinnedBitcoinHeaders?: PinnedBitcoinHeaders;
+  maxLagMs?: number;
+  blockTimeToleranceMs?: number;
+  allowTestNetworkDifficulty?: boolean;
+};
+
+function attestParsedProof(
+  parsed: ParsedProof,
+  subject: Uint8Array | undefined,
+  options: ParsedAnchorOptions,
+): TimeAnchorResult {
+  if (!(subject instanceof Uint8Array)) {
+    return failure("time-anchor-digest-mismatch", options.absentDetail);
+  }
+  const got = createHash("sha256").update(subject).digest();
+  if (!sameBytes(got, parsed.fileDigest)) {
+    return failure("time-anchor-digest-mismatch", options.mismatchDetail);
+  }
+  const bitcoin = parsed.attestations.filter((a): a is Extract<Collected, { kind: "bitcoin" }> => a.kind === "bitcoin");
+  if (bitcoin.length === 0) {
+    const pending = parsed.attestations.filter((a) => a.kind === "pending");
+    if (pending.length > 0) {
+      return {
+        status: "pending",
+        code: "time-anchor-pending",
+        severity: "warn",
+        detail: "OpenTimestamps proof has only calendar attestations, so Bitcoin has not confirmed it",
+        findings: [],
+        warnings: [
+          notice(
+            "time-anchor-pending",
+            "OpenTimestamps proof has only calendar attestations, so Bitcoin has not confirmed it",
+            "warn",
+          ),
+        ],
+      };
+    }
+    const unknown = parsed.attestations.find((a) => a.kind === "unknown");
+    if (unknown && unknown.kind === "unknown") {
+      return failure(
+        "time-anchor-unknown-attestation",
+        `OpenTimestamps proof attestation ${unknown.tag} is not a Bitcoin or calendar attestation`,
+      );
+    }
+    return failure("time-anchor-malformed", "OpenTimestamps proof carries no attestation");
+  }
+  return chooseBitcoin(
+    bitcoin.map((att) =>
+      verifyBitcoin(
+        att,
+        options.pinnedBitcoinHeaders,
+        options.endMs,
+        options.maxLagMs,
+        options.blockTimeToleranceMs,
+        options.allowTestNetworkDifficulty,
+        options.endLabel,
+      ),
+    ),
+  );
+}
+
 export function verifyCheckpointTimeAnchor(input: VerifyCheckpointTimeAnchorInput): TimeAnchorResult {
   const proof = input.otsProofBytes;
   if (!(proof instanceof Uint8Array) || proof.length === 0) {
@@ -588,60 +660,109 @@ export function verifyCheckpointTimeAnchor(input: VerifyCheckpointTimeAnchorInpu
   }
   try {
     const parsed = parseProof(Buffer.from(proof));
-    const bytes = input.checkpointCoseBytes;
-    if (!(bytes instanceof Uint8Array)) {
-      return failure(
-        "time-anchor-digest-mismatch",
-        "no checkpoint bytes were supplied to compare with the proof digest",
-      );
-    }
-    const got = createHash("sha256").update(bytes).digest();
-    if (!sameBytes(got, parsed.fileDigest)) {
-      return failure(
-        "time-anchor-digest-mismatch",
-        "OpenTimestamps file digest does not equal SHA-256 of the checkpoint COSE_Sign1 bytes",
-      );
-    }
-    const bitcoin = parsed.attestations.filter((a): a is Extract<Collected, { kind: "bitcoin" }> => a.kind === "bitcoin");
-    if (bitcoin.length === 0) {
-      const pending = parsed.attestations.filter((a) => a.kind === "pending");
-      if (pending.length > 0) {
-        return {
-          status: "pending",
-          code: "time-anchor-pending",
-          severity: "warn",
-          detail: "OpenTimestamps proof has only calendar attestations, so Bitcoin has not confirmed it",
-          findings: [],
-          warnings: [
-            notice(
-              "time-anchor-pending",
-              "OpenTimestamps proof has only calendar attestations, so Bitcoin has not confirmed it",
-              "warn",
-            ),
-          ],
-        };
-      }
-      const unknown = parsed.attestations.find((a) => a.kind === "unknown");
-      if (unknown && unknown.kind === "unknown") {
-        return failure(
-          "time-anchor-unknown-attestation",
-          `OpenTimestamps proof attestation ${unknown.tag} is not a Bitcoin or calendar attestation`,
-        );
-      }
-      return failure("time-anchor-malformed", "OpenTimestamps proof carries no attestation");
-    }
-    return chooseBitcoin(
-      bitcoin.map((att) =>
-        verifyBitcoin(
-          att,
-          input.pinnedBitcoinHeaders,
-          input.endMs,
-          input.maxLagMs,
-          input.blockTimeToleranceMs,
-          input.allowTestNetworkDifficulty,
-        ),
-      ),
+    return attestParsedProof(parsed, input.checkpointCoseBytes, {
+      mismatchDetail: "OpenTimestamps file digest does not equal SHA-256 of the checkpoint COSE_Sign1 bytes",
+      absentDetail: "no checkpoint bytes were supplied to compare with the proof digest",
+      endMs: input.endMs,
+      endLabel: "checkpoint end",
+      pinnedBitcoinHeaders: input.pinnedBitcoinHeaders,
+      maxLagMs: input.maxLagMs,
+      blockTimeToleranceMs: input.blockTimeToleranceMs,
+      allowTestNetworkDifficulty: input.allowTestNetworkDifficulty,
+    });
+  } catch (err) {
+    if (err instanceof OtsRefuse) return failure(err.code, err.message);
+    throw err;
+  }
+}
+
+/**
+ * A presented extract: the scoped body as received, the signature beside it,
+ * and the carried public key. The anchor does not re-encode the signature.
+ */
+export type ExtractAnchorSource = {
+  body?: unknown;
+  signature?: unknown;
+  publicKeyPem?: unknown;
+};
+
+export type VerifyExtractTimeAnchorOptions = {
+  pinnedBitcoinHeaders?: PinnedBitcoinHeaders;
+  maxLagMs?: number;
+  blockTimeToleranceMs?: number;
+  allowTestNetworkDifficulty?: boolean;
+};
+
+/**
+ * UTF-8 of the RFC 8785 encoding of `{ body, signature, spki }`.
+ *
+ * `body` is the scoped body as received. `signature` is the signature string
+ * as received. `spki` is the base64 of the carried key's SubjectPublicKeyInfo
+ * DER. Null when those three cannot be formed. The OpenTimestamps proof
+ * commits to SHA-256 of these octets, not to the body alone.
+ */
+export function anchoredExtractOctets(extract: ExtractAnchorSource): Uint8Array | null {
+  if (extract === null || typeof extract !== "object") return null;
+  if (typeof extract.signature !== "string") return null;
+  if (typeof extract.publicKeyPem !== "string") return null;
+  const der = toSpkiDer(extract.publicKeyPem);
+  if (der === null) return null;
+  try {
+    const text = canonical({
+      body: extract.body,
+      signature: extract.signature,
+      spki: der.toString("base64"),
+    });
+    return Buffer.from(text, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function extractWindowEndMs(extract: ExtractAnchorSource): number | undefined {
+  const body = extract.body;
+  if (body === null || typeof body !== "object") return undefined;
+  const end = (body as { windowEndMs?: unknown }).windowEndMs;
+  return typeof end === "number" ? end : undefined;
+}
+
+/**
+ * The checkpoint check, over the anchored extract octets.
+ *
+ * The window end is the extract's signed `windowEndMs`. Parsing, the pinned
+ * header check, and the result codes are the ones `verifyCheckpointTimeAnchor`
+ * uses. The size bound runs on the caller's proof length before those bytes
+ * are copied.
+ */
+export function verifyExtractTimeAnchor(
+  extract: ExtractAnchorSource,
+  otsProofBytes?: Uint8Array,
+  options: VerifyExtractTimeAnchorOptions = {},
+): TimeAnchorResult {
+  const proof = otsProofBytes;
+  if (!(proof instanceof Uint8Array) || proof.length === 0) {
+    return warning("time-anchor-missing", "no OpenTimestamps proof was supplied");
+  }
+  if (proof.length > OTS_MAX_PROOF_BYTES) {
+    return failure(
+      "time-anchor-proof-too-large",
+      `OpenTimestamps proof is ${proof.length} bytes, above ${OTS_MAX_PROOF_BYTES}`,
     );
+  }
+  try {
+    const parsed = parseProof(Buffer.from(proof));
+    const octets = anchoredExtractOctets(extract);
+    return attestParsedProof(parsed, octets ?? undefined, {
+      mismatchDetail: "OpenTimestamps file digest does not equal SHA-256 of the anchored extract octets",
+      absentDetail:
+        "anchored extract octets could not be formed from the presented body, signature and carried key",
+      endMs: extractWindowEndMs(extract),
+      endLabel: "extract window end",
+      pinnedBitcoinHeaders: options.pinnedBitcoinHeaders,
+      maxLagMs: options.maxLagMs,
+      blockTimeToleranceMs: options.blockTimeToleranceMs,
+      allowTestNetworkDifficulty: options.allowTestNetworkDifficulty,
+    });
   } catch (err) {
     if (err instanceof OtsRefuse) return failure(err.code, err.message);
     throw err;

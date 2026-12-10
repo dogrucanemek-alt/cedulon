@@ -172,3 +172,14 @@ The window end is the signed `endMs` of the checkpoint the proof digest
 matches. A caller-supplied `endMs` does not replace it. A supplied value that
 is not that signed claim is `time-anchor-endms-mismatch`. An anchor whose
 digest matches no presented checkpoint is `time-anchor-digest-mismatch`.
+
+`anchoredExtractOctets` is the UTF-8 of the RFC 8785 encoding of the
+extract's body, its signature and the base64 SubjectPublicKeyInfo of
+the carried key. `verifyExtractTimeAnchor` checks an OpenTimestamps
+proof of SHA-256 of those octets. It uses the same parsing, the same
+pinned-header check and the same result codes. The window end is the
+extract's signed `windowEndMs`, and the time-rule detail says
+`extract window end`. The anchor shows that those octets existed by
+the block time. It does not show when the rail signed the extract, and
+it does not show that the rows are complete. The size bound still runs
+on the caller's proof length before those bytes are copied.

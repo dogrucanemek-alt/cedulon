@@ -25,11 +25,13 @@ import {
   validInclusionProof,
   OTS_FILE_DIGEST_PREFIX,
   OTS_MAX_PROOF_BYTES,
+  anchoredExtractOctets,
   readOtsFileDigest,
   reviewCheckpointRetention,
   verifyCheckpoint,
   verifyCheckpointTimeAnchor,
   verifyCheckpointUnderPin,
+  verifyExtractTimeAnchor,
   verifyInclusionEnvelope,
   type CountAudience,
   type InclusionProof,
@@ -1945,6 +1947,23 @@ export type AuditInput = {
    */
   requireTimeAnchor?: boolean;
   /**
+   * OpenTimestamps proofs for the presented extracts, including a neighbour
+   * extract used for a boundary decision. One object covers one extract; a
+   * list covers one extract each. The proof is `otsProofHex`, the same
+   * lowercase hex grammar as `timeAnchor`. The digest is SHA-256 of the
+   * anchored extract octets (body, signature and carried key together), not
+   * of the body alone. The window end is that extract's signed `windowEndMs`.
+   * `endMs` on this object does not replace that claim.
+   */
+  extractAnchors?: AuditTimeAnchorInput | readonly AuditTimeAnchorInput[];
+  /**
+   * When true, every presented extract needs its own proof. Each one without
+   * a proof carries `time-anchor-missing`, and the warning names that
+   * extract's account, rail and window. One anchor does not cover another
+   * extract. That is a warning, so the guarantee is conditional.
+   */
+  requireExtractAnchor?: boolean;
+  /**
    * Dispute period the verifier requires, in milliseconds. No default.
    * The retention rule uses the greater of this and the issuer's signed
    * `disputePeriodMs`. A value that is not a non-negative safe integer is
@@ -2100,6 +2119,7 @@ function assertAuditBounds(input: AuditInput): void {
     throwAuditTooLarge("inclusions", input.inclusionReceipts?.length ?? 0, AUDIT_MAX_INCLUSIONS);
   }
   assertTimeAnchorBound(input.timeAnchor);
+  assertExtractAnchorBound(input.extractAnchors);
 }
 
 function timeAnchorCount(raw: AuditInput["timeAnchor"]): number {
@@ -2111,6 +2131,12 @@ function timeAnchorCount(raw: AuditInput["timeAnchor"]): number {
 function assertTimeAnchorBound(raw: AuditInput["timeAnchor"]): void {
   const count = timeAnchorCount(raw);
   if (count > AUDIT_MAX_CHECKPOINTS) throwAuditTooLarge("timeAnchors", count, AUDIT_MAX_CHECKPOINTS);
+}
+
+/** Same cap and the same hex object as `timeAnchors`. The axis name is the input. */
+function assertExtractAnchorBound(raw: AuditInput["extractAnchors"]): void {
+  const count = timeAnchorCount(raw);
+  if (count > AUDIT_MAX_CHECKPOINTS) throwAuditTooLarge("extractAnchors", count, AUDIT_MAX_CHECKPOINTS);
 }
 
 function pushHashRefusal(
@@ -3444,6 +3470,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   applyRetentionAudience(input, retentionCheckpoints, findings, warnings);
 
   applyCheckpointTimeAnchor(input, findings, warnings);
+  applyExtractTimeAnchor(input, findings, warnings);
 
   for (const f of findings.filter((item) => item.severity === "warn")) {
     warnings.push(f);
@@ -3730,12 +3757,237 @@ function applyCheckpointTimeAnchor(input: AuditInput, findings: Finding[], warni
   for (const note of notes.warnings) warnings.push(note.finding);
 }
 
+type ExtractAnchorSlot = {
+  window: number;
+  extract: PresentedExtract;
+  id: string;
+  account: string;
+  rail: string;
+  windowStartMs: number;
+  windowEndMs: number;
+};
+
+function makeExtractSlot(extract: PresentedExtract, window: number, pop: Population): ExtractAnchorSlot {
+  let account = "";
+  let rail = "";
+  let windowStartMs = Number.NaN;
+  let windowEndMs = Number.NaN;
+  try {
+    const namedAccount = extractAccountId(extract, pop);
+    const namedRail = extractRailId(extract, pop);
+    if (typeof namedAccount === "string") account = namedAccount;
+    if (typeof namedRail === "string") rail = namedRail;
+    const start = extract.body?.windowStartMs;
+    const end = extract.body?.windowEndMs;
+    if (typeof start === "number") windowStartMs = start;
+    if (typeof end === "number") windowEndMs = end;
+  } catch {
+    // A body that is not the scoped object has no account, rail or window to read.
+  }
+  return {
+    window,
+    extract,
+    account,
+    rail,
+    windowStartMs,
+    windowEndMs,
+    id: `extract:${account}:${rail}:${windowStartMs}..${windowEndMs}`,
+  };
+}
+
+function presentedExtractSlots(input: AuditInput): ExtractAnchorSlot[] {
+  const pop = populationOf(input.profile);
+  const slots: ExtractAnchorSlot[] = [];
+  const push = (extract: PresentedExtract | undefined) => {
+    if (!extract || typeof extract !== "object") return;
+    slots.push(makeExtractSlot(extract, 0, pop));
+  };
+  push(input.extract);
+  push(input.previousExtract);
+  push(input.nextExtract);
+  return slots;
+}
+
+function missingExtractAnchor(slot: ExtractAnchorSlot): Finding {
+  return {
+    code: "time-anchor-missing",
+    id: slot.id,
+    severity: "warn",
+    detail: `no OpenTimestamps proof was supplied for extract account ${slot.account} rail ${slot.rail} window ${slot.windowStartMs}..${slot.windowEndMs}, so there is no evidence of when the extract existed that the rail does not control, and the completeness guarantee is conditional`,
+  };
+}
+
+const NO_EXTRACT_ANCHOR_DETAIL =
+  "no OpenTimestamps proof was supplied, so there is no evidence of when an extract existed that the rail does not control, and the completeness guarantee is conditional";
+
+/**
+ * Absent proof and no `requireExtractAnchor`: no notes.
+ *
+ * The window end is the signed `windowEndMs` of the extract the proof digest
+ * matches. A caller-supplied `endMs` is not that end. An anchor whose digest
+ * matches no presented extract is `time-anchor-digest-mismatch`. One proof
+ * covers only the extracts whose anchored octets hash to it.
+ */
+function collectExtractAnchorNotes(
+  raw: AuditInput["extractAnchors"],
+  requireExtractAnchor: boolean | undefined,
+  slots: ExtractAnchorSlot[],
+): WindowTimeAnchorNotes {
+  const findings: WindowTimeAnchorNotes["findings"] = [];
+  const warnings: WindowTimeAnchorNotes["warnings"] = [];
+  const place = (window: number | null, found: Finding[], warned: Finding[]) => {
+    for (const finding of found) findings.push({ window, finding });
+    for (const finding of warned) warnings.push({ window, finding });
+  };
+  assertExtractAnchorBound(raw);
+  const anchors = listTimeAnchors(raw).filter((anchor) => proofHexOf(anchor) !== undefined);
+  if (anchors.length === 0) {
+    if (requireExtractAnchor !== true) return { findings, warnings };
+    if (slots.length === 0) {
+      warnings.push({
+        window: 0,
+        finding: {
+          code: "time-anchor-missing",
+          id: "time-anchor",
+          severity: "warn",
+          detail: NO_EXTRACT_ANCHOR_DETAIL,
+        },
+      });
+      return { findings, warnings };
+    }
+    for (const slot of slots) warnings.push({ window: slot.window, finding: missingExtractAnchor(slot) });
+    return { findings, warnings };
+  }
+
+  const covered = new Set<PresentedExtract>();
+  const digestOf = new Map<PresentedExtract, string>();
+  const byDigest = new Map<string, ExtractAnchorSlot>();
+  for (const slot of slots) {
+    const octets = anchoredExtractOctets(slot.extract);
+    if (!octets) continue;
+    const key = createHash("sha256").update(octets).digest("hex");
+    digestOf.set(slot.extract, key);
+    if (!byDigest.has(key)) byDigest.set(key, slot);
+  }
+  const noPresented = (): Finding => ({
+    code: "time-anchor-digest-mismatch",
+    id: "time-anchor",
+    detail: "OpenTimestamps proof digest matches no presented extract",
+  });
+  const digestMissed = (): Finding => ({
+    code: "time-anchor-digest-mismatch",
+    id: "time-anchor",
+    detail: "OpenTimestamps file digest does not equal SHA-256 of the anchored extract octets",
+  });
+  const unbound = (result: TimeAnchorResult) => {
+    const found: Finding[] = [];
+    const warned: Finding[] = [];
+    pushTimeAnchor(result, "time-anchor", found, warned);
+    place(null, found, warned);
+  };
+  const bind = (slot: ExtractAnchorSlot, anchor: AuditTimeAnchorInput, result: TimeAnchorResult) => {
+    const found: Finding[] = [];
+    const warned: Finding[] = [];
+    if (anchor.endMs !== undefined && anchor.endMs !== slot.windowEndMs) {
+      found.push({
+        code: "time-anchor-endms-mismatch",
+        id: slot.id,
+        detail: `caller endMs ${anchor.endMs} is not the signed extract window end ${slot.windowEndMs} for account ${slot.account} rail ${slot.rail} window ${slot.windowStartMs}..${slot.windowEndMs}`,
+      });
+    }
+    pushTimeAnchor(result, slot.id, found, warned);
+    place(slot.window, found, warned);
+    const key = digestOf.get(slot.extract);
+    for (const other of slots) {
+      if (other.extract === slot.extract || (key !== undefined && digestOf.get(other.extract) === key)) {
+        covered.add(other.extract);
+      }
+    }
+  };
+  for (const anchor of anchors) {
+    const hex = proofHexOf(anchor);
+    if (!hex) continue;
+    if (hex.length > OTS_MAX_PROOF_BYTES * 2) {
+      if (slots.length === 0) {
+        place(null, [noPresented()], []);
+        continue;
+      }
+      const read = readOtsFileDigest(new Uint8Array(0), Math.ceil(hex.length / 2));
+      if (!read.ok) unbound(read.result);
+      continue;
+    }
+    const refusal = otsHexRefusal(hex);
+    if (refusal) {
+      place(null, [{ code: "presented-object-malformed", id: "time-anchor", detail: refusal }], []);
+      continue;
+    }
+    if (slots.length === 0) {
+      place(null, [noPresented()], []);
+      continue;
+    }
+    const byteLength = hex.length / 2;
+    const prefix = Math.min(byteLength, OTS_FILE_DIGEST_PREFIX);
+    const header = Buffer.from(hex.slice(0, prefix * 2), "hex");
+    const read = readOtsFileDigest(header, byteLength);
+    if (!read.ok) {
+      unbound(read.result);
+      continue;
+    }
+    const slot = byDigest.get(Buffer.from(read.digest).toString("hex"));
+    if (!slot) {
+      place(null, [digestMissed()], []);
+      continue;
+    }
+    const proof = hexToBytes(hex);
+    timeAnchorVerifications += 1;
+    const result = verifyExtractTimeAnchor(slot.extract, proof, {
+      pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,
+      maxLagMs: anchor.maxLagMs,
+      blockTimeToleranceMs: anchor.blockTimeToleranceMs,
+      allowTestNetworkDifficulty: anchor.allowTestNetworkDifficulty,
+    });
+    if (result.code === "time-anchor-digest-mismatch") {
+      const found: Finding[] = [];
+      const warned: Finding[] = [];
+      pushTimeAnchor(result, "time-anchor", found, warned);
+      place(null, found, warned);
+      continue;
+    }
+    bind(slot, anchor, result);
+  }
+
+  if (requireExtractAnchor === true) {
+    for (const slot of slots) {
+      if (!covered.has(slot.extract)) warnings.push({ window: slot.window, finding: missingExtractAnchor(slot) });
+    }
+  }
+  return { findings, warnings };
+}
+
+function applyExtractTimeAnchor(input: AuditInput, findings: Finding[], warnings: Finding[]): void {
+  const notes = collectExtractAnchorNotes(input.extractAnchors, input.requireExtractAnchor, presentedExtractSlots(input));
+  for (const note of notes.findings) findings.push(note.finding);
+  for (const note of notes.warnings) warnings.push(note.finding);
+}
+
 function timeAnchorsForRun(input: WindowsInput): WindowTimeAnchorNotes {
-  return collectTimeAnchorNotes(
+  const pop = populationOf(input.profile);
+  const checkpoints = collectTimeAnchorNotes(
     input.timeAnchor,
     input.requireTimeAnchor,
     input.windows.flatMap((window, index) => window.checkpoints.map((cp) => ({ window: index, cp }))),
   );
+  const extracts = collectExtractAnchorNotes(
+    input.extractAnchors,
+    input.requireExtractAnchor,
+    input.windows.flatMap((window, index) =>
+      window.extract && typeof window.extract === "object" ? [makeExtractSlot(window.extract, index, pop)] : [],
+    ),
+  );
+  return {
+    findings: [...checkpoints.findings, ...extracts.findings],
+    warnings: [...checkpoints.warnings, ...extracts.warnings],
+  };
 }
 
 /** Same rule `audit()` uses: a scope-only warning does not drop the guarantee. */
@@ -4505,6 +4757,7 @@ export function auditWindows(input: WindowsInput): WindowsReport {
   return withIntentionalThrowScope(() => {
     try {
       assertTimeAnchorBound(input.timeAnchor);
+      assertExtractAnchorBound(input.extractAnchors);
       const report = runWindows(input, {
         auditDetailed: (windowInput) => auditDetailedWalk(windowInput),
         guarantee: reportGuarantee,

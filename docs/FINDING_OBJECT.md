@@ -146,7 +146,10 @@ diagnostics, in this order: `time-anchor-missing`,
 `time-anchor-header-malformed`, `time-anchor-bad-window`,
 `time-anchor-endms-mismatch`, `retention-before-window-end`,
 `retention-unstated`, `retention-short`, `count-audience-unstated`,
-`count-audience-exceeded`. The refusals `retention-until-invalid`,
+`count-audience-exceeded`. An extract time anchor reuses these codes
+and does not add one. The finding `id` names a checkpoint as `epoch-`
+plus the epoch, or an extract as `extract:` plus its account, rail and
+window. The refusals `retention-until-invalid`,
 `dispute-period-invalid` and `count-audience-invalid` are sign and
 decode names, not finding codes. Adding these codes does not change
 `findingObjectVersion`, which stays 1. The published `0.20.1` packages
