@@ -126,6 +126,11 @@ jobs:
 
       # Dependency order. Reversed, npm cannot resolve what it is asked to
       # install. base-extract and mcp-guard are private and stay unshipped.
+      # When the workspace version moves past 0.21.0, raise @cedulon/audit's
+      # dependency floor on @cedulon/checkpoint above 0.21.0 in the same
+      # change. Published @cedulon/checkpoint@0.21.0 does not export
+      # anchoredExtractOctets or verifyExtractTimeAnchor, and a caret that
+      # still admits 0.21.0 would install that package.
       - name: send them in dependency order
         run: |
           set -e

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { AUDIT_MAX_CHECKPOINTS, audit, auditWindows } from "@cedulon/audit";
 import {
   anchoredExtractOctets,
+  verifyCheckpointTimeAnchor,
   verifyExtractTimeAnchor,
   type TimeAnchorResult,
 } from "@cedulon/checkpoint";
@@ -472,6 +473,194 @@ describe("audit extract anchors", () => {
   });
 });
 
+describe("one signature, one anchor", () => {
+  it("padded base64 and unpadded base64url of the same signature share one proof", () => {
+    const standard = mainExtract.signature;
+    const unpadded = Buffer.from(standard, "base64").toString("base64url").replace(/=+$/, "");
+    assert.notEqual(unpadded, standard);
+    const presented = { ...mainExtract, signature: unpadded };
+    const left = anchoredExtractOctets(mainExtract);
+    const right = anchoredExtractOctets(presented);
+    assert.ok(left && right);
+    assert.equal(Buffer.from(left).equals(Buffer.from(right)), true);
+    const proof = anchorOf(mainExtract);
+    const options = {
+      pinnedBitcoinHeaders: proof.pinnedBitcoinHeaders,
+      allowTestNetworkDifficulty: true as const,
+    };
+    assert.equal(verifyExtractTimeAnchor(mainExtract, proof.proof, options).status, "anchored");
+    assert.equal(verifyExtractTimeAnchor(presented, proof.proof, options).status, "anchored");
+  });
+});
+
+describe("only I-JSON is anchored", () => {
+  const proof = anchorOf(mainExtract);
+
+  it("refuses bigint, a sparse array, a non-plain object, and inherited or non-enumerable properties", () => {
+    const withBigint = { ...mainExtract.body, tag: 1n };
+    const asText = { ...mainExtract.body, tag: "1" };
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: withBigint }), null);
+    const textOctets = anchoredExtractOctets({ ...mainExtract, body: asText });
+    assert.ok(textOctets);
+    assert.equal(
+      anchoredExtractOctets({ ...mainExtract, body: withBigint }) === null ||
+        !Buffer.from(anchoredExtractOctets({ ...mainExtract, body: withBigint }) ?? []).equals(Buffer.from(textOctets)),
+      true,
+    );
+
+    const sparseSettlements: unknown[] = [mainExtract.body.settlements[0]];
+    sparseSettlements.length = 3;
+    sparseSettlements[2] = mainExtract.body.settlements[0];
+    const sparse = { ...mainExtract.body, settlements: sparseSettlements };
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: sparse }), null);
+
+    const dated = { ...mainExtract.body, when: new Date(0) };
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: dated }), null);
+
+    const inherited = Object.create({ windowEndMs: 9_999_999_999_999 });
+    for (const [key, value] of Object.entries(mainExtract.body)) {
+      if (key !== "windowEndMs") inherited[key] = value;
+    }
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: inherited }), null);
+    const inheritedResult = verifyExtractTimeAnchor({ ...mainExtract, body: inherited }, proof.proof, {
+      pinnedBitcoinHeaders: proof.pinnedBitcoinHeaders,
+      allowTestNetworkDifficulty: true,
+    });
+    assert.equal(inheritedResult.status, "failure");
+    assert.equal(inheritedResult.code === "time-anchor-before-window-end", false);
+
+    const hidden = { ...mainExtract.body };
+    Object.defineProperty(hidden, "windowEndMs", { value: 1, enumerable: false, writable: true, configurable: true });
+    assert.equal(anchoredExtractOctets({ ...mainExtract, body: hidden }), null);
+  });
+
+  it("accepts only a SubjectPublicKeyInfo and returns a result for malformed input", () => {
+    assert.equal(anchoredExtractOctets({ ...mainExtract, publicKeyPem: rail.privateKeyPem }), null);
+    const refused = verifyExtractTimeAnchor(
+      { ...mainExtract, publicKeyPem: rail.privateKeyPem },
+      proof.proof,
+      { pinnedBitcoinHeaders: proof.pinnedBitcoinHeaders, allowTestNetworkDifficulty: true },
+    );
+    assert.equal(refused.status, "failure");
+    assert.equal(typeof refused.code, "string");
+
+    const malformed = verifyExtractTimeAnchor(null as never, proof.proof);
+    assert.equal(malformed.status, "failure");
+    assert.equal(typeof malformed.code, "string");
+  });
+});
+
+describe("a proof that does not verify does not cover", () => {
+  it("a truncated proof keeps its code, does not cover, and leaves the guarantee conditional", () => {
+    const { input } = boundaryInput();
+    const made = anchorOf(mainExtract);
+    const truncated = made.proof.subarray(0, made.proof.length - 1);
+    const report = audit({
+      ...input,
+      requireExtractAnchor: true,
+      extractAnchors: {
+        otsProofHex: Buffer.from(truncated).toString("hex"),
+        pinnedBitcoinHeaders: made.pinnedBitcoinHeaders,
+        allowTestNetworkDifficulty: true,
+      },
+    });
+    assert.equal(report.ok, false);
+    assert.equal(report.findings.some((finding) => finding.code === "time-anchor-truncated"), true);
+    const missing = report.warnings.filter((warning) => warning.code === "time-anchor-missing");
+    assert.equal(missing.some((warning) => namesExtract(warning.id, warning.detail, mainExtract)), true);
+    assert.equal(report.guarantee, "conditional");
+  });
+});
+
+describe("no behaviour change without the options", () => {
+  it("does not read absent extract options, and checkpoint options wait for the Bitcoin step", () => {
+    const { input } = boundaryInput();
+    const plain = audit(input);
+    const guarded = new Proxy(input, {
+      get(target, prop, receiver) {
+        if (prop === "extractAnchors" || prop === "requireExtractAnchor") {
+          throw new Error(`read ${String(prop)}`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const report = audit(guarded as typeof input);
+    assert.equal(JSON.stringify(report.findings), JSON.stringify(plain.findings));
+    assert.equal(JSON.stringify(report.warnings), JSON.stringify(plain.warnings));
+    assert.equal(report.guarantee, plain.guarantee);
+
+    let optionReads = 0;
+    const foreign = Buffer.from("not-the-checkpoint");
+    const mismatch = proofOver(foreign, secs(mainExtract.body.windowEndMs));
+    const checked = verifyCheckpointTimeAnchor({
+      checkpointCoseBytes: Buffer.from("different-subject"),
+      otsProofBytes: mismatch.proof,
+      get pinnedBitcoinHeaders() {
+        optionReads += 1;
+        throw new Error("pinnedBitcoinHeaders");
+      },
+      get endMs() {
+        optionReads += 1;
+        throw new Error("endMs");
+      },
+      get maxLagMs() {
+        optionReads += 1;
+        throw new Error("maxLagMs");
+      },
+      get blockTimeToleranceMs() {
+        optionReads += 1;
+        throw new Error("blockTimeToleranceMs");
+      },
+      get allowTestNetworkDifficulty() {
+        optionReads += 1;
+        throw new Error("allowTestNetworkDifficulty");
+      },
+    } as Parameters<typeof verifyCheckpointTimeAnchor>[0]);
+    assert.equal(checked.code, "time-anchor-digest-mismatch");
+    assert.equal(optionReads, 0);
+  });
+});
+
+describe("empty window run", () => {
+  it("requireExtractAnchor on no windows does not put a warn into findings", () => {
+    const report = auditWindows({ windows: [], requireExtractAnchor: true });
+    assert.equal(report.findings.some((finding) => finding.code === "time-anchor-missing"), false);
+    assert.equal(report.findings.some((finding) => finding.code === "extract-scope-mismatch"), true);
+    assert.equal(report.warnings.some((warning) => warning.code === "time-anchor-missing"), false);
+  });
+});
+
+describe("cross proofs", () => {
+  it("an extract proof and a checkpoint proof do not verify for each other", () => {
+    const { input } = boundaryInput();
+    const extractProof = anchorOf(mainExtract);
+    const checkpointOctets = Buffer.from("checkpoint-cose-bytes");
+    const overCheckpoint = proofOver(checkpointOctets, secs(mainExtract.body.windowEndMs));
+    const asExtract = verifyExtractTimeAnchor(mainExtract, overCheckpoint.proof, {
+      pinnedBitcoinHeaders: { [HEIGHT]: overCheckpoint.header.toString("hex") },
+      allowTestNetworkDifficulty: true,
+    });
+    assert.equal(asExtract.code, "time-anchor-digest-mismatch");
+    const asCheckpoint = verifyCheckpointTimeAnchor({
+      checkpointCoseBytes: checkpointOctets,
+      otsProofBytes: extractProof.proof,
+      pinnedBitcoinHeaders: extractProof.pinnedBitcoinHeaders,
+      allowTestNetworkDifficulty: true,
+      endMs: mainExtract.body.windowEndMs,
+    });
+    assert.equal(asCheckpoint.code, "time-anchor-digest-mismatch");
+    const auditCross = audit({
+      ...input,
+      extractAnchors: {
+        otsProofHex: overCheckpoint.proof.toString("hex"),
+        pinnedBitcoinHeaders: { [HEIGHT]: overCheckpoint.header.toString("hex") },
+        allowTestNetworkDifficulty: true,
+      },
+    });
+    assert.equal(auditCross.findings.some((finding) => finding.code === "time-anchor-digest-mismatch"), true);
+  });
+});
+
 describe("extract anchor documentation", () => {
   it("the spec note states the anchored octets and what the anchor does not show", () => {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -484,6 +673,16 @@ describe("extract anchor documentation", () => {
     assert.equal(note.includes("rows are complete"), true);
     assert.equal(note.includes("requireExtractAnchor"), true);
     assert.equal(note.includes("windowEndMs"), true);
+    assert.equal(note.includes("standard padded base64"), true);
+    assert.equal(note.includes("SubjectPublicKeyInfo"), true);
+    assert.equal(note.includes('id: "time-anchor"'), true);
+    assert.equal(note.includes("does not cover"), true);
+    const status = readFileSync(new URL("../docs/STATUS.md", import.meta.url), "utf8");
+    const findingObject = readFileSync(new URL("../docs/FINDING_OBJECT.md", import.meta.url), "utf8");
+    assert.equal(status.includes('id: "time-anchor"'), true);
+    assert.equal(findingObject.includes('id: "time-anchor"'), true);
+    assert.equal(findingObject.includes("0.21.0 is a published release"), true);
+    assert.equal(findingObject.includes("93 codes"), true);
   });
 
   it("refuses an oversized proof on the caller's length before copying it", () => {

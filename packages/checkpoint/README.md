@@ -192,9 +192,10 @@ matches. A caller-supplied `endMs` does not replace it. A supplied value that
 is not that signed claim is `time-anchor-endms-mismatch`. An anchor whose
 digest matches no presented checkpoint is `time-anchor-digest-mismatch`.
 
-`anchoredExtractOctets` is the UTF-8 of the RFC 8785 encoding of the
-extract's body, its signature and the base64 SubjectPublicKeyInfo of
-the carried key. `verifyExtractTimeAnchor` checks an OpenTimestamps
+`anchoredExtractOctets` is the UTF-8 of the RFC 8785 encoding of an
+I-JSON copy of the extract's body, its signature re-encoded as
+standard padded base64, and the base64 SubjectPublicKeyInfo of the
+carried key. A PKCS#8 private-key PEM is refused. `verifyExtractTimeAnchor` checks an OpenTimestamps
 proof of SHA-256 of those octets. It uses the same parsing, the same
 pinned-header check and the same result codes. The window end is the
 extract's signed `windowEndMs`, and the time-rule detail says

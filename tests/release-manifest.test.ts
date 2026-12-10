@@ -122,4 +122,36 @@ describe("release manifest", () => {
       assert.ok(shipped.includes(url), `the shipped README does not link ${url}`);
     }
   });
+
+  // @cedulon/audit imports anchoredExtractOctets and verifyExtractTimeAnchor.
+  // Published @cedulon/checkpoint@0.21.0 does not export them. The caret
+  // ^0.21.0 admits that release. The floor can move only when the workspace
+  // version moves; this tree does not bump it.
+  it("audit's checkpoint floor excludes 0.21.0 once the workspace moves past it", () => {
+    assert.equal(checkpointFloorTooLow("0.22.0", "^0.21.0"), true);
+    assert.equal(checkpointFloorTooLow("0.22.0", "^0.22.0"), false);
+    assert.equal(checkpointFloorTooLow("0.21.0", "^0.21.0"), false);
+    const auditPkg = read("../packages/audit/package.json") as {
+      dependencies: Record<string, string>;
+    };
+    const checkpointVersion = (read("../packages/checkpoint/package.json") as { version: string }).version;
+    const range = auditPkg.dependencies["@cedulon/checkpoint"];
+    assert.equal(checkpointFloorTooLow(checkpointVersion, range), false);
+    if (checkpointVersion === "0.21.0") assert.equal(range, "^0.21.0");
+    const checklist = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+    assert.equal(checklist.includes("anchoredExtractOctets"), true);
+    assert.equal(checklist.includes("verifyExtractTimeAnchor"), true);
+  });
 });
+
+/** True when `range` would still install checkpoint 0.21.0 after the workspace leaves that version. */
+function checkpointFloorTooLow(workspaceVersion: string, range: string): boolean {
+  if (workspaceVersion === "0.21.0") return false;
+  const caret = /^(\^)(\d+)\.(\d+)\.(\d+)$/.exec(range);
+  if (!caret) return true;
+  const major = Number(caret[2]);
+  const minor = Number(caret[3]);
+  const patch = Number(caret[4]);
+  if (major !== 0 || minor !== 21) return false;
+  return patch === 0;
+}

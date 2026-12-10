@@ -103,11 +103,20 @@ function matching(receipts: SignedReceipt[]): RailSettlement[] {
 function auditSpend(
   receipts: SignedReceipt[],
   rows: RailSettlement[],
-  opts?: { totals?: Record<string, string>; windowEnd?: number },
+  opts?: {
+    totals?: Record<string, string>;
+    windowEnd?: number;
+    checkpointStart?: number;
+    checkpointEnd?: number;
+    extractStart?: number;
+    extractEnd?: number;
+  },
 ): AuditReport {
-  const windowStart = T0;
-  const windowEnd = opts?.windowEnd ?? TEND;
-  const checkpointClaims = buildCheckpointClaims(1, receipts, windowStart, windowEnd, null);
+  const checkpointStart = opts?.checkpointStart ?? T0;
+  const checkpointEnd = opts?.checkpointEnd ?? opts?.windowEnd ?? TEND;
+  const extractStart = opts?.extractStart ?? T0;
+  const extractEnd = opts?.extractEnd ?? opts?.windowEnd ?? TEND;
+  const checkpointClaims = buildCheckpointClaims(1, receipts, checkpointStart, checkpointEnd, null);
   const checkpoint = signCheckpoint(
     opts?.totals === undefined ? checkpointClaims : { ...checkpointClaims, totals: opts.totals },
     issuer.privateKeyPem,
@@ -117,8 +126,8 @@ function auditSpend(
     {
       accountId: "acct-1",
       railId: "mock-rail",
-      windowStartMs: windowStart,
-      windowEndMs: windowEnd,
+      windowStartMs: extractStart,
+      windowEndMs: extractEnd,
       clockSkewMs: 0,
       settlements: rows,
     },
@@ -134,8 +143,8 @@ function auditSpend(
       publicKeyPem: rail.publicKeyPem,
       accountId: "acct-1",
       railId: "mock-rail",
-      windowStartMs: windowStart,
-      windowEndMs: windowEnd,
+      windowStartMs: extractStart,
+      windowEndMs: extractEnd,
     },
     issuerTrust: { publicKeyPem: issuer.publicKeyPem },
   });
@@ -240,6 +249,12 @@ describe("step 8 match", () => {
     const [receipt] = linked([{ amount: "10", currency: "USD", x402PaymentRef: "ref-1", payer: "someone-else" }]);
     assert.deepEqual(listed(auditSpend([receipt], rows), MATCH), []);
   });
+
+  it("a receipt and its row may differ in time and still match", () => {
+    const [paid] = linked([{ amount: "10", currency: "USD", x402PaymentRef: "ref-1", timestampMs: INSIDE }]);
+    const report = auditSpend([paid], [row("ref-1", "10", "USD", INSIDE + 60_000)]);
+    assert.deepEqual(listed(report, MATCH), []);
+  });
 });
 
 describe("step 9 repeated ref", () => {
@@ -283,6 +298,15 @@ describe("step 9 repeated ref", () => {
     const pseudo = auditSpend(pair({ payee: PSEUDONYM }), rows);
     assert.deepEqual(listed(pseudo, STEP9), listed(balanced, STEP9));
   });
+
+  it("redistributing row amounts with the same per-currency total still passes", () => {
+    const receipts = linked([
+      { amount: "3", currency: "USD", x402PaymentRef: "rep", nonce: NONCE_A },
+      { amount: "4", currency: "USD", x402PaymentRef: "rep", nonce: NONCE_B },
+    ]);
+    const redistributed = [row("rep", "1", "USD", INSIDE), row("rep", "6", "USD", INSIDE + 1)];
+    assert.deepEqual(listed(auditSpend(receipts, redistributed), STEP9), []);
+  });
 });
 
 describe("window", () => {
@@ -306,6 +330,30 @@ describe("window", () => {
     const [eleven] = linked([{ amount: "11", timestampMs: INSIDE }]);
     assert.deepEqual(listed(auditSpend([ten], matching([ten])), ["window-coverage"]), []);
     assert.deepEqual(listed(auditSpend([eleven], matching([eleven])), ["window-coverage"]), []);
+  });
+
+  it("moving only the checkpoint end changes window coverage and leaves the sieve", () => {
+    const [paid] = linked([{ timestampMs: INSIDE, x402PaymentRef: "ref-1" }]);
+    const rows = [row("ref-1", "10", "USD", INSIDE)];
+    const wide = auditSpend([paid], rows);
+    const checkpointOnly = auditSpend([paid], rows, { checkpointEnd: INSIDE });
+    assert.equal(has(wide, "window-coverage"), false);
+    assert.equal(has(checkpointOnly, "window-coverage"), true);
+    assert.deepEqual(
+      listed(checkpointOnly, ["receipt-without-settlement"]),
+      listed(wide, ["receipt-without-settlement"]),
+    );
+  });
+
+  it("moving only the extract end drops an unnamed receipt and leaves window coverage", () => {
+    const [paid] = linked([{ timestampMs: INSIDE, x402PaymentRef: "not-on-extract" }]);
+    const rows = [row("other-row", "10", "USD", T0)];
+    const wide = auditSpend([paid], rows);
+    const extractOnly = auditSpend([paid], rows, { extractEnd: INSIDE });
+    assert.equal(wide.counts.receipts.inScope, 1);
+    assert.equal(extractOnly.counts.receipts.inScope, 0);
+    assert.equal(has(extractOnly, "receipt-without-settlement"), false);
+    assert.equal(has(extractOnly, "window-coverage"), false);
   });
 
   it("payee leaves window-coverage unchanged", () => {
@@ -339,6 +387,15 @@ describe("totals", () => {
     const [eur] = linked([{ amount: "10", currency: "EUR", x402PaymentRef: "ref-1" }]);
     assert.deepEqual(totalsRow(auditSpend([usd], matching([usd]), { totals: { USD: "10" } })), []);
     assert.deepEqual(totalsRow(auditSpend([eur], matching([eur]), { totals: { USD: "10" } })), ["epoch-1"]);
+  });
+
+  it("totals exclude an aborted receipt", () => {
+    const receipts = linked([
+      { amount: "10", currency: "USD", x402PaymentRef: "ref-a", outcome: "settled" },
+      { amount: "7", currency: "USD", x402PaymentRef: "ref-b", outcome: "aborted" },
+    ]);
+    const report = auditSpend(receipts, matching(receipts), { totals: { USD: "10" } });
+    assert.deepEqual(totalsRow(report), []);
   });
 
   it("changing payee leaves the currency total in place", () => {

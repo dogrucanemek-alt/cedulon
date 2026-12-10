@@ -12,9 +12,10 @@ do not include it.
 `anchoredExtractOctets` and `verifyExtractTimeAnchor`, in
 `@cedulon/checkpoint`, build and check an OpenTimestamps proof for a
 presented extract. The anchored octets are the UTF-8 of the RFC 8785
-encoding of `{ "body", "signature", "spki" }`: the scoped body as
-received, the signature string as received, and the base64 of the
-carried key's SubjectPublicKeyInfo DER. The proof commits to SHA-256 of
+encoding of `{ "body", "signature", "spki" }`: an I-JSON copy of the
+scoped body, the signature decoded with the rail verifier's base64
+rule and re-encoded as standard padded base64, and the base64 of the
+carried key's SubjectPublicKeyInfo DER. A private-key PEM is refused. The proof commits to SHA-256 of
 those octets. A proof over the body alone does not match.
 
 `audit` and `auditWindows` take `extractAnchors` as one object or a

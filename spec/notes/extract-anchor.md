@@ -12,20 +12,35 @@ body, the signature and the carried key together.
 ## Anchored octets
 
 `anchoredExtractOctets` MUST be the UTF-8 octets of the RFC 8785
-encoding of this object, with the three members as received:
+encoding of this object:
 
 ```text
-{ "body": <the scoped body as received>,
-  "signature": <the signature as received, base64>,
+{ "body": <an I-JSON copy of the scoped body>,
+  "signature": <the signature as standard padded base64>,
   "spki": <base64 of the carried key's SubjectPublicKeyInfo DER> }
 ```
+
+The signature MUST be decoded with the rail verifier's base64 rule
+(`Buffer.from(signature, "base64")` in `verifyRailExtract`) and
+re-encoded as standard padded base64 before it is hashed. Padded
+base64 and unpadded base64url of the same signature are one anchor.
+The body MUST be I-JSON. A bigint, a non-finite number, a sparse
+array, a non-plain object, an inherited property, or a non-enumerable
+property MUST be refused before encoding. The global `canonical`
+helper is unchanged; the refusal is only on this path. The carried
+key MUST be a SubjectPublicKeyInfo. A PKCS#8 private-key PEM MUST be
+refused, not turned into a public key. `"spki"` is that base64, not
+the PEM text. `windowEndMs` MUST be read from the same copy of the
+body that is hashed.
 
 The OpenTimestamps proof MUST commit to SHA-256 of those octets. A
 proof over the body octets alone MUST be refused as
 `time-anchor-digest-mismatch`. The helper MUST return no octets when
 the signature is not a string, the carried key is not a string, the
-key is not a SubjectPublicKeyInfo, or the RFC 8785 encoding cannot be
-formed. `"spki"` is that base64, not the PEM text.
+key is not a SubjectPublicKeyInfo, the body is not I-JSON, or the
+RFC 8785 encoding cannot be formed. `verifyExtractTimeAnchor(null, proof)`
+and any other malformed input MUST return a structured result code.
+It MUST NOT throw a TypeError.
 
 ## What the anchor shows
 
@@ -73,18 +88,31 @@ presented extract before the proof bytes are copied in full. An anchor
 whose digest matches no presented extract MUST be
 `time-anchor-digest-mismatch`. One digest covers every presented
 extract with those exact octets. It does not cover a different extract.
+A proof that does not verify does not cover. Coverage is
+`result.status === "anchored"` only. Late, block-time skew, and
+test-network are anchored and do cover. `time-anchor-header-unpinned`
+is a warning whose status is failure, so it does not cover.
+`time-anchor-truncated` and `time-anchor-before-window-end` do not
+cover. The proof's own failure code is kept. When
+`requireExtractAnchor` is true, an extract without a valid time proof
+also warns `time-anchor-missing`, and the guarantee is conditional.
 
 `requireExtractAnchor: true` MUST warn `time-anchor-missing` for each
-presented extract that has no matching proof. The warning MUST name
+presented extract that has no valid proof. The warning MUST name
 that extract's account, rail and window, and the guarantee is
 conditional. One anchor does not cover another extract. The presented
 set is the audit's `extract`, `previousExtract` and `nextExtract`,
 including a neighbour extract used for a boundary decision. On
 `auditWindows` each window's extract is in that set once; the neighbour
 of one window is another window's extract and MUST NOT be named a
-second time.
+second time. When no extract is presented, that warning is not added.
 
-These checks reuse the existing `time-anchor-*` codes. The finding `id`
-names the extract. No new finding code is required. An audit that
-passes neither `extractAnchors` nor `requireExtractAnchor` MUST produce
-the same report as an audit that has no time evidence for extracts.
+These checks reuse the existing `time-anchor-*` codes. No new finding
+code is required. Findings bound to a presented extract use
+`extract:` plus account, rail and window: the time-rule results,
+`time-anchor-endms-mismatch`, and `time-anchor-missing` for that
+extract. A malformed hex proof, an unreadable proof header, and an
+unmatched digest use `id: "time-anchor"`. An audit that passes neither
+`extractAnchors` nor `requireExtractAnchor` MUST produce the same
+report as an audit that has no time evidence for extracts. Those
+options are read only when the caller presented them.

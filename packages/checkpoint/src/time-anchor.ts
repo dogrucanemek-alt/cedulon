@@ -577,16 +577,24 @@ export function readOtsFileDigest(
   return { ok: true, digest: proof.slice(at, at + 32) };
 }
 
-type ParsedAnchorOptions = {
-  mismatchDetail: string;
-  absentDetail: string;
+type BitcoinAnchorOptions = {
   endMs: number | undefined;
-  /** Phrase the time rule uses for the window end. Checkpoints say "checkpoint end". */
-  endLabel: string;
   pinnedBitcoinHeaders?: PinnedBitcoinHeaders;
   maxLagMs?: number;
   blockTimeToleranceMs?: number;
   allowTestNetworkDifficulty?: boolean;
+};
+
+type ParsedAnchorOptions = {
+  mismatchDetail: string;
+  absentDetail: string;
+  /** Phrase the time rule uses for the window end. Checkpoints say "checkpoint end". */
+  endLabel: string;
+  /**
+   * Read only after the digest matches and only when the proof carries a
+   * Bitcoin attestation. A digest mismatch must not touch these fields.
+   */
+  readBitcoin: () => BitcoinAnchorOptions;
 };
 
 function attestParsedProof(
@@ -629,15 +637,16 @@ function attestParsedProof(
     }
     return failure("time-anchor-malformed", "OpenTimestamps proof carries no attestation");
   }
+  const bitcoinOptions = options.readBitcoin();
   return chooseBitcoin(
     bitcoin.map((att) =>
       verifyBitcoin(
         att,
-        options.pinnedBitcoinHeaders,
-        options.endMs,
-        options.maxLagMs,
-        options.blockTimeToleranceMs,
-        options.allowTestNetworkDifficulty,
+        bitcoinOptions.pinnedBitcoinHeaders,
+        bitcoinOptions.endMs,
+        bitcoinOptions.maxLagMs,
+        bitcoinOptions.blockTimeToleranceMs,
+        bitcoinOptions.allowTestNetworkDifficulty,
         options.endLabel,
       ),
     ),
@@ -663,12 +672,14 @@ export function verifyCheckpointTimeAnchor(input: VerifyCheckpointTimeAnchorInpu
     return attestParsedProof(parsed, input.checkpointCoseBytes, {
       mismatchDetail: "OpenTimestamps file digest does not equal SHA-256 of the checkpoint COSE_Sign1 bytes",
       absentDetail: "no checkpoint bytes were supplied to compare with the proof digest",
-      endMs: input.endMs,
       endLabel: "checkpoint end",
-      pinnedBitcoinHeaders: input.pinnedBitcoinHeaders,
-      maxLagMs: input.maxLagMs,
-      blockTimeToleranceMs: input.blockTimeToleranceMs,
-      allowTestNetworkDifficulty: input.allowTestNetworkDifficulty,
+      readBitcoin: () => ({
+        endMs: input.endMs,
+        pinnedBitcoinHeaders: input.pinnedBitcoinHeaders,
+        maxLagMs: input.maxLagMs,
+        blockTimeToleranceMs: input.blockTimeToleranceMs,
+        allowTestNetworkDifficulty: input.allowTestNetworkDifficulty,
+      }),
     });
   } catch (err) {
     if (err instanceof OtsRefuse) return failure(err.code, err.message);
@@ -677,8 +688,9 @@ export function verifyCheckpointTimeAnchor(input: VerifyCheckpointTimeAnchorInpu
 }
 
 /**
- * A presented extract: the scoped body as received, the signature beside it,
- * and the carried public key. The anchor does not re-encode the signature.
+ * A presented extract: the scoped body, the signature beside it, and the
+ * carried public key. The anchor decodes the signature with the rail
+ * verifier's base64 rule and re-encodes it as standard padded base64.
  */
 export type ExtractAnchorSource = {
   body?: unknown;
@@ -693,37 +705,102 @@ export type VerifyExtractTimeAnchorOptions = {
   allowTestNetworkDifficulty?: boolean;
 };
 
+const IJSON_REFUSED = Symbol("ijson-refused");
+
+function hasInheritedEnumerable(value: object): boolean {
+  for (const key in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return true;
+  }
+  return false;
+}
+
+/** A plain copy, or IJSON_REFUSED when the value is not I-JSON. */
+function ijsonCopy(value: unknown): unknown {
+  if (value === null) return null;
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : IJSON_REFUSED;
+  if (typeof value !== "object") return IJSON_REFUSED;
+  if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype) return IJSON_REFUSED;
+    if (hasInheritedEnumerable(value) || Object.getOwnPropertySymbols(value).length > 0) return IJSON_REFUSED;
+    if (Object.keys(value).length !== value.length) return IJSON_REFUSED;
+    for (const name of Object.getOwnPropertyNames(value)) {
+      if (name === "length") continue;
+      const desc = Object.getOwnPropertyDescriptor(value, name);
+      if (!desc?.enumerable) return IJSON_REFUSED;
+    }
+    const copy: unknown[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const item = ijsonCopy(value[i]);
+      if (item === IJSON_REFUSED) return IJSON_REFUSED;
+      copy.push(item);
+    }
+    return copy;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return IJSON_REFUSED;
+  if (hasInheritedEnumerable(value) || Object.getOwnPropertySymbols(value).length > 0) return IJSON_REFUSED;
+  for (const name of Object.getOwnPropertyNames(value)) {
+    const desc = Object.getOwnPropertyDescriptor(value, name);
+    if (!desc?.enumerable) return IJSON_REFUSED;
+  }
+  const copy: Record<string, unknown> = Object.create(null);
+  for (const name of Object.keys(value)) {
+    const item = ijsonCopy((value as Record<string, unknown>)[name]);
+    if (item === IJSON_REFUSED) return IJSON_REFUSED;
+    copy[name] = item;
+  }
+  return copy;
+}
+
+/** SubjectPublicKeyInfo only. A PKCS#8 private key is not an anchor key. */
+function spkiDerForAnchor(key: string): Buffer | null {
+  if (key.includes("PRIVATE KEY")) return null;
+  if (key.includes("BEGIN") && !key.includes("BEGIN PUBLIC KEY")) return null;
+  return toSpkiDer(key);
+}
+
+type PreparedExtract = { octets: Uint8Array; windowEndMs: number | undefined };
+
 /**
- * UTF-8 of the RFC 8785 encoding of `{ body, signature, spki }`.
- *
- * `body` is the scoped body as received. `signature` is the signature string
- * as received. `spki` is the base64 of the carried key's SubjectPublicKeyInfo
- * DER. Null when those three cannot be formed. The OpenTimestamps proof
- * commits to SHA-256 of these octets, not to the body alone.
+ * The body that is hashed, and the window end read from that copy.
+ * Null when the extract is not three I-JSON values the anchor can name.
+ * A throw while reading the extract is a refusal, not a TypeError for the caller.
  */
-export function anchoredExtractOctets(extract: ExtractAnchorSource): Uint8Array | null {
-  if (extract === null || typeof extract !== "object") return null;
-  if (typeof extract.signature !== "string") return null;
-  if (typeof extract.publicKeyPem !== "string") return null;
-  const der = toSpkiDer(extract.publicKeyPem);
-  if (der === null) return null;
+function prepareAnchoredExtract(extract: unknown): PreparedExtract | null {
   try {
-    const text = canonical({
-      body: extract.body,
-      signature: extract.signature,
-      spki: der.toString("base64"),
-    });
-    return Buffer.from(text, "utf8");
+    if (extract === null || typeof extract !== "object") return null;
+    const source = extract as ExtractAnchorSource;
+    if (typeof source.signature !== "string" || typeof source.publicKeyPem !== "string") return null;
+    const der = spkiDerForAnchor(source.publicKeyPem);
+    if (der === null) return null;
+    const body = ijsonCopy(source.body);
+    if (body === IJSON_REFUSED) return null;
+    const signature = Buffer.from(source.signature, "base64").toString("base64");
+    const text = canonical({ body, signature, spki: der.toString("base64") });
+    let windowEndMs: number | undefined;
+    if (body !== null && typeof body === "object" && !Array.isArray(body)) {
+      const end = (body as Record<string, unknown>).windowEndMs;
+      if (typeof end === "number") windowEndMs = end;
+    }
+    return { octets: Buffer.from(text, "utf8"), windowEndMs };
   } catch {
     return null;
   }
 }
 
-function extractWindowEndMs(extract: ExtractAnchorSource): number | undefined {
-  const body = extract.body;
-  if (body === null || typeof body !== "object") return undefined;
-  const end = (body as { windowEndMs?: unknown }).windowEndMs;
-  return typeof end === "number" ? end : undefined;
+/**
+ * UTF-8 of the RFC 8785 encoding of `{ body, signature, spki }`.
+ *
+ * `body` is an I-JSON copy of the scoped body. `signature` is that signature
+ * decoded with the rail verifier's base64 rule and re-encoded as standard
+ * padded base64, so padded base64 and unpadded base64url are one anchor.
+ * `spki` is the base64 of the carried SubjectPublicKeyInfo DER. A private-key
+ * PEM is refused. Null when those three cannot be formed. The OpenTimestamps
+ * proof commits to SHA-256 of these octets, not to the body alone.
+ */
+export function anchoredExtractOctets(extract: ExtractAnchorSource | null): Uint8Array | null {
+  return prepareAnchoredExtract(extract)?.octets ?? null;
 }
 
 /**
@@ -735,9 +812,9 @@ function extractWindowEndMs(extract: ExtractAnchorSource): number | undefined {
  * are copied.
  */
 export function verifyExtractTimeAnchor(
-  extract: ExtractAnchorSource,
+  extract: ExtractAnchorSource | null,
   otsProofBytes?: Uint8Array,
-  options: VerifyExtractTimeAnchorOptions = {},
+  options: VerifyExtractTimeAnchorOptions | null = {},
 ): TimeAnchorResult {
   const proof = otsProofBytes;
   if (!(proof instanceof Uint8Array) || proof.length === 0) {
@@ -751,17 +828,22 @@ export function verifyExtractTimeAnchor(
   }
   try {
     const parsed = parseProof(Buffer.from(proof));
-    const octets = anchoredExtractOctets(extract);
-    return attestParsedProof(parsed, octets ?? undefined, {
+    const prepared = prepareAnchoredExtract(extract);
+    return attestParsedProof(parsed, prepared?.octets, {
       mismatchDetail: "OpenTimestamps file digest does not equal SHA-256 of the anchored extract octets",
       absentDetail:
         "anchored extract octets could not be formed from the presented body, signature and carried key",
-      endMs: extractWindowEndMs(extract),
       endLabel: "extract window end",
-      pinnedBitcoinHeaders: options.pinnedBitcoinHeaders,
-      maxLagMs: options.maxLagMs,
-      blockTimeToleranceMs: options.blockTimeToleranceMs,
-      allowTestNetworkDifficulty: options.allowTestNetworkDifficulty,
+      readBitcoin: () => {
+        const opts = options !== null && typeof options === "object" ? options : {};
+        return {
+          endMs: prepared?.windowEndMs,
+          pinnedBitcoinHeaders: opts.pinnedBitcoinHeaders,
+          maxLagMs: opts.maxLagMs,
+          blockTimeToleranceMs: opts.blockTimeToleranceMs,
+          allowTestNetworkDifficulty: opts.allowTestNetworkDifficulty,
+        };
+      },
     });
   } catch (err) {
     if (err instanceof OtsRefuse) return failure(err.code, err.message);

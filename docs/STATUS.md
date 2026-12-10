@@ -98,8 +98,10 @@ presented extract as `extractAnchors`, with `otsProofHex` and
 `requireExtractAnchor`. The proof commits to SHA-256 of the RFC 8785
 encoding of the body, the signature and the carried key's
 SubjectPublicKeyInfo, not to the body alone. The window end is the
-signed `windowEndMs`. The same `time-anchor-*` codes name the extract
-by account, rail and window. More than 256 such anchors is
+signed `windowEndMs`. The same `time-anchor-*` codes are reused. A finding bound to a
+presented extract is `extract:` plus account, rail and window. A
+malformed hex proof, an unreadable proof header, and an unmatched
+digest use `id: "time-anchor"`. More than 256 such anchors is
 `audit-too-large` on `extractAnchors`. An audit that does not pass
 these options is unchanged. Extract anchors add no finding code. This
 tree's `FINDING_CODES` is 96 after `identifierScope` and `timingAudience`:

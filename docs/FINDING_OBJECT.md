@@ -148,13 +148,15 @@ diagnostics, in this order: `time-anchor-missing`,
 `retention-unstated`, `retention-short`, `count-audience-unstated`,
 `count-audience-exceeded`. An extract time anchor reuses these codes
 and does not add one. The finding `id` names a checkpoint as `epoch-`
-plus the epoch, or an extract as `extract:` plus its account, rail and
-window. The refusals `retention-until-invalid`,
-`dispute-period-invalid` and `count-audience-invalid` are sign and
-decode names, not finding codes. Adding these codes does not change
-`findingObjectVersion`, which stays 1. The published `0.20.1` packages
-still report 62 finding codes. This tree prepares the longer list at
-0.21.0 and is not a published npm release.
+plus the epoch. A finding bound to a presented extract is `extract:`
+plus its account, rail and window. A malformed hex proof, an unreadable
+proof header, and an unmatched digest use `id: "time-anchor"`. The
+refusals `retention-until-invalid`, `dispute-period-invalid` and
+`count-audience-invalid` are sign and decode names, not finding codes.
+Adding these codes does not change `findingObjectVersion`, which stays
+1. The published `0.20.1` packages still report 62 finding codes.
+0.21.0 is a published release and its packages report 93 codes,
+including this time-anchor and retention list.
 
 After `count-audience-exceeded` this tree appends
 `identifier-scope-unstated`, `identifier-scope-global`, and

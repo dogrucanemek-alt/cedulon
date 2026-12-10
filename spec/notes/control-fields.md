@@ -35,40 +35,57 @@ is 300000 (`rail.ts:29`). An effect row is `ref`, `effectHash`,
 same construction for a checkpoint
 (`packages/checkpoint/src/checkpoint.ts:631-636`).
 
+## Shared steps
+
+These run before a row's own comparison. A later row says "shared …" instead of listing the claims again.
+
+| Step | What it reads | Where |
+|---|---|---|
+| Receipt signature and payload equality | The signature, the COSE encoding, and whole-payload equality of the decoded claims with the presented claims. Every receipt claim is in that equality, including `payer`. | `verifyReceiptUnderPin`, `packages/receipts/src/index.ts:442-461` |
+| Decision signature, shape, and payload equality | The signature, then `assertDecisionRecordClaims`, then whole-payload equality. `requestHash` and `inputsHash` are also format-checked. | `verifyDecisionRecord`, `packages/core/src/decision-record.ts:207-223`; shape at `:142-176` |
+| Manifest pin | The stated publisher key against the manifest signature. | `packages/audit/src/index.ts:2595-2659` |
+| Manifest body | Canonical equality of the decoded payload and the presented JSON body. That includes `description` and `cancelCondition`. A difference is `manifest-body-mismatch`. | `manifestBodyDiffers`, `packages/manifest/src/index.ts:209-216`; reported at `index.ts:2660-2667` |
+| Effect shape | Effect row `actor`, when present, must be a string. A non-string is `malformed-effect-actor`. | `packages/effect-extract/src/effect.ts:113-114` |
+| Extract signature and shape | The rail signature, decoded as base64, and the body shape (`accountId`, `railId`, the window, and each row). | `railExtractShapeRefusal` and `verifyRailExtract`, `packages/x402-adapter/src/rail.ts:37-110`, `:169-200` |
+
 ## Spend audit
 
-| Check | Finding codes | Claims read | Where |
-|---|---|---|---|
-| chain (step 6) | `receipt-chain-break` | Receipt `prevReceiptHash` (-70011), compared with `receiptHash` of the previous receipt. With a valid anchor, checkpoint `chainHeadHash` (-70105). Nonce is the finding id. | `packages/audit/src/index.ts:673`, `:711-772`, `:2918`; called at `:3255-3259` |
-| window, tested | `window-coverage` | Receipt `timestampMs` (-70009). Checkpoint `epoch` (-70101), `startMs` (-70102), `endMs` (-70103). Anchor path also reads anchor `epoch`, `endMs`, `chainHeadHash`, and the first checkpoint's `prevCheckpointHash` (-70107). | `index.ts:597-605`, `:1348-1399`, `:2891-2918` |
-| count | `checkpoint-total-mismatch` (id `epoch-N-count`) | Checkpoint `receiptCount` (-70104), `startMs`, `endMs`. Receipt `timestampMs`. Every receipt in the half-open window counts, aborted included. | `index.ts:1443-1444`, `:1475-1480` |
-| totals, tested | `checkpoint-total-mismatch` (id `epoch-N`), `malformed-amount`, `checkpoint-totals-redacted` | Receipt `amount` (-70003), `currency` (-70004), `outcome` (-70012; aborted is skipped). Checkpoint `totals` (-70106), and `startMs` / `endMs` / receipt `timestampMs` for who is in the window. The sum is keyed by currency. `totals: null` is the redaction warning and skips the comparison. | `packages/checkpoint/src/checkpoint.ts:291-316`; `index.ts:1458-1473`, `:3482-3490` |
-| checkpoint head | `checkpoint-head-mismatch` | Checkpoint `chainHeadHash` (-70105), compared with `receiptHash` of the last in-window receipt on the issuer chain. Membership uses `timestampMs`, `startMs`, `endMs`. Chain order uses `prevReceiptHash`. | `index.ts:1482-1502` |
-| checkpoint chain | `checkpoint-total-mismatch` (id `checkpoint-chain-N`) | Checkpoint `prevCheckpointHash` (-70107), compared with `checkpointHash` of the previous checkpoint. | `packages/checkpoint/src/checkpoint.ts:645-661`; `index.ts:1505-1524` |
-| equivocation | `equivocation` | Checkpoint `epoch`, and `checkpointHash` of each verified checkpoint. | `packages/checkpoint/src/checkpoint.ts:671-683`; `index.ts:1529-1541`, `:3312` |
-| step 4 manifest terms, including payee | `manifest-terms-mismatch` | Receipt `amount`, `currency`, `timestampMs`, `payee` (-70002), `manifestHash` (-70006), `noManifest` (-70007). Manifest `amount` (-70202), `currency` (-70203), `expiresAtMs` (-70206), `payee` (-70208). Payee is compared only when the signed payload carries a string payee. A `noManifest` receipt is skipped. Terms are the signed payload. | `packages/audit/src/profile.ts:148-163`; `index.ts:2950-2972` |
-| manifest cover | `manifest-covers-no-receipt` | Receipt `manifestHash`. The manifest's own hash. | `index.ts:2661-2672` |
-| hash grammar | `malformed-policy-hash`, `malformed-manifest-hash`, `malformed-prev-receipt-hash`, `malformed-chain-head-hash`, `malformed-prev-checkpoint-hash`, `malformed-acceptance-criteria-hash`, `malformed-ap-two-mandate-hash` | Receipt `policyHash` (-70005), `manifestHash`, `prevReceiptHash`. Checkpoint `chainHeadHash`, `prevCheckpointHash`. Manifest `acceptanceCriteriaHash` (-70204), `ap2MandateHash` (-70207). | `index.ts:2168-2203`, `:2650-2651`; codes from `packages/core/src/types.ts:104-108` |
-| step 5 ref sieve, tested | `receipt-without-settlement` is raised or withheld by what this sieve keeps. The sieve's own result is `counts.receipts.inScope`. | Receipt `x402PaymentRef` (-70008) and, only when that ref is absent from the extract, `timestampMs`. Extract row `ref`. Extract `windowStartMs`, `windowEndMs`. | `index.ts:2976-2998`; ref accessor `profile.ts:179-180` |
-| step 5 boundary and adjacent naming | `boundary-deferred`; may replace a completeness finding | Receipt `timestampMs`, `x402PaymentRef`, `amount`, `currency`. Extract `windowStartMs`, `windowEndMs`, `clockSkewMs`. A neighbour row's `ref`, `amount`, `currency`, `timestampMs`, and that extract's window edge. | `index.ts:905-909`, `:990-1017`, `:1162-1306`, `:3143-3164` |
-| step 7 duplicate ref | `duplicate-ref` | Receipt `x402PaymentRef`, `outcome` (settled only). Extract row `ref`. | `index.ts:853-860`, `:1070-1076`, `:3017-3027`; `profile.ts:182-183` |
-| duplicate nonce, tested | `duplicate-nonce` | Receipt `nonce` (-70010), `x402PaymentRef` (the shared-ref exception), `outcome` (settled only). | `index.ts:869-888`, `:3017-3027` |
-| step 8 match, tested | `settlement-mismatch` | Receipt `x402PaymentRef` (the join), `amount`, `currency`. Extract row `ref`, `amount`, `currency`. Compared as exact strings. | `profile.ts:190-197`; `index.ts:1206-1222` |
-| step 8 completeness | `settlement-without-receipt`, `receipt-without-settlement`, `settled-without-ref` | Receipt `x402PaymentRef`, `outcome`, `nonce` (finding id). Extract row `ref`. A null ref is `settled-without-ref` over the presented receipts, and `receipt-without-settlement` when the extract was reconciled. | `index.ts:834-845`, `:1174-1326` |
-| step 9 repeated ref, tested | `settlement-mismatch`, `settlement-without-receipt`, `malformed-amount` | Grouped by receipt `x402PaymentRef` and row `ref`. Per currency: receipt `amount` and `currency`, row `amount` and `currency`. An amount outside `0\|[1-9][0-9]*` is `malformed-amount`. | `profile.ts:91-145`; one-sided amount `index.ts:1028-1035`, `:1129-1137` |
-| beneficiary | `beneficiary-mismatch` | Extract row `beneficiary`. Receipt `payee`. Exact octets, and only on a one-to-one matched ref. | `index.ts:1223-1233` |
-| counterparty unbound | `counterparty-unbound` (warning) | Manifest `payee` present as a string on the signed payload. Extract row `beneficiary` present as a string. The receipt payee is not read. | `profile.ts:219-222`; `index.ts:3202-3210` |
-| countersign | `countersign-bad`, `countersign-key-mismatch`, `countersign-missing`, `unauthenticated-countersigner`, `carried-key-mismatch` | Receipt `payee` (the pin-map key), `outcome` (a missing countersignature is asked of settled receipts). Countersignature `receiptCose` (-70401) is the bound COSE. | `index.ts:1714-1818`; `packages/receipts/src/index.ts:544-561` |
-| delivery | `delivery-mismatch` | Countersignature `deliveredHash` (-70402). Manifest `acceptanceCriteriaHash`. Receipt `manifestHash`, `noManifest`. | `index.ts:1822-1851`; `packages/receipts/src/index.ts:514-521` |
-| step 10 aborted | (no code; the receipt is left out of match and totals) | Receipt `outcome`. | `profile.ts:182-183`; `checkpoint.ts:294-296` |
-| step 1 extract rows | `extract-settlement-mismatch` | Extract row `ref`, `amount`, `currency`, `timestampMs`, against the caller list. The audit then reconciles the extract. | `profile.ts:185-188`; `index.ts:1866-1877`, `:2377`, `:2386` |
-| step 2 extract signature | `unauthenticated-extract`, `extract-key-mismatch`, `trust-key-unreadable`, `settlement-comparison-skipped` | The extract signature and the carried key. No receipt claim. | `index.ts:2394-2478`, `:3172-3181` |
-| step 3 extract scope | `extract-scope-mismatch`, `unstated-audit-window`, `unstated-audit-scope` | Row `timestampMs` and `ref`. Body `windowStartMs`, `windowEndMs`, `accountId`, `railId`. The same fields on a neighbour extract. | `index.ts:2399-2516`, `:3032-3141` |
-| issuer pin | `issuer-key-mismatch`, `unauthenticated-issuer`, `trust-key-unreadable`, `carried-key-mismatch` | The COSE signature and `kid`. Nonce and ref are finding text. No claim is compared for its business value. | `index.ts:2696-2802` |
-| retention and audience | `retention-before-window-end`, `retention-short`, `retention-unstated`, `count-audience-unstated`, `count-audience-exceeded`, `identifier-scope-unstated`, `identifier-scope-global`, `timing-audience-exceeded` | Checkpoint `retentionUntilMs` (-70108), `endMs`, `disputePeriodMs` (-70109), `countAudience` (-70110), `identifierScope` (-70111), `timingAudience` (-70112), `epoch`. | `packages/checkpoint/src/checkpoint.ts:189-264`; `index.ts:3789-3817` |
-| checkpoint time anchor | `time-anchor-missing`, `time-anchor-digest-mismatch`, `time-anchor-endms-mismatch`, `time-anchor-before-window-end`, `time-anchor-late`, `time-anchor-header-unpinned`, and the proof-parse codes | SHA-256 of the checkpoint COSE octets. The time rule reads signed `endMs`. A caller `endMs` that differs is `time-anchor-endms-mismatch`. `epoch` names a missing proof. | `index.ts:3603-3643`, `:3820-3827`; `packages/checkpoint/src/time-anchor.ts` |
-| extract time anchor | the same `time-anchor-*` codes, with `time-anchor-missing` naming account, rail, and window | The anchored octets are the RFC 8785 encoding of `body`, `signature`, and `spki` (`time-anchor.ts:704-719`). The time rule reads signed `windowEndMs` (`time-anchor.ts:722-726`, `:737-764`). | `index.ts:3881-3887`, `:3901-4034`, `:4037-4040` |
-| witness | `checkpoint-not-anchored`, `witness-entry-unattributable`, `checkpoint-withheld`, `witness-inclusion-invalid`, `witness-inclusion-not-exercised`, `equivocation` | Inclusion-receipt fields and the checkpoint's signed octets. No spend-receipt claim. | `index.ts:1582-1704`, `:3284-3474` |
+Columns after the finding codes split one check's reads: signature, encoding, shape, or whole-payload equality; which records are selected; the business comparison; and what the finding id or text uses.
+
+| Check | Finding codes | Verify | Select | Compare | Finding id or text | Where |
+|---|---|---|---|---|---|---|
+| chain (step 6) | `receipt-chain-break` | Shared receipt payload equality. | Issuer-chain order by `prevReceiptHash` (-70011). A valid anchor also selects from checkpoint `chainHeadHash` (-70105). | `prevReceiptHash` against `receiptHash` of the previous receipt. | Nonce is the finding id. | `findReceiptChainBreak`, `packages/audit/src/index.ts:722` |
+| window, tested | `window-coverage` | Shared receipt payload equality. | Receipt `timestampMs` (-70009) in checkpoint `startMs` (-70102) and `endMs` (-70103). Adjacency reads `epoch` (-70101) and `prevCheckpointHash` (-70107). | One window, half-open. | The receipt nonce, or `epoch-N`. | `inCheckpointWindow`, `index.ts:597`; `findWindowCoverage`, `index.ts:1361` |
+| count | `checkpoint-total-mismatch` (id `epoch-N-count`) | Shared receipt payload equality. | Every receipt in the half-open window, aborted included, by `timestampMs`, `startMs`, `endMs`. | Checkpoint `receiptCount` (-70104) against that count. | id `epoch-N-count`. | `findCheckpointTotalMismatches`, `index.ts:1428` |
+| totals, tested | `checkpoint-total-mismatch` (id `epoch-N`), `malformed-amount`, `checkpoint-totals-redacted` | Shared receipt payload equality. | Same window. `outcome` aborted is skipped. | Per-currency sum of `amount` (-70003) and `currency` (-70004) against checkpoint `totals` (-70106). `totals: null` skips the comparison. | id `epoch-N`. | `totalsFromReceipts`, `checkpoint.ts:291-316`; `index.ts:1428` |
+| checkpoint head | `checkpoint-head-mismatch` | Shared receipt payload equality. | Last in-window receipt on the issuer chain (`timestampMs`, `startMs`, `endMs`, `prevReceiptHash`). | Checkpoint `chainHeadHash` (-70105) against that `receiptHash`. | id `epoch-N-head`. | `findCheckpointTotalMismatches`, `index.ts:1428` |
+| checkpoint chain | `checkpoint-total-mismatch` (id `checkpoint-chain-N`) | The checkpoint signature. | Epoch order. | `prevCheckpointHash` (-70107) against `checkpointHash` of the previous checkpoint. | id `checkpoint-chain-N`. | `findCheckpointTotalMismatches`, `index.ts:1428` |
+| equivocation | `equivocation` | The checkpoint signature. | Verified checkpoints of one `epoch`. | Distinct `checkpointHash` values. | id `epoch-N`. | `findEquivocationFinding`, `index.ts:1545` |
+| step 4 manifest terms, including payee | `manifest-terms-mismatch` | Shared manifest pin and manifest body. Terms are the signed payload. | Receipts that carry this `manifestHash` (-70006) and are not `noManifest` (-70007). | Receipt `amount`, `currency`, `timestampMs`, `payee` (-70002) against manifest `amount` (-70202), `currency` (-70203), `expiresAtMs` (-70206), and string `payee` (-70208). | The receipt ref or nonce. | `profile.ts:148-163` |
+| manifest cover | `manifest-covers-no-receipt` | Shared manifest pin. | Presented receipts. | Receipt `manifestHash` against the manifest hash. | id `manifest`. | `auditDetailed` |
+| manifest pin | `unauthenticated-manifest`, `trust-key-unreadable`, `manifest-key-mismatch`, `carried-key-mismatch` | Shared manifest pin. | The presented manifest. | The signature under the pinned publisher key. | id `manifest`. | `index.ts:2595-2659` |
+| manifest body | `manifest-body-mismatch` | Shared manifest body. | A manifest whose signature verified under the pin. | Canonical equality of the decoded payload and the presented body, including `description` and `cancelCondition`. | id `manifest`. | `index.ts:2660-2667` |
+| hash grammar | `malformed-policy-hash`, `malformed-manifest-hash`, `malformed-prev-receipt-hash`, `malformed-chain-head-hash`, `malformed-prev-checkpoint-hash`, `malformed-acceptance-criteria-hash`, `malformed-ap-two-mandate-hash` | Shared receipt payload equality also format-checks these hashes. | The presented receipt, checkpoint, or manifest. | `policyHash` (-70005), `manifestHash`, `prevReceiptHash`, checkpoint `chainHeadHash` and `prevCheckpointHash`, manifest `acceptanceCriteriaHash` (-70204) and `ap2MandateHash` (-70207) are 64-character lowercase hex. | The field name is the code. | `findMalformedHashClaims`, `index.ts:2215` |
+| step 5 ref sieve, tested | `receipt-without-settlement` is raised or withheld by what this sieve keeps. The sieve's own result is `counts.receipts.inScope`. | Shared receipt payload equality and shared extract signature. | A ref on the extract is in scope. Otherwise receipt `timestampMs` against extract `windowStartMs` and `windowEndMs`. | Membership. Amount is not read. | `counts.receipts.inScope`. | in-scope filter in `auditDetailed`; `profile.ts:179-180` |
+| step 5 boundary and adjacent naming | `boundary-deferred`; may replace a completeness finding | Shared extract signature. | Receipt `timestampMs` against `windowStartMs`, `windowEndMs`, and `clockSkewMs`. A neighbour row is selected by `ref` and that extract's window edge. | `x402PaymentRef`, `amount`, and `currency` name the carried row. | The row `ref`. | `classifySettlementMatches`, `index.ts:1049` |
+| step 7 duplicate ref | `duplicate-ref` | Shared receipt payload equality. | Settled receipts (`outcome`) and extract rows, grouped by ref. | A ref that appears more than once. | The ref, and the side word. | `pushDuplicateRefsFromGroups`, `index.ts:805`; called at `:1086-1087` |
+| duplicate nonce, tested | `duplicate-nonce` | Shared receipt payload equality. | Settled receipts. A shared `x402PaymentRef` suppresses the finding. | `nonce` (-70010) repeated across distinct refs. | The nonce. | `findReceiptNonceClashes`, `index.ts:880` |
+| step 8 match, tested | `settlement-mismatch` | Shared receipt payload equality and shared extract signature. | Joined by receipt `x402PaymentRef` and row `ref`. | `amount` and `currency` as exact strings. Row `timestampMs` is not compared. | The ref. | `profile.ts:190-197` |
+| step 8 completeness | `settlement-without-receipt`, `receipt-without-settlement`, `settled-without-ref` | Shared receipt payload equality. | `outcome` settled, and whether `x402PaymentRef` is on the extract. | A side with no counterpart. | Nonce for a receipt; ref for a row. | `classifySettlementMatches`, `index.ts:1049` |
+| step 9 repeated ref, tested | `settlement-mismatch`, `settlement-without-receipt`, `malformed-amount` | Shared receipt payload equality. | Grouped by receipt `x402PaymentRef` and row `ref`. | Per-currency sums of `amount`. An amount outside `0\|[1-9][0-9]*` is `malformed-amount`. Redistributing row amounts that keep the same per-currency total still passes. | The ref. | `profile.ts:91-145` |
+| beneficiary | `beneficiary-mismatch` | Shared receipt payload equality. | A one-to-one matched ref whose row `beneficiary` is a string. | Exact octets of row `beneficiary` and receipt `payee`. | The ref. | `index.ts:1242` |
+| counterparty unbound | `counterparty-unbound` (warning) | Shared manifest body. | A string manifest `payee` and a string row `beneficiary`. | The receipt `payee` is not read here. | The profile's id. | `profile.ts:219-222` |
+| countersign | `countersign-bad`, `countersign-key-mismatch`, `countersign-missing`, `unauthenticated-countersigner`, `carried-key-mismatch` | The countersignature over `receiptCose` (-70401). | Settled receipts (`outcome`). The pin map is keyed by `payee`. | The bound COSE. | The receipt nonce. | `findCountersignFindings`, `index.ts:1730` |
+| delivery | `delivery-mismatch` | Shared manifest body for `acceptanceCriteriaHash`. | Receipts that name the manifest (`manifestHash`, `noManifest`). | Countersignature `deliveredHash` (-70402) against that hash. | The receipt nonce. | `findCountersignFindings`, `index.ts:1730` |
+| step 10 aborted | (no code; the receipt is left out of match and totals) | Shared receipt payload equality. | `outcome` aborted. | The receipt is not summed and does not expect a row. | — | `profile.ts:182-183`; `totalsFromReceipts`, `checkpoint.ts:291-296` |
+| step 1 extract rows | `extract-settlement-mismatch` | Shared extract signature and shape. | The presented row list. | Row `ref`, `amount`, `currency`, `timestampMs` against the caller list. | The row ref. | `sameSettlements`, `index.ts:1882` |
+| step 2 extract signature | `unauthenticated-extract`, `extract-key-mismatch`, `trust-key-unreadable`, `settlement-comparison-skipped` | Shared extract signature and shape. | The presented extract. | The signature under the pinned rail key. | id `extract`. | `verifyPresentedExtract`, `index.ts:562` |
+| step 3 extract scope | `extract-scope-mismatch`, `unstated-audit-window`, `unstated-audit-scope` | Shared extract signature. | Body `windowStartMs`, `windowEndMs`, `accountId`, `railId`, and the same fields on a neighbour. | Row `timestampMs` inside that window, and row `ref`. | id `extract`, or the row ref. | `expectedWindowState`, `index.ts:2238` |
+| issuer pin | `issuer-key-mismatch`, `unauthenticated-issuer`, `trust-key-unreadable`, `carried-key-mismatch` | Shared receipt payload equality. Diagnosis also reads checkpoint `epoch`, `chainHeadHash`, and `prevCheckpointHash`. | Receipts and checkpoints that verify under a usable issuer pin. | The pin, not the carried key. | Nonce, ref, or `epoch-N`. | `pinnedKeys`, `index.ts:257` |
+| retention and audience | `retention-before-window-end`, `retention-short`, `retention-unstated`, `count-audience-unstated`, `count-audience-exceeded`, `identifier-scope-unstated`, `identifier-scope-global`, `timing-audience-exceeded` | The checkpoint signature under a usable issuer pin. A carried key is not this decision. | Coverage checkpoints. | `retentionUntilMs` (-70108), `endMs`, `disputePeriodMs` (-70109), `countAudience` (-70110), `identifierScope` (-70111), `timingAudience` (-70112). | `epoch-N`. | `receiptTimeGate`, `index.ts:3833`; `applyRetentionAudience`, `index.ts:3848` |
+| checkpoint time anchor | `time-anchor-missing`, `time-anchor-digest-mismatch`, `time-anchor-endms-mismatch`, `time-anchor-before-window-end`, `time-anchor-late`, `time-anchor-header-unpinned`, and the proof-parse codes | SHA-256 of the checkpoint COSE octets. Bitcoin options are read only after that digest matches. | The checkpoint whose digest matches. | Signed `endMs` against the block time. A different caller `endMs` is `time-anchor-endms-mismatch`. | `epoch-N`, or `id: "time-anchor"` when no checkpoint matches. | `verifyCheckpointTimeAnchor`, `packages/checkpoint/src/time-anchor.ts:647` |
+| extract time anchor | the same `time-anchor-*` codes | The signature is re-encoded as standard padded base64. The body must be I-JSON. The key must be a SubjectPublicKeyInfo. | The presented extract whose anchored digest matches. A failed proof does not cover. | Signed `windowEndMs` from the hashed copy, against the block time. | A bound extract is `extract:` plus account, rail and window. Hex, an unreadable header, and an unmatched digest use `id: "time-anchor"`. | `prepareAnchoredExtract`, `time-anchor.ts:770`; `collectExtractAnchorNotes`, `index.ts:3957` |
+| witness | `checkpoint-not-anchored`, `witness-entry-unattributable`, `checkpoint-withheld`, `witness-inclusion-invalid`, `witness-inclusion-not-exercised`, `equivocation`, `unauthenticated-witness` | The inclusion receipt and the checkpoint signature. | Checkpoints and inclusion receipts. `epoch` and `statementHash` select the log entry. | The inclusion proof against the checkpoint's signed octets. | `epoch-N`. `unauthenticated-witness` names the missing witness pin. | `findTransparencyWitness`, `index.ts:1628`; pushed at `index.ts:3387` |
 
 `identifierScope` (-70111) is `interaction`, `domain`, or `global`.
 `timingAudience` (-70112) is `public`, `parties`, or `auditor`, the same
@@ -78,13 +95,17 @@ are sign and decode refusals, not finding codes. `requireIdentifierScope`
 warns `identifier-scope-unstated` when the claim is absent and
 `identifier-scope-global` when the claim is `global`. A verifier role
 outside `timingAudience` warns `timing-audience-exceeded`. The checks that
-read receipt `timestampMs` are then listed and not run, and the report
-does not record a pass for them: per-receipt window membership, count,
-totals, checkpoint head, the expiry sentence of step 4 manifest terms,
-the time arm of step 5 ref sieve, and the receipt arm of step 5 boundary.
-Window adjacency, the receipt chain, and the checkpoint chain do not read
+read receipt `timestampMs` are withheld only for checkpoints that verify
+under a usable issuer pin. A carried key does not withhold them. When
+every such checkpoint excludes the role, the checks are listed and not
+run, and the report does not record a pass for them: per-receipt window
+membership, count, totals, checkpoint head, the expiry sentence of step 4
+manifest terms, the time arm of step 5 ref sieve, and the receipt arm of
+step 5 boundary. When only some trusted checkpoints exclude the role,
+those checks are withheld only for that checkpoint's window. Window
+adjacency, the receipt chain, and the checkpoint chain do not read
 receipt `timestampMs` and still run. The list is built in
-`packages/audit/src/index.ts:3754-3787`.
+`packages/audit/src/index.ts:3805-3846`.
 
 `auditWindows` runs the same per-window audit. Across windows it reads
 `nonce` and `outcome` (`packages/audit/src/windows.ts:154-170`),
@@ -98,34 +119,26 @@ and then runs this walk. It compares no extra spend claim
 These rows run when the audit's profile is the decision profile.
 `packages/audit/src/profiles/decision.ts`.
 
-| Check | Finding codes | Claims read | Where |
-|---|---|---|---|
-| decision match | `effect-mismatch`, `effect-class-mismatch` | Decision `ref` (-70508), `effectHash` (-70509), `effectClass` (-70513). Effect row `ref`, `effectHash`, `effectClass`. | `decision.ts:24-47` |
-| decision expects a row | `decision-without-effect`, `effect-without-decision`, `effect-against-refusal` | Decision `decision` (-70506). `allow` expects a row. | `decision.ts:27-28`, `:57-62` |
-| decision duplicate ref | `duplicate-ref` | Decision `ref`. Effect row `ref`. | same ref index as spend, `index.ts:1060-1076` |
-| decision aggregate | `decision-without-effect`, `effect-without-decision` | Counts of records and rows for one `ref`. No amount. | `decision.ts:81-101` |
-| decision chain | `receipt-chain-break` | Decision `prevRecordHash` (-70512), compared with the previous record's hash. | `packages/core/src/decision-record.ts:246-260`; `index.ts:3243-3251` |
-| decision window, count, totals | `window-coverage`, `checkpoint-total-mismatch` | `timestampMs` (-70510) for the window. Totals count `decision` as allow / deny / defer. | `packages/checkpoint/src/checkpoint.ts:278-288` |
-| decision hash grammar | `malformed-policy-hash` | Decision `policyHash` (-70504). | `index.ts:2188-2189` |
+| Check | Finding codes | Verify | Select | Compare | Finding id or text | Where |
+|---|---|---|---|---|---|---|
+| decision match | `effect-mismatch`, `effect-class-mismatch` | Shared decision payload equality. Effect shape reads `actor` and does not compare it. | `decision` allow, joined by `ref` (-70508). | `effectHash` (-70509) and `effectClass` (-70513) against the effect row. | The ref. | `decision.ts:24-47` |
+| decision expects a row | `decision-without-effect`, `effect-without-decision`, `effect-against-refusal` | Shared decision payload equality. | `decision` (-70506). `allow` expects a row. The finding names `ref` and `nonce`. | Whether that ref has an effect row. | The nonce or the ref. | `decision.ts:27-28`, `:57-62` |
+| decision duplicate ref | `duplicate-ref` | Shared decision payload equality. | Decision refs are grouped for the aggregate only. `pushDuplicateRefsFromGroups(receiptGroups, [])` does not emit a finding. | Repeated effect rows. | The effect row ref. | `index.ts:1086-1087` |
+| decision aggregate | `decision-without-effect`, `effect-without-decision` | Shared decision payload equality. | Records with `decision` allow, and rows, grouped by `ref`. | Counts. No amount. | The ref. | `decision.ts:81-101` |
+| decision chain | `receipt-chain-break` | Shared decision payload equality. | Chain order by `prevRecordHash` (-70512). | That hash against the previous record's hash. Verification reads `nonce`. | The nonce. | `decision-record.ts:246-260` |
+| decision window, count, totals | `window-coverage`, `checkpoint-total-mismatch` | Shared decision payload equality and the checkpoint signature. | `timestampMs` (-70510) in checkpoint `epoch`, `startMs`, `endMs`. | `receiptCount` and `totals`, which count `decision` as allow / deny / defer. The head uses `decisionRecordHash` of the last in-window record. | The nonce, or `epoch-N`. | `checkpoint.ts:278-288`; `findCheckpointTotalMismatches`, `index.ts:1428` |
+| decision hash grammar | `malformed-policy-hash` | Shared decision shape also format-checks `requestHash` and `inputsHash`. | The presented record. | `policyHash` (-70504) is 64-character lowercase hex. | The nonce. | `findMalformedHashClaims`, `index.ts:2215`; shape at `decision-record.ts:142-151` |
 
-## Claims no check reads
+## Claims read by verification
 
-These are carried and signed. No audit check compares them.
+No signed claim is left unread. The claims that used to be listed as unread are read by the shared steps, not by a business comparison of their own:
 
-| Claim | Label | Evidence |
-|---|---|---|
-| Receipt `payer` | -70001 | The only audit write is the unsigned-claims fallback, which appends U+0000 so a non-object body fails verification (`index.ts:299-304`). No check compares the payer text. |
-| Manifest `description` | -70201 | Encoded in `packages/manifest/src/index.ts:62`. The terms walk does not read it. |
-| Manifest `cancelCondition` | -70205 | Encoded in `manifest/src/index.ts:66`. The terms walk does not read it. |
-| Effect row `actor` | (no label) | `effect.ts:14`. The decision profile records that `actor` is carried and not measured (`decision.ts:72-76`). |
-| Decision `decider` | -70501 | No read under `packages/audit`. |
-| Decision `subject` | -70502 | No read under `packages/audit`. |
-| Decision `requestHash` | -70503 | Not in the audit hash grammar. `findMalformedHashClaims` pushes `policyHash` only (`index.ts:2189`). |
-| Decision `inputsHash` | -70505 | No read under `packages/audit`. |
-| Decision `reasonCode` | -70507 | No read under `packages/audit`. |
+- Receipt `payer` (-70001) is inside receipt payload equality.
+- Manifest `description` (-70201) and `cancelCondition` (-70205) are inside manifest body equality (`manifest-body-mismatch`).
+- Effect row `actor` is read by effect shape (`malformed-effect-actor`). The decision match still does not compare it (`decision.ts:72-76`).
+- Decision `decider` (-70501), `subject` (-70502), `requestHash` (-70503), `inputsHash` (-70505), and `reasonCode` (-70507) are inside decision payload equality. `requestHash` and `inputsHash` are also format-checked.
 
-`payer`, and every other claim, is still inside `receiptHash`. The chain
-and the checkpoint head compare that digest. They do not open `payer`.
+`payer` is also inside `receiptHash`. The chain and the checkpoint head compare that digest. They do not open `payer` as a business field.
 
 ## Step 8 and a pseudonymous payee
 
@@ -133,10 +146,11 @@ Step 8 matches three rail-extract fields: `ref`, `amount`, and
 `currency`.
 
 The join is receipt `x402PaymentRef` to row `ref`
-(`profile.ts:179-180`, `index.ts:1145-1156`). The one-to-one comparison
+(`profile.ts:179-180`, `index.ts:1161`). The one-to-one comparison
 is `amount` and `currency` as exact strings (`profile.ts:190-197`).
 Row `timestampMs` is not part of that comparison. Row `beneficiary` is
-the separate beneficiary check. Receipt `payee` is not read.
+the separate beneficiary check. Receipt `payee` is not read by this
+match. It is read by the shared receipt payload equality.
 
 A pseudonymous payee, an HMAC of a domain key and an interaction id
 rendered as text, leaves step 8 unchanged. `payee` is a text claim
@@ -148,7 +162,7 @@ pseudonym and checks this.
 Two other checks compare the payee text as exact octets:
 
 - `beneficiary-mismatch`, when the row's `beneficiary` is a string and
-  differs from `payee` (`index.ts:1223-1233`). The same HMAC text on
+  differs from `payee` (`index.ts:1242`). The same HMAC text on
   both sides passes. A row with no `beneficiary` does not run the check.
 - `manifest-terms-mismatch`, when the signed manifest payload has a
   string `payee` and it differs (`profile.ts:160-162`). The same text

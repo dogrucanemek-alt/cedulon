@@ -12,8 +12,27 @@ redactable. An older verifier ignores it.
 
 There is no `requireTimingAudience`. An absent claim, or a verifier that
 states no role, produces no `timing-audience-exceeded` warning. When
-`verifierRole` is set and is outside the stated audience, the audit warns
-`timing-audience-exceeded` and the completeness guarantee is conditional.
+`verifierRole` is set and is outside the stated audience of a checkpoint
+the audit already trusts, the audit warns `timing-audience-exceeded` and
+the completeness guarantee is conditional.
+
+Withholding is decided only from checkpoints the audit already trusts
+for coverage: those that verify under a usable issuer pin. A carried
+key is not that pin. `verifyCheckpoint` on the key a checkpoint carries
+is not used for this decision. With no usable issuer pin, receipt times
+are not withheld and every check runs.
+
+When every trusted coverage checkpoint excludes the role, the checks
+below are not run. The guarantee is conditional. `checksNotRun` lists
+them and the reason. `ok` is not a pass for a check on that list. The
+warning says which checkpoint excluded the role.
+
+If only some trusted checkpoints carry a stricter `timingAudience`,
+receipt-time comparisons are withheld only for that checkpoint's window.
+The other trusted windows still run. `checksNotRun` is omitted, because
+the checks did run for the windows that include the role.
+`timing-audience-exceeded` names each withheld epoch, so a missing
+finding on that epoch is not a pass, and the guarantee is conditional.
 
 A verifier outside `timingAudience` cannot check window membership per
 receipt. The checks that read receipt `timestampMs` are not run. The

@@ -598,6 +598,17 @@ export function inCheckpointWindow(timestampMs: number, cp: SignedCheckpoint): b
   return timestampMs >= cp.claims.startMs && timestampMs < cp.claims.endMs;
 }
 
+/** True when every window that contains the instant is one this verifier may not time. */
+function onlyInWithheldWindows(
+  timestampMs: number,
+  checkpoints: readonly SignedCheckpoint[],
+  epochs: ReadonlySet<number>,
+): boolean {
+  if (epochs.size === 0) return false;
+  const hits = checkpoints.filter((cp) => inCheckpointWindow(timestampMs, cp));
+  return hits.length > 0 && hits.every((cp) => epochs.has(cp.claims.epoch));
+}
+
 export function receiptsInWindow<T extends { claims: { timestampMs: number } }>(
   receipts: T[],
   cp: SignedCheckpoint,
@@ -1044,6 +1055,7 @@ function classifySettlementMatches(
     PresentedRow
   >,
   withholdReceiptTimes = false,
+  receiptTimeHidden: (timestampMs: number) => boolean = () => false,
 ): { findings: Finding[]; counts: MatchCounts; carried: EdgeRef[]; deferredRows: DeferredRow[]; matched: string[] } {
   const findings: Finding[] = [];
   const carried: EdgeRef[] = [];
@@ -1235,8 +1247,9 @@ function classifySettlementMatches(
   }
 
   const classifyUnmatchedReceipt = (ref: string, r: PresentedRecord): void => {
-    const open = withholdReceiptTimes ? false : nearOpen(r.claims.timestampMs);
-    const close = withholdReceiptTimes ? false : nearClose(r.claims.timestampMs);
+    const hidden = withholdReceiptTimes || receiptTimeHidden(r.claims.timestampMs);
+    const open = hidden ? false : nearOpen(r.claims.timestampMs);
+    const close = hidden ? false : nearClose(r.claims.timestampMs);
     const namedByPrev =
       consecutivePrev &&
       adjacentNamesReceipt(r, ref, boundary!.prevRows, (row) => {
@@ -1352,6 +1365,7 @@ export function findWindowCoverage(
   words: ProfileWords = SPEND_PROFILE.words,
   expectedRootPrev: string | null = null,
   withholdReceiptTimes = false,
+  withheldEpochs: ReadonlySet<number> = new Set(),
 ): Finding[] {
   const findings: Finding[] = [];
   const ordered = [...checkpoints].sort((a, b) => a.claims.epoch - b.claims.epoch);
@@ -1381,6 +1395,7 @@ export function findWindowCoverage(
       ? orderByIssuerChain(receipts as SignedReceipt[], expectedRootPrev)
       : { ordered: receipts, leftover: [] as PresentedRecord[] };
   for (const r of [...chained.ordered, ...chained.leftover]) {
+    if (onlyInWithheldWindows(r.claims.timestampMs, checkpoints, withheldEpochs)) continue;
     const hits = checkpoints.filter((cp) => inCheckpointWindow(r.claims.timestampMs, cp));
     if (hits.length === 0) {
       findings.push({
@@ -1422,6 +1437,7 @@ export function findCheckpointTotalMismatches(
   expectedFirstPrevCheckpoint: string | null = null,
   verify: (cp: SignedCheckpoint) => boolean = (cp) => verifyCheckpoint(cp),
   withholdReceiptTimes = false,
+  withheldEpochs: ReadonlySet<number> = new Set(),
 ): Finding[] {
   const findings: Finding[] = [];
   // Out of scope: verify / totalsFn mutating receipts during the audit.
@@ -1439,7 +1455,7 @@ export function findCheckpointTotalMismatches(
       });
       continue;
     }
-    if (withholdReceiptTimes) continue;
+    if (withholdReceiptTimes || withheldEpochs.has(cp.claims.epoch)) continue;
     const inWindow = receiptsInWindow(receipts, cp);
     const inWindowOnChain =
       pop === "spend"
@@ -2145,7 +2161,7 @@ function assertAuditBounds(input: AuditInput): void {
     throwAuditTooLarge("inclusions", input.inclusionReceipts?.length ?? 0, AUDIT_MAX_INCLUSIONS);
   }
   assertTimeAnchorBound(input.timeAnchor);
-  assertExtractAnchorBound(input.extractAnchors);
+  if (extractOptionsAsked(input)) assertExtractAnchorBound(input.extractAnchors);
 }
 
 function timeAnchorCount(raw: AuditInput["timeAnchor"]): number {
@@ -2157,6 +2173,20 @@ function timeAnchorCount(raw: AuditInput["timeAnchor"]): number {
 function assertTimeAnchorBound(raw: AuditInput["timeAnchor"]): void {
   const count = timeAnchorCount(raw);
   if (count > AUDIT_MAX_CHECKPOINTS) throwAuditTooLarge("timeAnchors", count, AUDIT_MAX_CHECKPOINTS);
+}
+
+/**
+ * True only when the caller presented an extract-anchor option.
+ * `hasOwnProperty` does not read a getter, so an absent option cannot change the report.
+ */
+function extractOptionsAsked(input: object): boolean {
+  const record = input as { extractAnchors?: unknown; requireExtractAnchor?: unknown };
+  const hasAnchors = Object.prototype.hasOwnProperty.call(record, "extractAnchors");
+  const hasRequire = Object.prototype.hasOwnProperty.call(record, "requireExtractAnchor");
+  if (!hasAnchors && !hasRequire) return false;
+  const anchors = hasAnchors ? record.extractAnchors : undefined;
+  const required = hasRequire && record.requireExtractAnchor === true;
+  return anchors !== undefined || required;
 }
 
 /** Same cap and the same hex object as `timeAnchors`. The axis name is the input. */
@@ -2931,7 +2961,10 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     attested = [...chained.ordered, ...chained.leftover];
   }
 
-  const timesWithheld = receiptTimesWithheld(input);
+  const receiptTime = receiptTimeGate(input, issuerPinUsable ? coverageCheckpoints : [], issuerPinUsable);
+  const timesWithheld = receiptTime.all;
+  const timeHidden = (timestampMs: number) =>
+    !timesWithheld && onlyInWithheldWindows(timestampMs, workingCheckpoints, receiptTime.epochs);
 
   // A terms mismatch is a charge: this receipt broke the terms it named.
   // The same split as receiptRef clashes. With a usable pin the walk is
@@ -2959,7 +2992,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     } else {
     for (const r of issuerPinUsable ? attested : unpinnedWorkingSet) {
       if (isDecisionRecord(r, pop) || r.claims.noManifest === true || r.claims.manifestHash !== presentedHash) continue;
-      const broken = profile.terms(r, terms).filter((line) => (timesWithheld ? !line.startsWith("settled at ") : true));
+      const hideTime = timesWithheld || timeHidden(r.claims.timestampMs);
+      const broken = profile.terms(r, terms).filter((line) => (hideTime ? !line.startsWith("settled at ") : true));
       if (broken.length > 0) {
         const charge = {
           code: "manifest-terms-mismatch" as const,
@@ -2989,7 +3023,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
           if (ref !== null && extractRefs.has(ref)) {
             return true;
           }
-          if (timesWithheld) return ref === null;
+          if (timesWithheld || timeHidden(r.claims.timestampMs)) return ref === null;
           return (
             r.claims.timestampMs >= input.extract!.body.windowStartMs &&
             r.claims.timestampMs < input.extract!.body.windowEndMs
@@ -3181,7 +3215,14 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     });
     matchCounts = unreconciledCounts(inScope, reconciled, profile);
   } else {
-    const classified = classifySettlementMatches(inScope, reconciled, settlementBoundary, profile, timesWithheld);
+    const classified = classifySettlementMatches(
+      inScope,
+      reconciled,
+      settlementBoundary,
+      profile,
+      timesWithheld,
+      timeHidden,
+    );
     findings.push(...classified.findings);
     matchCounts = classified.counts;
     carried = classified.carried;
@@ -3277,9 +3318,20 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       expectedFirstPrevCheckpoint,
       pinVerify,
       timesWithheld,
+      receiptTime.epochs,
     ),
   );
-  findings.push(...findWindowCoverage(diagnosticReceipts, workingCheckpoints, pop, w, expectedRootPrev, timesWithheld));
+  findings.push(
+    ...findWindowCoverage(
+      diagnosticReceipts,
+      workingCheckpoints,
+      pop,
+      w,
+      expectedRootPrev,
+      timesWithheld,
+      receiptTime.epochs,
+    ),
+  );
 
   // A witness only adds evidence once the verifier has named the log. Until then
   // its inclusion receipts are a log anyone could have invented, and letting them
@@ -3772,18 +3824,25 @@ function checksNotRunFor(profileId: string): CheckNotRun[] {
   return names.map((check) => ({ check, reason: RECEIPT_TIME_REASON }));
 }
 
-/** A verified checkpoint whose timing audience excludes the stated role. */
-function receiptTimesWithheld(input: AuditInput): boolean {
-  if (input.verifierRole === undefined) return false;
-  const pins = input.issuerTrust
-    ? pinPemsOf(input.issuerTrust.publicKeyPem).filter((pem) => toSpkiDer(pem) !== null)
-    : [];
-  for (const cp of input.checkpoints) {
-    const authentic = pins.length > 0 ? checkpointAttestedByPins(cp, pins) : verifyCheckpoint(cp);
-    if (!authentic) continue;
-    if (verifierOutsideTimingAudience(cp.claims, input.verifierRole)) return true;
-  }
-  return false;
+/**
+ * Receipt-time checks are withheld only for checkpoints the audit already
+ * trusts for coverage. A key the checkpoint carries is not that trust.
+ * With no usable issuer pin, nothing is withheld.
+ * `all` is today's whole-audit withhold: every coverage checkpoint excludes the role.
+ */
+function receiptTimeGate(
+  input: AuditInput,
+  coverage: readonly SignedCheckpoint[],
+  issuerPinUsable: boolean,
+): { all: boolean; epochs: ReadonlySet<number> } {
+  const none = { all: false, epochs: new Set<number>() };
+  if (input.verifierRole === undefined || !issuerPinUsable || coverage.length === 0) return none;
+  const excluding = coverage.filter((cp) => verifierOutsideTimingAudience(cp.claims, input.verifierRole));
+  if (excluding.length === 0) return none;
+  return {
+    all: excluding.length === coverage.length,
+    epochs: new Set(excluding.map((cp) => cp.claims.epoch)),
+  };
 }
 
 function applyRetentionAudience(
@@ -3887,9 +3946,6 @@ function missingExtractAnchor(slot: ExtractAnchorSlot): Finding {
   };
 }
 
-const NO_EXTRACT_ANCHOR_DETAIL =
-  "no OpenTimestamps proof was supplied, so there is no evidence of when an extract existed that the rail does not control, and the completeness guarantee is conditional";
-
 /**
  * Absent proof and no `requireExtractAnchor`: no notes.
  *
@@ -3912,19 +3968,7 @@ function collectExtractAnchorNotes(
   assertExtractAnchorBound(raw);
   const anchors = listTimeAnchors(raw).filter((anchor) => proofHexOf(anchor) !== undefined);
   if (anchors.length === 0) {
-    if (requireExtractAnchor !== true) return { findings, warnings };
-    if (slots.length === 0) {
-      warnings.push({
-        window: 0,
-        finding: {
-          code: "time-anchor-missing",
-          id: "time-anchor",
-          severity: "warn",
-          detail: NO_EXTRACT_ANCHOR_DETAIL,
-        },
-      });
-      return { findings, warnings };
-    }
+    if (requireExtractAnchor !== true || slots.length === 0) return { findings, warnings };
     for (const slot of slots) warnings.push({ window: slot.window, finding: missingExtractAnchor(slot) });
     return { findings, warnings };
   }
@@ -3967,6 +4011,9 @@ function collectExtractAnchorNotes(
     }
     pushTimeAnchor(result, slot.id, found, warned);
     place(slot.window, found, warned);
+    // A proof that does not verify does not cover. Late, skew and test-network
+    // stay anchored and do cover. A warning whose status is failure does not.
+    if (result.status !== "anchored") return;
     const key = digestOf.get(slot.extract);
     for (const other of slots) {
       if (other.extract === slot.extract || (key !== undefined && digestOf.get(other.extract) === key)) {
@@ -4035,6 +4082,7 @@ function collectExtractAnchorNotes(
 }
 
 function applyExtractTimeAnchor(input: AuditInput, findings: Finding[], warnings: Finding[]): void {
+  if (!extractOptionsAsked(input)) return;
   const notes = collectExtractAnchorNotes(input.extractAnchors, input.requireExtractAnchor, presentedExtractSlots(input));
   for (const note of notes.findings) findings.push(note.finding);
   for (const note of notes.warnings) warnings.push(note.finding);
@@ -4047,13 +4095,15 @@ function timeAnchorsForRun(input: WindowsInput): WindowTimeAnchorNotes {
     input.requireTimeAnchor,
     input.windows.flatMap((window, index) => window.checkpoints.map((cp) => ({ window: index, cp }))),
   );
-  const extracts = collectExtractAnchorNotes(
-    input.extractAnchors,
-    input.requireExtractAnchor,
-    input.windows.flatMap((window, index) =>
-      window.extract && typeof window.extract === "object" ? [makeExtractSlot(window.extract, index, pop)] : [],
-    ),
-  );
+  const extracts = extractOptionsAsked(input)
+    ? collectExtractAnchorNotes(
+        input.extractAnchors,
+        input.requireExtractAnchor,
+        input.windows.flatMap((window, index) =>
+          window.extract && typeof window.extract === "object" ? [makeExtractSlot(window.extract, index, pop)] : [],
+        ),
+      )
+    : { findings: [], warnings: [] };
   return {
     findings: [...checkpoints.findings, ...extracts.findings],
     warnings: [...checkpoints.warnings, ...extracts.warnings],
@@ -4869,7 +4919,7 @@ export function auditWindows(input: WindowsInput): WindowsReport {
   return withIntentionalThrowScope(() => {
     try {
       assertTimeAnchorBound(input.timeAnchor);
-      assertExtractAnchorBound(input.extractAnchors);
+      if (extractOptionsAsked(input)) assertExtractAnchorBound(input.extractAnchors);
       const report = runWindows(input, {
         auditDetailed: (windowInput) => auditDetailedWalk(windowInput),
         guarantee: reportGuarantee,

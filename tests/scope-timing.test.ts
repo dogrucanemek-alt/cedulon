@@ -137,6 +137,8 @@ function run(opts: {
   rows: RailSettlement[];
   window?: { start: number; end: number; skew?: number };
   verifierRole?: Role;
+  /** Null omits the issuer pin. A string replaces the checkpoint signer's key. */
+  issuerPem?: string | null;
   requireIdentifierScope?: boolean;
   manifest?: ReturnType<typeof signManifest>;
   manifestKey?: string;
@@ -167,7 +169,9 @@ function run(opts: {
       windowStartMs: start,
       windowEndMs: end,
     },
-    issuerTrust: { publicKeyPem: opts.keys.publicKeyPem },
+    ...(opts.issuerPem === null
+      ? {}
+      : { issuerTrust: { publicKeyPem: opts.issuerPem ?? opts.keys.publicKeyPem } }),
     ...(opts.verifierRole !== undefined ? { verifierRole: opts.verifierRole } : {}),
     ...(opts.requireIdentifierScope !== undefined ? { requireIdentifierScope: opts.requireIdentifierScope } : {}),
     ...(opts.manifest !== undefined ? { manifest: opts.manifest } : {}),
@@ -914,6 +918,119 @@ describe("timingAudience", () => {
     assert.equal(report.windows[1]?.checksNotRun, undefined);
     assert.equal(report.windows[1]?.warnings.some((item) => item.code === "identifier-scope-unstated"), true);
     assert.equal(report.guarantee, "conditional");
+  });
+
+  it("a forged checkpoint does not withhold checks when no issuer pin is set", () => {
+    const attacker = receipts.generateReceiptKeys();
+    const inside = spend(attacker, { timestampMs: T0, nonce: "n-inside--------", x402PaymentRef: "ref-in" });
+    const outside = spend(attacker, {
+      timestampMs: T0 - 1,
+      nonce: "n-outside-------",
+      x402PaymentRef: "ref-out",
+      prevReceiptHash: receiptHash(inside),
+    });
+    const forged = checkpointFor(attacker, [inside], { timingAudience: "auditor", receiptCount: 0 });
+    const report = run({
+      keys: attacker,
+      receipts: [inside, outside],
+      checkpoints: [forged],
+      rows: [row("ref-in"), row("ref-out", { timestampMs: T0 - 1 })],
+      verifierRole: "public",
+      issuerPem: null,
+    });
+    assert.notEqual(finding(report, "window-coverage", outside.claims.nonce), undefined);
+    assert.notEqual(finding(report, "checkpoint-total-mismatch", "epoch-1-count"), undefined);
+    assert.equal(report.checksNotRun, undefined);
+  });
+
+  it("a pinned checkpoint that excludes the role withholds the checks and is not a pass", () => {
+    const keys = receipts.generateReceiptKeys();
+    const inside = spend(keys, { timestampMs: T0 });
+    const report = run({
+      keys,
+      receipts: [inside],
+      checkpoints: [checkpointFor(keys, [inside], { timingAudience: "auditor", receiptCount: 0 })],
+      rows: [row("ref-1")],
+      verifierRole: "public",
+    });
+    assert.equal(report.guarantee, "conditional");
+    assert.deepEqual(skipped(report), [...RECEIPT_TIME_CHECKS]);
+    assert.equal(skipped(report).every((check) => (report.checksNotRun ?? []).find((item) => item.check === check)?.reason === TIME_REASON), true);
+    assert.notEqual(warning(report, "timing-audience-exceeded"), undefined);
+    assert.equal(finding(report, "checkpoint-total-mismatch", "epoch-1-count"), undefined);
+    const note = readFileSync(join(root, "spec", "notes", "timing-audience.md"), "utf8");
+    assert.equal(note.includes("usable issuer pin"), true);
+    assert.equal(note.includes("only for that checkpoint's window"), true);
+  });
+
+  it("an unpinned forged checkpoint does not hide a pinned checkpoint's checks", () => {
+    const honest = receipts.generateReceiptKeys();
+    const attacker = receipts.generateReceiptKeys();
+    const outside = spend(honest, { timestampMs: T0 - 1 });
+    const honestCp = checkpointFor(honest, [outside], { timingAudience: "public" });
+    const forged = checkpointFor(
+      attacker,
+      [],
+      { timingAudience: "auditor", receiptCount: 0 },
+      { start: T0 - 10_000, end: T0, epoch: 2, prev: checkpointHash(honestCp) },
+    );
+    const report = run({
+      keys: honest,
+      receipts: [outside],
+      checkpoints: [honestCp, forged],
+      rows: [row("ref-1", { timestampMs: T0 - 1 })],
+      verifierRole: "public",
+      window: { start: T0 - 10_000, end: T0 + 10_000 },
+    });
+    assert.notEqual(finding(report, "window-coverage", outside.claims.nonce), undefined);
+    assert.equal(report.checksNotRun, undefined);
+  });
+
+  it("withholds receipt-time checks only for the trusted checkpoints that exclude the role", () => {
+    const keys = receipts.generateReceiptKeys();
+    const first = spend(keys, { timestampMs: T0, nonce: "n1--------------", x402PaymentRef: "ref-1" });
+    const second = spend(keys, {
+      timestampMs: T0 + 10_000,
+      nonce: "n2--------------",
+      x402PaymentRef: "ref-2",
+      prevReceiptHash: receiptHash(first),
+    });
+    const open = checkpointFor(keys, [first], { timingAudience: "public", receiptCount: 0 }, { start: T0, end: T0 + 10_000, epoch: 1 });
+    const closed = checkpointFor(
+      keys,
+      [second],
+      { timingAudience: "auditor", receiptCount: 0 },
+      { start: T0 + 10_000, end: T0 + 20_000, epoch: 2, prev: checkpointHash(open) },
+    );
+    const report = run({
+      keys,
+      receipts: [first, second],
+      checkpoints: [open, closed],
+      rows: [row("ref-1"), row("ref-2", { timestampMs: T0 + 10_000 })],
+      verifierRole: "public",
+      window: { start: T0, end: T0 + 20_000 },
+    });
+    assert.notEqual(finding(report, "checkpoint-total-mismatch", "epoch-1-count"), undefined);
+    assert.equal(finding(report, "checkpoint-total-mismatch", "epoch-2-count"), undefined);
+    assert.notEqual(warning(report, "timing-audience-exceeded"), undefined);
+    assert.equal(report.guarantee, "conditional");
+    assert.equal(report.checksNotRun, undefined);
+  });
+
+  it("an unreadable issuer pin does not let a carried key withhold checks", () => {
+    const attacker = receipts.generateReceiptKeys();
+    const outside = spend(attacker, { timestampMs: T0 - 1 });
+    const forged = checkpointFor(attacker, [outside], { timingAudience: "auditor" });
+    const report = run({
+      keys: attacker,
+      receipts: [outside],
+      checkpoints: [forged],
+      rows: [row("ref-1", { timestampMs: T0 - 1 })],
+      verifierRole: "public",
+      issuerPem: "not-a-key",
+    });
+    assert.notEqual(finding(report, "window-coverage", outside.claims.nonce), undefined);
+    assert.equal(report.checksNotRun, undefined);
   });
 });
 
