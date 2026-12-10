@@ -233,6 +233,7 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
       verifierRole: input.verifierRole,
       requireRetention: input.requireRetention,
       requireCountAudience: input.requireCountAudience,
+      requireIdentifierScope: input.requireIdentifierScope,
     };
     // Window i > 0 anchors on the last coverage-set checkpoint of window i-1,
     // never on a refused or merely diagnostic one.

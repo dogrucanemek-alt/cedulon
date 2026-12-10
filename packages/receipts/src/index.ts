@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, verify } from "node:crypto";
 import { AMOUNT_RE, canonical, hashClaimRefusal, isUintClaim, isValidHashText, jcsEncodeRefusal } from "@cedulon/core";
 import {
   CTY_COUNTERSIGN,
@@ -101,6 +101,30 @@ function assertTextClaim(value: unknown, name: string): void {
 
 export function isValidNonce(nonce: string): boolean {
   return Buffer.byteLength(nonce, "utf8") >= NONCE_MIN_BYTES;
+}
+
+/**
+ * HMAC-SHA-256 of a fixed encoding of role and interaction id, lowercase hex.
+ * A string key is UTF-8. A byte key is the raw HMAC key. Only the domain
+ * that holds the key can resolve the text.
+ */
+export function scopedIdentifier(
+  domainKey: string | Uint8Array,
+  role: "payer" | "payee",
+  interactionId: string,
+): string {
+  const keyBytes = typeof domainKey === "string" ? Buffer.from(domainKey, "utf8") : Buffer.from(domainKey);
+  if (keyBytes.length === 0) throw new Error("scoped-identifier-key-empty");
+  if (role !== "payer" && role !== "payee") throw new Error("scoped-identifier-role-invalid");
+  if (interactionId === "") throw new Error("scoped-identifier-interaction-empty");
+  const id = Buffer.from(interactionId, "utf8");
+  const message = Buffer.concat([
+    Buffer.from("cedulon-scoped-identifier-v1", "ascii"),
+    Buffer.from([0x00, role === "payer" ? 0x01 : 0x02, 0x00]),
+    Buffer.from([(id.length >>> 24) & 0xff, (id.length >>> 16) & 0xff, (id.length >>> 8) & 0xff, id.length & 0xff]),
+    id,
+  ]);
+  return createHmac("sha256", keyBytes).update(message).digest("hex");
 }
 
 export function generateReceiptKeys(): { publicKeyPem: string; privateKeyPem: string } {

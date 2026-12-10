@@ -101,7 +101,10 @@ SubjectPublicKeyInfo, not to the body alone. The window end is the
 signed `windowEndMs`. The same `time-anchor-*` codes name the extract
 by account, rail and window. More than 256 such anchors is
 `audit-too-large` on `extractAnchors`. An audit that does not pass
-these options is unchanged. `FINDING_CODES` stays 93.
+these options is unchanged. Extract anchors add no finding code. This
+tree's `FINDING_CODES` is 96 after `identifierScope` and `timingAudience`:
+`identifier-scope-unstated`, `identifier-scope-global`, and
+`timing-audience-exceeded`. The published 0.21.0 packages still have 93.
 
 `0.20.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `76dffd5`, and it is what an

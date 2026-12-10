@@ -1166,7 +1166,7 @@ describe("formatAudit prints from a plain one-read snapshot", () => {
   it("each listed report field is read exactly once", () => {
     // Explicit list: if formatAudit starts reading another top-level key, the
     // Proxy records it and this equality fails without exporting snapshot keys.
-    const expectedKeys = ["ok", "findings", "warnings", "guarantee", "summary", "scope", "counts"];
+    const expectedKeys = ["ok", "findings", "warnings", "guarantee", "summary", "scope", "counts", "checksNotRun"];
     const accessCounts: Record<string, number> = {};
     const base = reportWith({});
     const report = new Proxy(base, {

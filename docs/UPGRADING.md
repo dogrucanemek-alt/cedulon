@@ -32,8 +32,22 @@ that warning names the extract's account, rail and window. One anchor
 does not cover another extract. A neighbour extract used for a boundary
 decision is in that set. On `auditWindows` each window's extract is
 named once. These checks reuse the existing `time-anchor-*` codes.
-`FINDING_CODES` stays 93. An audit that passes neither new option
+That feature adds no finding code. An audit that passes neither new option
 produces the same report as before.
+
+## Prepared after 0.21.0: scoped identifiers and a timing audience
+
+This section is not a published release. The packages on npm at 0.21.0
+do not include it, and `FINDING_CODES` in those published packages stays 93.
+
+This tree adds `identifierScope` (-70111) and `timingAudience` (-70112).
+The finding list here is 96. `identifier-scope-unstated`,
+`identifier-scope-global`, and `timing-audience-exceeded` are appended
+after `count-audience-exceeded`. The refusals `identifier-scope-invalid`
+and `timing-audience-invalid` are sign and decode names, not finding codes.
+A verifier outside `timingAudience` does not receive a pass for the checks
+that read a receipt timestamp. `scopedIdentifier` is HMAC-SHA-256 of a
+fixed encoding of role and interaction id.
 
 ## 0.21.0: optional checkpoint claims, and an OpenTimestamps time anchor
 

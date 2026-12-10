@@ -106,6 +106,25 @@ structural claims and does not read these three.
 Encoding is deterministic CBOR. The optional labels are omitted when absent,
 and the map is bytewise key order.
 
+## Identifier scope and timing audience
+
+Two further optional signed claims may sit beside the retention claims.
+They are omitted when absent, they are not encoded as null, and they are
+not redactable. The issuer signature covers them, and so does the pq-hybrid
+half. `verifyCheckpointIgnoringFurtherLabels` does not read them.
+
+| Claim | Label | Rule |
+| --- | --- | --- |
+| `identifierScope` | -70111 | `interaction`, `domain`, or `global`. Anything else, including null, is the refusal `identifier-scope-invalid` |
+| `timingAudience` | -70112 | `public`, `parties`, or `auditor`, the same order as `countAudience`. Anything else, including null, is the refusal `timing-audience-invalid` |
+
+`requireIdentifierScope: true` warns `identifier-scope-unstated` when the
+claim is absent, and `identifier-scope-global` when the claim is `global`.
+Both leave the guarantee conditional. `timing-audience-exceeded` is a
+warning when `verifierRole` is outside the stated `timingAudience`. A
+verifier outside that audience does not receive a pass for the checks that
+read a receipt `timestampMs`. The report lists those checks as not run.
+
 ## Time anchor
 
 `verifyCheckpointTimeAnchor` checks an OpenTimestamps proof for the bare

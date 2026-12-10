@@ -28,6 +28,7 @@ import {
   anchoredExtractOctets,
   readOtsFileDigest,
   reviewCheckpointRetention,
+  verifierOutsideTimingAudience,
   verifyCheckpoint,
   verifyCheckpointTimeAnchor,
   verifyCheckpointUnderPin,
@@ -199,6 +200,9 @@ export const FINDING_CODES = [
   "retention-short",
   "count-audience-unstated",
   "count-audience-exceeded",
+  "identifier-scope-unstated",
+  "identifier-scope-global",
+  "timing-audience-exceeded",
 ] as const;
 
 export type FindingCode = (typeof FINDING_CODES)[number];
@@ -450,6 +454,11 @@ export type AuditCounts = {
   };
 };
 
+export type CheckNotRun = {
+  check: string;
+  reason: string;
+};
+
 export type AuditReport = {
   ok: boolean;
   findings: Finding[];
@@ -458,6 +467,11 @@ export type AuditReport = {
   summary: string;
   scope?: AuditScope;
   counts: AuditCounts;
+  /**
+   * Checks that were not run because per-receipt timestamps were not available.
+   * Omitted when every such check ran. Never a list of passes.
+   */
+  checksNotRun?: ReadonlyArray<CheckNotRun>;
 };
 
 /** Which window edge a carry or a deferred settlement row sits on. */
@@ -1029,6 +1043,7 @@ function classifySettlementMatches(
     PresentedRecord,
     PresentedRow
   >,
+  withholdReceiptTimes = false,
 ): { findings: Finding[]; counts: MatchCounts; carried: EdgeRef[]; deferredRows: DeferredRow[]; matched: string[] } {
   const findings: Finding[] = [];
   const carried: EdgeRef[] = [];
@@ -1220,8 +1235,8 @@ function classifySettlementMatches(
   }
 
   const classifyUnmatchedReceipt = (ref: string, r: PresentedRecord): void => {
-    const open = nearOpen(r.claims.timestampMs);
-    const close = nearClose(r.claims.timestampMs);
+    const open = withholdReceiptTimes ? false : nearOpen(r.claims.timestampMs);
+    const close = withholdReceiptTimes ? false : nearClose(r.claims.timestampMs);
     const namedByPrev =
       consecutivePrev &&
       adjacentNamesReceipt(r, ref, boundary!.prevRows, (row) => {
@@ -1336,6 +1351,7 @@ export function findWindowCoverage(
   pop: Population = "spend",
   words: ProfileWords = SPEND_PROFILE.words,
   expectedRootPrev: string | null = null,
+  withholdReceiptTimes = false,
 ): Finding[] {
   const findings: Finding[] = [];
   const ordered = [...checkpoints].sort((a, b) => a.claims.epoch - b.claims.epoch);
@@ -1357,6 +1373,8 @@ export function findWindowCoverage(
       });
     }
   }
+
+  if (withholdReceiptTimes) return findings;
 
   const chained =
     pop === "spend"
@@ -1403,6 +1421,7 @@ export function findCheckpointTotalMismatches(
   expectedRootPrev: string | null = null,
   expectedFirstPrevCheckpoint: string | null = null,
   verify: (cp: SignedCheckpoint) => boolean = (cp) => verifyCheckpoint(cp),
+  withholdReceiptTimes = false,
 ): Finding[] {
   const findings: Finding[] = [];
   // Out of scope: verify / totalsFn mutating receipts during the audit.
@@ -1420,6 +1439,7 @@ export function findCheckpointTotalMismatches(
       });
       continue;
     }
+    if (withholdReceiptTimes) continue;
     const inWindow = receiptsInWindow(receipts, cp);
     const inWindowOnChain =
       pop === "spend"
@@ -1986,6 +2006,12 @@ export type AuditInput = {
    * `count-audience-unstated`.
    */
   requireCountAudience?: boolean;
+  /**
+   * When true, a verified checkpoint with no `identifierScope` carries
+   * `identifier-scope-unstated`, and `identifierScope: global` carries
+   * `identifier-scope-global`. Both leave the guarantee conditional.
+   */
+  requireIdentifierScope?: boolean;
 };
 
 /** Largest honest audit in this suite is 41 receipts (case 86). 100× that. */
@@ -2905,6 +2931,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     attested = [...chained.ordered, ...chained.leftover];
   }
 
+  const timesWithheld = receiptTimesWithheld(input);
+
   // A terms mismatch is a charge: this receipt broke the terms it named.
   // The same split as receiptRef clashes. With a usable pin the walk is
   // attested, so a foreign receipt never invents a verdict. Without one
@@ -2931,7 +2959,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     } else {
     for (const r of issuerPinUsable ? attested : unpinnedWorkingSet) {
       if (isDecisionRecord(r, pop) || r.claims.noManifest === true || r.claims.manifestHash !== presentedHash) continue;
-      const broken = profile.terms(r, terms);
+      const broken = profile.terms(r, terms).filter((line) => (timesWithheld ? !line.startsWith("settled at ") : true));
       if (broken.length > 0) {
         const charge = {
           code: "manifest-terms-mismatch" as const,
@@ -2957,15 +2985,16 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   const inScope =
     input.extract && !extractRejected
       ? attested.filter((r) => {
-        const ref = profile.recordRef(r);
-        if (ref !== null && extractRefs.has(ref)) {
-          return true;
-        }
-        return (
-          r.claims.timestampMs >= input.extract!.body.windowStartMs &&
-          r.claims.timestampMs < input.extract!.body.windowEndMs
-        );
-      })
+          const ref = profile.recordRef(r);
+          if (ref !== null && extractRefs.has(ref)) {
+            return true;
+          }
+          if (timesWithheld) return ref === null;
+          return (
+            r.claims.timestampMs >= input.extract!.body.windowStartMs &&
+            r.claims.timestampMs < input.extract!.body.windowEndMs
+          );
+        })
     : attested;
 
   // Self-consistency is a question about the receipts this verifier accepts. Run
@@ -3152,7 +3181,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     });
     matchCounts = unreconciledCounts(inScope, reconciled, profile);
   } else {
-    const classified = classifySettlementMatches(inScope, reconciled, settlementBoundary, profile);
+    const classified = classifySettlementMatches(inScope, reconciled, settlementBoundary, profile, timesWithheld);
     findings.push(...classified.findings);
     matchCounts = classified.counts;
     carried = classified.carried;
@@ -3247,9 +3276,10 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       expectedRootPrev,
       expectedFirstPrevCheckpoint,
       pinVerify,
+      timesWithheld,
     ),
   );
-  findings.push(...findWindowCoverage(diagnosticReceipts, workingCheckpoints, pop, w, expectedRootPrev));
+  findings.push(...findWindowCoverage(diagnosticReceipts, workingCheckpoints, pop, w, expectedRootPrev, timesWithheld));
 
   // A witness only adds evidence once the verifier has named the log. Until then
   // its inclusion receipts are a log anyone could have invented, and letting them
@@ -3484,6 +3514,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       guarantee: reportGuarantee(warnings, hard),
       summary: reportSummary(hard, w, profile.codes.rowWithoutRecord),
       counts,
+      ...(timesWithheld ? { checksNotRun: checksNotRunFor(profile.id) } : {}),
       ...(input.extract
         ? {
             scope: {
@@ -3717,6 +3748,44 @@ function collectTimeAnchorNotes(
   return { findings, warnings };
 }
 
+const RECEIPT_TIME_REASON = "per-receipt timestamps were not available to this verifier";
+
+const SPEND_RECEIPT_TIME_CHECKS = [
+  "window",
+  "count",
+  "totals",
+  "checkpoint head",
+  "step 4 manifest terms",
+  "step 5 ref sieve",
+  "step 5 boundary",
+] as const;
+
+const DECISION_RECEIPT_TIME_CHECKS = [
+  "decision window, count, totals",
+  "checkpoint head",
+  "step 5 ref sieve",
+  "step 5 boundary",
+] as const;
+
+function checksNotRunFor(profileId: string): CheckNotRun[] {
+  const names = profileId === "decision" ? DECISION_RECEIPT_TIME_CHECKS : SPEND_RECEIPT_TIME_CHECKS;
+  return names.map((check) => ({ check, reason: RECEIPT_TIME_REASON }));
+}
+
+/** A verified checkpoint whose timing audience excludes the stated role. */
+function receiptTimesWithheld(input: AuditInput): boolean {
+  if (input.verifierRole === undefined) return false;
+  const pins = input.issuerTrust
+    ? pinPemsOf(input.issuerTrust.publicKeyPem).filter((pem) => toSpkiDer(pem) !== null)
+    : [];
+  for (const cp of input.checkpoints) {
+    const authentic = pins.length > 0 ? checkpointAttestedByPins(cp, pins) : verifyCheckpoint(cp);
+    if (!authentic) continue;
+    if (verifierOutsideTimingAudience(cp.claims, input.verifierRole)) return true;
+  }
+  return false;
+}
+
 function applyRetentionAudience(
   input: AuditInput,
   checkpoints: SignedCheckpoint[],
@@ -3734,6 +3803,7 @@ function applyRetentionAudience(
       verifierRole: input.verifierRole,
       requireRetention: input.requireRetention,
       requireCountAudience: input.requireCountAudience,
+      requireIdentifierScope: input.requireIdentifierScope,
     })) {
       const item: Finding = {
         code: note.code,
@@ -4026,6 +4096,7 @@ export type FindingObject = {
   warnings: Finding[];
   scope?: AuditScope;
   counts: AuditCounts;
+  checksNotRun?: ReadonlyArray<CheckNotRun>;
 };
 
 /**
@@ -4052,6 +4123,7 @@ export function toFindingObject(report: AuditReport, _receiptCount?: number): Fi
     // And the same population: the classes every row landed in, so a row
     // rightly excluded without a finding is still on the record.
     counts: report.counts,
+    ...(report.checksNotRun !== undefined ? { checksNotRun: report.checksNotRun } : {}),
   };
 }
 
@@ -4258,6 +4330,11 @@ type PlainCounts = {
   };
 };
 
+type PlainCheckNotRun = {
+  check: unknown;
+  reason: unknown;
+};
+
 type AuditReportSnapshot = {
   ok: unknown;
   findings: PlainFinding[] | null;
@@ -4266,6 +4343,7 @@ type AuditReportSnapshot = {
   summary: unknown;
   scope: PlainScope | undefined;
   counts: PlainCounts | null;
+  checksNotRun: PlainCheckNotRun[] | undefined;
   inconsistent: boolean;
   /** Whole report unreadable (wrong runtime type or revoked Proxy); print only the result line. */
   fatal: boolean;
@@ -4503,9 +4581,32 @@ const EMPTY_INVALID_SNAPSHOT: AuditReportSnapshot = {
   summary: undefined,
   scope: undefined,
   counts: null,
+  checksNotRun: undefined,
   inconsistent: true,
   fatal: true,
 };
+
+function snapshotChecksNotRun(raw: unknown): { list: PlainCheckNotRun[] | undefined; inconsistent: boolean } {
+  if (raw === undefined) return { list: undefined, inconsistent: false };
+  if (!Array.isArray(raw)) return { list: undefined, inconsistent: true };
+  let inconsistent = false;
+  const list: PlainCheckNotRun[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") {
+      inconsistent = true;
+      list.push({ check: undefined, reason: undefined });
+      continue;
+    }
+    const check = readOwn(item, "check");
+    const reason = readOwn(item, "reason");
+    if (!check.ok || !reason.ok) inconsistent = true;
+    list.push({
+      check: check.ok ? check.value : undefined,
+      reason: reason.ok ? reason.value : undefined,
+    });
+  }
+  return { list, inconsistent };
+}
 
 /**
  * The formatter treats the report as data of unknown runtime types; it reads
@@ -4524,6 +4625,7 @@ function snapshotAuditReport(report: AuditReport): AuditReportSnapshot {
     const summaryRead = readOwn(report, "summary");
     const scopeRead = readOwn(report, "scope");
     const countsRead = readOwn(report, "counts");
+    const checksNotRunRead = readOwn(report, "checksNotRun");
     if (
       !okRead.ok &&
       !findingsRead.ok &&
@@ -4559,10 +4661,14 @@ function snapshotAuditReport(report: AuditReport): AuditReportSnapshot {
     const countsSnap = countsRead.ok
       ? snapshotCounts(countsRead.value)
       : { counts: null as PlainCounts | null, inconsistent: true };
+    const checksSnap = checksNotRunRead.ok
+      ? snapshotChecksNotRun(checksNotRunRead.value)
+      : { list: undefined, inconsistent: true };
     if (findingsSnap.inconsistent) inconsistent = true;
     if (warningsSnap.inconsistent) inconsistent = true;
     if (scopeSnap.inconsistent) inconsistent = true;
     if (countsSnap.inconsistent) inconsistent = true;
+    if (checksSnap.inconsistent) inconsistent = true;
     return {
       ok: okRead.ok ? okRead.value : undefined,
       findings: findingsSnap.list,
@@ -4571,6 +4677,7 @@ function snapshotAuditReport(report: AuditReport): AuditReportSnapshot {
       summary: summaryRead.ok ? summaryRead.value : undefined,
       scope: scopeSnap.scope,
       counts: countsSnap.counts,
+      checksNotRun: checksSnap.list,
       inconsistent,
       fatal: false,
     };
@@ -4638,6 +4745,11 @@ export function formatAudit(report: AuditReport, _receiptCount?: number): string
     }
     for (const w of warnings) {
       body.push(`warning\t${slots.text(w.code)}\t${slots.text(w.detail)}`);
+    }
+    if (snap.checksNotRun !== undefined) {
+      for (const item of snap.checksNotRun) {
+        body.push(`check-not-run\t${slots.text(item.check)}\t${slots.text(item.reason)}`);
+      }
     }
     for (const w of warnings) {
       const need = w.needs;

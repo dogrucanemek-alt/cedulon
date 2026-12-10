@@ -156,6 +156,14 @@ decode names, not finding codes. Adding these codes does not change
 still report 62 finding codes. This tree prepares the longer list at
 0.21.0 and is not a published npm release.
 
+After `count-audience-exceeded` this tree appends
+`identifier-scope-unstated`, `identifier-scope-global`, and
+`timing-audience-exceeded`. The refusals `identifier-scope-invalid` and
+`timing-audience-invalid` are sign and decode names, not finding codes.
+`findingObjectVersion` stays 1. An optional `checksNotRun` array on the
+finding object lists checks that were not run; it is omitted when empty.
+The published 0.21.0 packages still report 93 finding codes.
+
 ## Unknown codes
 
 Carry-and-mark, not fail-closed on the code itself.

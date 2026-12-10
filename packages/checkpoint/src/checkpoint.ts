@@ -38,6 +38,8 @@ export const CHECKPOINT_CLAIM = {
   retentionUntilMs: -70108,
   disputePeriodMs: -70109,
   countAudience: -70110,
+  identifierScope: -70111,
+  timingAudience: -70112,
 } as const;
 
 /** Who may see receiptCount and the totals. Order is public, then parties, then auditor. */
@@ -61,6 +63,8 @@ const CLAIM_FIELDS = new Set([
   "retentionUntilMs",
   "disputePeriodMs",
   "countAudience",
+  "identifierScope",
+  "timingAudience",
 ]);
 
 export type CheckpointClaims = {
@@ -85,10 +89,36 @@ export type CheckpointClaims = {
   disputePeriodMs?: number;
   /** Who may see receiptCount and the totals. Omitted when unstated. */
   countAudience?: CountAudience;
+  /**
+   * How far an identifier is scoped: one interaction, the domain, or global.
+   * Omitted when unstated. Never null: null is not a redaction of this claim.
+   */
+  identifierScope?: IdentifierScope;
+  /** Who may see per-receipt timestamps. Omitted when unstated. Never null. */
+  timingAudience?: CountAudience;
 };
+
+/** How far a scoped identifier reaches. Order is interaction, then domain, then global. */
+export const IDENTIFIER_SCOPES = ["interaction", "domain", "global"] as const;
+export type IdentifierScope = (typeof IDENTIFIER_SCOPES)[number];
 
 export function isCountAudience(value: unknown): value is CountAudience {
   return value === "public" || value === "parties" || value === "auditor";
+}
+
+export function isIdentifierScope(value: unknown): value is IdentifierScope {
+  return value === "interaction" || value === "domain" || value === "global";
+}
+
+/**
+ * True when a stated role may not see per-receipt timestamps.
+ * An absent audience, or no role, is not an exclusion. A role outside the
+ * three is outside a stated audience.
+ */
+export function verifierOutsideTimingAudience(claims: CheckpointClaims, role: unknown): boolean {
+  if (!isCountAudience(claims.timingAudience) || role === undefined) return false;
+  if (!isCountAudience(role)) return true;
+  return AUDIENCE_RANK[role] < AUDIENCE_RANK[claims.timingAudience];
 }
 
 function isSafeInt(value: unknown): value is number {
@@ -113,6 +143,12 @@ export function checkpointClaimRefusal(claims: CheckpointClaims): string | null 
   if (claims.countAudience !== undefined && !isCountAudience(claims.countAudience)) {
     return "count-audience-invalid";
   }
+  if (claims.identifierScope !== undefined && !isIdentifierScope(claims.identifierScope)) {
+    return "identifier-scope-invalid";
+  }
+  if (claims.timingAudience !== undefined && !isCountAudience(claims.timingAudience)) {
+    return "timing-audience-invalid";
+  }
   return null;
 }
 
@@ -122,7 +158,10 @@ export type CheckpointReview = {
     | "retention-short"
     | "retention-unstated"
     | "count-audience-unstated"
-    | "count-audience-exceeded";
+    | "count-audience-exceeded"
+    | "identifier-scope-unstated"
+    | "identifier-scope-global"
+    | "timing-audience-exceeded";
   severity: "fail" | "warn";
   detail: string;
 };
@@ -133,6 +172,7 @@ export type CheckpointReviewOptions = {
   verifierRole?: CountAudience;
   requireRetention?: boolean;
   requireCountAudience?: boolean;
+  requireIdentifierScope?: boolean;
 };
 
 function knownDisputePeriod(value: unknown): number | undefined {
@@ -199,6 +239,27 @@ export function reviewCheckpointRetention(
         detail: `checkpoint epoch ${epoch} states countAudience ${claims.countAudience}, and verifier role ${role} is outside that audience`,
       });
     }
+  }
+  if (options.requireIdentifierScope === true && claims.identifierScope === undefined) {
+    notes.push({
+      code: "identifier-scope-unstated",
+      severity: "warn",
+      detail: `checkpoint epoch ${epoch} does not state identifierScope, so the identifier scope is unstated and the completeness guarantee is conditional`,
+    });
+  }
+  if (options.requireIdentifierScope === true && claims.identifierScope === "global") {
+    notes.push({
+      code: "identifier-scope-global",
+      severity: "warn",
+      detail: `checkpoint epoch ${epoch} states identifierScope global, so AUDIT item 2 is not met and the completeness guarantee is conditional`,
+    });
+  }
+  if (verifierOutsideTimingAudience(claims, options.verifierRole)) {
+    notes.push({
+      code: "timing-audience-exceeded",
+      severity: "warn",
+      detail: `checkpoint epoch ${epoch} states timingAudience ${claims.timingAudience}, and verifier role ${options.verifierRole} is outside that audience`,
+    });
   }
   return notes;
 }
@@ -335,10 +396,12 @@ export function checkpointToCbor(claims: CheckpointClaims): Uint8Array {
     [CHECKPOINT_CLAIM.totals, claims.totals === null ? null : totalsToCbor(claims.totals)],
     [CHECKPOINT_CLAIM.prevCheckpointHash, claims.prevCheckpointHash],
   ];
-  // Absent claims are omitted. Null is not a redaction of these three.
+  // Absent claims are omitted. Null is not a redaction of an optional claim.
   if (claims.retentionUntilMs !== undefined) entries.push([CHECKPOINT_CLAIM.retentionUntilMs, claims.retentionUntilMs]);
   if (claims.disputePeriodMs !== undefined) entries.push([CHECKPOINT_CLAIM.disputePeriodMs, claims.disputePeriodMs]);
   if (claims.countAudience !== undefined) entries.push([CHECKPOINT_CLAIM.countAudience, claims.countAudience]);
+  if (claims.identifierScope !== undefined) entries.push([CHECKPOINT_CLAIM.identifierScope, claims.identifierScope]);
+  if (claims.timingAudience !== undefined) entries.push([CHECKPOINT_CLAIM.timingAudience, claims.timingAudience]);
   return encodeCbor(cborMap(entries));
 }
 
@@ -382,6 +445,16 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
     if (!isCountAudience(audienceVal)) throw new Error("count-audience-invalid");
     claims.countAudience = audienceVal;
   }
+  const scopeVal = mapGet(map, CHECKPOINT_CLAIM.identifierScope);
+  if (scopeVal !== undefined) {
+    if (!isIdentifierScope(scopeVal)) throw new Error("identifier-scope-invalid");
+    claims.identifierScope = scopeVal;
+  }
+  const timingVal = mapGet(map, CHECKPOINT_CLAIM.timingAudience);
+  if (timingVal !== undefined) {
+    if (!isCountAudience(timingVal)) throw new Error("timing-audience-invalid");
+    claims.timingAudience = timingVal;
+  }
   return claims;
 }
 
@@ -408,6 +481,8 @@ function claimsForVerify(claims: CheckpointClaims, ignoreFurtherLabels: boolean)
   if (claims.retentionUntilMs !== undefined) out.retentionUntilMs = claims.retentionUntilMs;
   if (claims.disputePeriodMs !== undefined) out.disputePeriodMs = claims.disputePeriodMs;
   if (claims.countAudience !== undefined) out.countAudience = claims.countAudience;
+  if (claims.identifierScope !== undefined) out.identifierScope = claims.identifierScope;
+  if (claims.timingAudience !== undefined) out.timingAudience = claims.timingAudience;
   return out;
 }
 
