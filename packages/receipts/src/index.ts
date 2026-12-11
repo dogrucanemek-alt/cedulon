@@ -779,6 +779,7 @@ export {
   type BlindedReceipt,
   type BlindedSignOptions,
   type BlindedSpendClaims,
+  type BlindedVerifiedClaims,
   type BlindedVerifyResult,
 } from "./blinded.ts";
 export {

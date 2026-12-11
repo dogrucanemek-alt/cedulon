@@ -261,19 +261,28 @@ function policyKey(policy: HybridPolicy): number {
   return key;
 }
 
-/** Keys this module stored. A positive verdict from anywhere else is ignored. */
-const TRUSTED_CACHE_KEYS = new WeakMap<Map<string, HybridVerifyResult>, Set<string>>();
+/**
+ * Verdict objects this module made, each tied to the key it was computed for.
+ * The caller's map stays the store and is used through its own get and set, so
+ * its eviction and clearing apply: an entry it drops is computed again. An entry
+ * changed, planted or moved to another key is not one of these objects for that
+ * key, so it is never trusted.
+ */
+const OWN_VERDICTS = new WeakMap<object, string>();
 
 function trustedCacheGet(
   cache: Map<string, HybridVerifyResult> | undefined,
   key: string,
 ): HybridVerifyResult | undefined {
   if (cache === undefined) return undefined;
-  const stored = cache.get(key);
-  if (stored === undefined) return undefined;
-  const written = TRUSTED_CACHE_KEYS.get(cache);
-  if (stored.ok === true && (written === undefined || !written.has(key))) return undefined;
-  return stored;
+  let entry: unknown;
+  try {
+    entry = cache.get(key);
+  } catch {
+    return undefined;
+  }
+  if (entry === null || typeof entry !== "object") return undefined;
+  return OWN_VERDICTS.get(entry) === key ? (entry as HybridVerifyResult) : undefined;
 }
 
 function trustedCacheSet(
@@ -282,13 +291,13 @@ function trustedCacheSet(
   result: HybridVerifyResult,
 ): void {
   if (cache === undefined) return;
-  cache.set(key, result);
-  let written = TRUSTED_CACHE_KEYS.get(cache);
-  if (written === undefined) {
-    written = new Set<string>();
-    TRUSTED_CACHE_KEYS.set(cache, written);
+  const verdict = Object.freeze({ ...result }) as HybridVerifyResult;
+  OWN_VERDICTS.set(verdict, key);
+  try {
+    cache.set(key, verdict);
+  } catch {
+    // A cache that refuses the write is computed again next time.
   }
-  written.add(key);
 }
 
 export type PqHalfResult =
@@ -375,10 +384,17 @@ function verifyPqHalfInner(
       : undefined;
   let result = key === undefined ? undefined : trustedCacheGet(cache, key);
   if (result === undefined) {
-    result = pqHalfVerdict(wrapped.nested, wrapped.pqHex, role, expectedContentType, policy);
+    result = pqHalfVerdict(wrapped.nested, wrapped.pqHex, role, expectedContentType, policy, classicHex);
     if (key !== undefined) trustedCacheSet(cache, key, result);
   }
-  return result.ok ? { ok: true, inner: wrapped.nested } : result;
+  if (!result.ok) return result;
+  // The inner object goes to the classic verifier by reference. Its coseHex is
+  // read once above for the key and the check; a caller's cache get or set ran
+  // since, so the object must still hold those bytes when it is handed over.
+  if (ownData(wrapped.nested, "coseHex").value !== classicHex) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex-changed" };
+  }
+  return { ok: true, inner: wrapped.nested };
 }
 
 function pqHalfVerdict(
@@ -387,8 +403,9 @@ function pqHalfVerdict(
   role: HybridRole,
   expectedContentType: string,
   policy: HybridPolicy,
+  classicValue: unknown,
 ): HybridVerifyResult {
-  const opened = openHalves(nested, pqHex, expectedContentType);
+  const opened = openHalves(nested, pqHex, expectedContentType, { value: classicValue });
   if (!opened.ok) {
     return opened.result;
   }
@@ -544,6 +561,7 @@ function openHalves(
   nested: Record<string, unknown>,
   pqHex: string,
   expectedContentType: string,
+  classicRead?: { value: unknown },
 ): { ok: true; value: Opened } | { ok: false; result: HybridVerifyResult } {
   // PQ length is a property of the wrapper string. It is decided before the classic
   // envelope is read, scanned, or decoded.
@@ -551,8 +569,10 @@ function openHalves(
     return { ok: false, result: fail("pq-signature-bad", "pq-hex-too-long") };
   }
   // Own data only: the bytes the PQ half is bound to are the bytes the
-  // classic verifier will read next, not an inherited or computed value.
-  const classicValue = ownData(nested, "coseHex").value;
+  // classic verifier will read next, not an inherited or computed value. They
+  // are read after the PQ length is decided; a caller that already read them
+  // passes that one value (even undefined), so they are read once.
+  const classicValue = classicRead !== undefined ? classicRead.value : ownData(nested, "coseHex").value;
   if (typeof classicValue !== "string" || classicValue.length === 0) {
     return { ok: false, result: fail("pq-suite-mismatch", "classic-hex-absent") };
   }

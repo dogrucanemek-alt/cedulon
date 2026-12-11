@@ -364,21 +364,21 @@ function adaptBlindedReceipt(
       : typeof r.publicKeyPem === "string"
         ? [r.publicKeyPem]
         : [];
-  if (audience === undefined) {
-    blindedGaps.set(r, new Set(BLINDED_REDACTABLE));
-    return r;
-  }
+  // The mark goes on this audit's own copy, never on the caller's object: the
+  // caller may reuse that object later with other fields.
+  const refused = (): PresentedRecord => {
+    const copy = { ...r } as PresentedRecord;
+    blindedGaps.set(copy, new Set(BLINDED_REDACTABLE));
+    return copy;
+  };
+  if (audience === undefined) return refused();
   let verified: ReturnType<typeof verifyBlindedReceipt>;
   try {
     verified = verifyBlindedReceipt(hexToBytes(r.coseHex), { aud: audience, pins });
   } catch {
-    blindedGaps.set(r, new Set(BLINDED_REDACTABLE));
-    return r;
+    return refused();
   }
-  if (!verified.ok) {
-    blindedGaps.set(r, new Set(BLINDED_REDACTABLE));
-    return r;
-  }
+  if (!verified.ok) return refused();
   const next = { ...r, claims: verified.claims } as PresentedRecord;
   blindedGaps.set(next, verified.gaps);
   blindedAudience.set(next, audience);
@@ -1526,7 +1526,9 @@ function classifySettlementMatches(
             : "receipt";
         const used: string[] = [];
         if (!claimHidden(pair.receipt, "currency")) used.push("currency");
-        if (!claimHidden(pair.receipt, "payee")) used.push("payee");
+        // Payee takes part only when the row names a beneficiary to compare it with.
+        const beneficiary = (pair.row.settlement as { beneficiary?: unknown }).beneficiary;
+        if (!claimHidden(pair.receipt, "payee") && typeof beneficiary === "string") used.push("payee");
         if (boundary !== undefined) used.push("time");
         const how = used.length === 0 ? "no disclosed payment field" : used.join(" and ");
         findings.push({
@@ -4014,14 +4016,19 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       : [];
   const checksNotRun = [...timeNotRun, ...segmentSkips];
   const timeReason = timesWithheld || receiptTime.withheld.length > 0 ? RECEIPT_TIME_REASON : undefined;
-  const openReason =
-    timeReason ?? (warnings.some((item) => item.code === "disclosure-absent") ? "disclosure-absent" : undefined);
+  // Every reason the result stays open is named: a time reason does not hide a missing disclosure.
+  const openReasons = [
+    ...(timeReason !== undefined ? [timeReason] : []),
+    ...(warnings.some((item) => item.code === "disclosure-absent") ? ["disclosure-absent"] : []),
+  ];
+  const openReason = openReasons.length > 0 ? openReasons.join("; ") : undefined;
+  const guarantee = reportGuarantee(warnings, hard);
   return {
     report: {
       ok: hard.length === 0,
       findings: hard,
       warnings,
-      guarantee: reportGuarantee(warnings, hard),
+      guarantee,
       summary: reportSummary(hard, w, profile.codes.rowWithoutRecord, openReason),
       counts,
       ...(checksNotRun.length > 0 ? { checksNotRun } : {}),
@@ -4920,10 +4927,10 @@ function conditionalResultReason(snap: {
   warnings: PlainWarning[] | null;
 }): string | undefined {
   const time = conditionalTimeReason(snap);
-  if (time !== undefined) return time;
-  if (snap.ok !== true || snap.findings === null || snap.findings.length !== 0) return undefined;
-  if (snap.warnings?.some((item) => item.code === "disclosure-absent")) return "disclosure-absent";
-  return undefined;
+  if (snap.ok !== true || snap.findings === null || snap.findings.length !== 0) return time;
+  const disclosure = snap.warnings?.some((item) => item.code === "disclosure-absent") === true;
+  if (time !== undefined) return disclosure ? `${time}; disclosure-absent` : time;
+  return disclosure ? "disclosure-absent" : undefined;
 }
 
 function formatResultLine(

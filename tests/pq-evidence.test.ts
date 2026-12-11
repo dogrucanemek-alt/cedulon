@@ -877,6 +877,123 @@ describe("hybrid refusal precedence", () => {
     const result = verifyPqHalf(bad, policy, "receipt", CTY_RECEIPT, cache);
     assert.equal(result.ok, false);
   });
+
+  it("decides the PQ length before it reads the classic bytes, and reads them once", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const { policy, hybrid } = samplePolicy();
+    const counted = (target: Record<string, unknown>) => {
+      let reads = 0;
+      const proxy = new Proxy(target, {
+        getOwnPropertyDescriptor(t, key) {
+          if (key === "coseHex") reads += 1;
+          return Reflect.getOwnPropertyDescriptor(t, key);
+        },
+      });
+      return { proxy, reads: () => reads };
+    };
+    const longPq = "00".repeat(65_537);
+    const full = counted({ ...(hybrid as { receipt: Record<string, unknown> }).receipt });
+    const tooLong = verifyHybridReceipt({ ...hybrid, receipt: full.proxy, pqCoseHex: longPq }, policy);
+    assert.equal(tooLong.ok, false);
+    if (!tooLong.ok) assert.equal(tooLong.detail, "pq-hex-too-long");
+    assert.equal(full.reads(), 0);
+    const half = counted({ ...(hybrid as { receipt: Record<string, unknown> }).receipt });
+    assert.equal(verifyPqHalf({ ...hybrid, receipt: half.proxy, pqCoseHex: longPq }, policy, "receipt", CTY_RECEIPT).ok, false);
+    assert.equal(half.reads(), 0);
+    const { coseHex: _drop, ...without } = (hybrid as { receipt: Record<string, unknown> }).receipt;
+    const missing = counted(without);
+    assert.equal(verifyPqHalf({ ...hybrid, receipt: missing.proxy }, policy, "receipt", CTY_RECEIPT).ok, false);
+    assert.equal(missing.reads(), 1);
+  });
+
+  it("keeps its own verdict when an entry it wrote is changed in a reused cache", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const { policy, hybrid } = samplePolicy();
+    const bytes = Buffer.from(hybrid.pqCoseHex, "hex");
+    bytes[bytes.length - 1] ^= 0x01;
+    const bad = { ...hybrid, pqCoseHex: bytes.toString("hex") };
+    const cache = new Map<string, HybridVerifyResult>();
+    assert.equal(verifyPqHalf(bad, policy, "receipt", CTY_RECEIPT, cache).ok, false);
+    assert.ok(cache.size > 0, "the module wrote its verdict into the cache");
+    // Other code with the same cache turns every entry the module wrote into a pass.
+    for (const key of cache.keys()) cache.set(key, { ok: true });
+    assert.equal(verifyPqHalf(bad, policy, "receipt", CTY_RECEIPT, cache).ok, false);
+    // An honest receipt still passes through the same, reused cache.
+    assert.equal(verifyPqHalf(hybrid, policy, "receipt", CTY_RECEIPT, cache).ok, true);
+    assert.equal(verifyPqHalf(hybrid, policy, "receipt", CTY_RECEIPT, cache).ok, true);
+    // The caller's map stays the store: what it clears or deletes is computed again.
+    cache.clear();
+    assert.equal(verifyPqHalf(hybrid, policy, "receipt", CTY_RECEIPT, cache).ok, true);
+    assert.equal(cache.size, 1);
+    for (const key of [...cache.keys()]) cache.delete(key);
+    assert.equal(verifyPqHalf(hybrid, policy, "receipt", CTY_RECEIPT, cache).ok, true);
+    assert.equal(cache.size, 1);
+    // Bytes swapped by the cache's own get between the key and the check: the
+    // verdict covers the bytes it was keyed on, so a tampered receipt stays refused.
+    const goodHex = (hybrid as { receipt: { coseHex: string } }).receipt.coseHex;
+    const tamperedBytes = Buffer.from(goodHex, "hex");
+    tamperedBytes[tamperedBytes.length - 1] ^= 0x01;
+    const tamperedHex = tamperedBytes.toString("hex");
+    const swapped = { ...(hybrid as { receipt: Record<string, unknown> }).receipt, coseHex: tamperedHex };
+    class Swapping extends Map<string, HybridVerifyResult> {
+      armed = true;
+      override get(key: string): HybridVerifyResult | undefined {
+        if (this.armed) {
+          this.armed = false;
+          swapped.coseHex = goodHex;
+        }
+        return super.get(key);
+      }
+    }
+    const swapCache = new Swapping();
+    assert.equal(verifyPqHalf({ ...hybrid, receipt: swapped }, policy, "receipt", CTY_RECEIPT, swapCache).ok, false);
+    const tamperedAgain = { ...hybrid, receipt: { ...swapped, coseHex: tamperedHex } };
+    assert.equal(verifyPqHalf(tamperedAgain, policy, "receipt", CTY_RECEIPT, swapCache).ok, false);
+    // The other way round: good bytes checked, then swapped for tampered ones before the
+    // hand-over. The inner object no longer holds the bytes the verdict covers.
+    const handedOver = { ...(hybrid as { receipt: Record<string, unknown> }).receipt };
+    const flipCache = new (class extends Map<string, HybridVerifyResult> {
+      override set(key: string, value: HybridVerifyResult): this {
+        handedOver.coseHex = tamperedHex;
+        return super.set(key, value);
+      }
+    })();
+    const flipped = verifyPqHalf({ ...hybrid, receipt: handedOver }, policy, "receipt", CTY_RECEIPT, flipCache);
+    assert.equal(flipped.ok, false);
+    if (!flipped.ok) assert.equal(flipped.detail, "classic-hex-changed");
+    // A non-enumerable own coseHex is still own data, accepted as in 0.21.0, and inner is the caller's object.
+    const hidden = { ...(hybrid as { receipt: Record<string, unknown> }).receipt };
+    Object.defineProperty(hidden, "coseHex", { value: goodHex, enumerable: false, writable: true, configurable: true });
+    const fromHidden = verifyPqHalf({ ...hybrid, receipt: hidden }, policy, "receipt", CTY_RECEIPT);
+    assert.equal(fromHidden.ok, true);
+    if (fromHidden.ok) assert.equal(fromHidden.inner, hidden);
+    // A capped cache keeps its cap: the module writes through the cache's own set.
+    class OneEntry extends Map<string, HybridVerifyResult> {
+      sets = 0;
+      override set(key: string, value: HybridVerifyResult): this {
+        this.sets += 1;
+        this.clear();
+        return super.set(key, value);
+      }
+    }
+    const capped = new OneEntry();
+    assert.equal(verifyPqHalf(hybrid, policy, "receipt", CTY_RECEIPT, capped).ok, true);
+    assert.equal(verifyPqHalf(bad, policy, "receipt", CTY_RECEIPT, capped).ok, false);
+    assert.equal(capped.sets, 2);
+    assert.equal(capped.size, 1);
+    // A verdict the module made for one key, moved to another key, is not trusted there.
+    const [[goodKey, goodVerdict]] = [...cache.entries()];
+    const other = new Map<string, HybridVerifyResult>();
+    assert.equal(verifyPqHalf(bad, policy, "receipt", CTY_RECEIPT, other).ok, false);
+    for (const key of [...other.keys()]) if (key !== goodKey) other.set(key, goodVerdict);
+    assert.equal(verifyPqHalf(bad, policy, "receipt", CTY_RECEIPT, other).ok, false);
+  });
 });
 
 function messageOf(fn: () => unknown): string {

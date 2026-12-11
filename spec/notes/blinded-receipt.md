@@ -198,8 +198,11 @@ null rail ref. It MAY account for a settlement row only when every
 comparable field fits: amount and currency when those claims are
 disclosed, payee when it is disclosed and the row names a beneficiary,
 and both timestamps inside the window when a boundary was supplied. A
-unique mutual fit is counted matched on both sides and is
-`disclosure-absent` for step 8. A row that fits no such receipt stays a
+unique mutual fit with the amount disclosed is counted matched on both
+sides and is `disclosure-absent` for step 8. With the amount hidden any
+figure fits, so a unique mutual fit is not a match: both sides are
+counted unmatched, and a conditional finding names the receipt and the
+disclosed fields the pairing used. A row that fits no such receipt stays a
 hard `settlement-without-receipt` and is counted unmatched; the receipt
 is then counted unmatched and is `disclosure-absent` for step 8. When
 more than one row fits, the report does not pick one: each such row is

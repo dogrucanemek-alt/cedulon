@@ -17,11 +17,22 @@ Every name below is new since 0.21.0 and additive: no export was removed or rena
 - `@cedulon/checkpoint`: `IDENTIFIER_SCOPES`, `checkpointClaimsFor0210Verifier`, `isIdentifierScope`, `verifiedStructuralClaims`, `verifierOutsideTimingAudience`.
 - `@cedulon/audit`: `formatWindows`.
 
-New types: `@cedulon/audit`: `CheckNotRun`, `DisputeReport`. `@cedulon/checkpoint`: `ExtractAnchorSource`, `IdentifierScope`, `VerifyExtractTimeAnchorOptions`. `@cedulon/cose`: `BlindedClassicParse`, `CborSimple`, `CoseSign1Loose`. `@cedulon/receipts`: `BlindedReceipt`, `BlindedSignOptions`, `BlindedSpendClaims`, `BlindedVerifyResult`, `DisclosureBinding`, `DisclosureClaims`, `DisclosureRecord`, `DisclosureVerifyResult`, `DisputeOpening`, `DisputeOpeningClaims`, `DisputeRoots`, `OpeningVerifyResult`, `RecipientRetention`, `RetentionClaims`, `RetentionVerifyResult`.
+New types: `@cedulon/audit`: `CheckNotRun`, `DisputeReport`. `@cedulon/checkpoint`: `ExtractAnchorSource`, `IdentifierScope`, `VerifyExtractTimeAnchorOptions`. `@cedulon/cose`: `BlindedClassicParse`, `CborSimple`, `CoseSign1Loose`. `@cedulon/receipts`: `BlindedReceipt`, `BlindedSignOptions`, `BlindedSpendClaims`, `BlindedVerifiedClaims`, `BlindedVerifyResult`, `DisclosureBinding`, `DisclosureClaims`, `DisclosureRecord`, `DisclosureVerifyResult`, `DisputeOpening`, `DisputeOpeningClaims`, `DisputeRoots`, `OpeningVerifyResult`, `RecipientRetention`, `RetentionClaims`, `RetentionVerifyResult`.
 
 Two behaviours a 0.21.0 caller can see:
 
-- `verifyCheckpoint` reads `claims` once, as a plain data property. A checkpoint whose `claims` is a getter, even one that returns the same value every time, is refused; 0.21.0 accepted it. Pass plain data.
+- A field a verifier needs must be a plain data property. A getter on it, even one that returns the same value every time, makes the object refused; 0.21.0 accepted it. Pass plain data: copy the fields into ordinary object properties before verifying. The fields each verifier needs:
+
+  | Verifier | Fields that must be plain data |
+  |---|---|
+  | `verifyCheckpoint`, `verifyCheckpointIgnoringFurtherLabels` | `claims`, `coseHex`, `publicKeyPem` |
+  | `verifyCheckpointUnderPin` | `claims`, `coseHex` (the key is the pin) |
+  | `verifyReceiptCose` | `claims`, `coseHex`, `publicKeyPem` |
+  | `verifyReceiptJson` | `claims`, `signature`, `publicKeyPem` |
+  | `verifyReceipt` | `claims`, `coseHex`, `publicKeyPem` for a COSE receipt, checked as `verifyReceiptCose`. `encoding` is read once with an ordinary read to choose the path, so a getter there is called, not refused. A JSON receipt returns false, as in 0.21.0 (use `verifyReceiptJson`) |
+  | `verifyReceiptUnderPin` | `claims`, `coseHex`, `encoding` (a JSON receipt is refused, as in 0.21.0) |
+
+  `verifyReceiptCose` does not read a COSE receipt's `signature`, so a getter there is not called.
 - The CBOR decoder reads a two-byte simple value in 32..255 (for example `simple(59)`, SD-CWT `redacted_claim_keys`) as `{ $simple: 59 }` instead of refusing it as `cbor-unsupported`. Other simple values (0..19, and `undefined`) are still refused. The encoder writes only the values the decoder reads back.
 
 ## Prepared after 0.21.0: dispute opening, disclosure record, retention statement

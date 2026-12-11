@@ -2,6 +2,7 @@
  * Scoped identifiers (B4) and timing audience (B6).
  * Accepted cases sit beside the refusals. The base tree has neither claim.
  */
+import { assertSchema } from "./helpers/finding-schema.ts";
 import { createHash, createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -9,7 +10,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { FINDING_CODES, SPEND_PROFILE, audit, auditWindows, formatAudit, formatWindows, type AuditReport } from "@cedulon/audit";
+import { FINDING_CODES, SPEND_PROFILE, audit, auditWindows, formatAudit, formatWindows, toFindingObject, type AuditReport } from "@cedulon/audit";
 import * as checkpointMod from "@cedulon/checkpoint";
 import {
   CHECKPOINT_CLAIM,
@@ -1209,6 +1210,8 @@ describe("timingAudience", () => {
       (report.checksNotRun ?? []).some((item) => item.window?.includes(checkpointHash(open))),
       false,
     );
+    // The JSON form of this report, with a window-scoped checksNotRun item, meets the published schema.
+    assertSchema(toFindingObject(report));
   });
 
   it("does not read receipt timestampMs when manifest expiry is withheld", () => {

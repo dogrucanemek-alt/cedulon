@@ -1002,6 +1002,24 @@ describe("formatAudit inconsistent ok and findings", () => {
     assert.equal(printed.split("\n")[1], "result\tconditional findings=0", printed);
   });
 
+  it("a time reason and a missing disclosure are both named on the result line", () => {
+    const printed = formatAudit(
+      reportWith({
+        ok: true,
+        findings: [],
+        guarantee: "conditional",
+        summary: "audit: conditional per-receipt timestamps were not available to this verifier",
+        warnings: [{ code: "disclosure-absent", id: "ref-1", severity: "warn", detail: "step 8 match was not run" }],
+        checksNotRun: [{ check: "window", reason: "per-receipt timestamps were not available to this verifier" }],
+      }),
+    );
+    assert.equal(
+      printed.split("\n")[1],
+      "result\tconditional findings=0\tper-receipt timestamps were not available to this verifier; disclosure-absent",
+      printed,
+    );
+  });
+
   it("non-boolean ok never prints balanced and never throws", () => {
     const badOk: unknown[] = ["false", "true", 1, 0, null, undefined, { ok: true }];
     for (const ok of badOk) {

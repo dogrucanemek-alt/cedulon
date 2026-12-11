@@ -117,8 +117,18 @@ export type BlindedReceipt = {
   receiptHash: string;
 };
 
+/** The five claims a holder may leave undisclosed. */
+type HideableClaim = "payer" | "payee" | "amount" | "currency" | "x402PaymentRef";
+
+/**
+ * Claims a verifier gets back: a claim named in `gaps` was not disclosed and
+ * is absent here, so the five hideable claims are optional.
+ */
+export type BlindedVerifiedClaims = Omit<BlindedSpendClaims, HideableClaim> &
+  Partial<Pick<BlindedSpendClaims, HideableClaim>>;
+
 export type BlindedVerifyResult =
-  | { ok: true; claims: BlindedSpendClaims; gaps: ReadonlySet<string> }
+  | { ok: true; claims: BlindedVerifiedClaims; gaps: ReadonlySet<string> }
   | { ok: false; code: string };
 
 /**
@@ -177,7 +187,9 @@ function selectedRedactable(options: BlindedSignOptions | undefined): string[] {
   for (const name of names) {
     if (!Object.hasOwn(REDACTABLE, name)) throw new Error("redactable-structural");
   }
-  return [...names];
+  // A name listed twice would make two disclosures of one claim, which the
+  // verifier refuses as duplicate-disclosure: each claim is redactable once.
+  return [...new Set(names)];
 }
 
 /** Fresh 16-byte salt. draft §4.1 fixes the length; §6.1 requires 128 bits. */

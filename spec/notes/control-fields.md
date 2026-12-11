@@ -62,7 +62,7 @@ Columns after the finding codes split one check's reads: signature, encoding, sh
 | checkpoint head | `checkpoint-head-mismatch` | Shared receipt payload equality. | Last in-window receipt on the issuer chain (`timestampMs`, `startMs`, `endMs`, `prevReceiptHash`). | Checkpoint `chainHeadHash` (-70105) against that `receiptHash`. | id `epoch-N-head`. | `findCheckpointTotalMismatches`, `index.ts:1499` |
 | checkpoint chain | `checkpoint-total-mismatch` (id `checkpoint-chain-N`) | The checkpoint signature. | Epoch order. | `prevCheckpointHash` (-70107) against `checkpointHash` of the previous checkpoint. | id `checkpoint-chain-N`. | `findCheckpointTotalMismatches`, `index.ts:1499` |
 | equivocation | `equivocation` | The checkpoint signature. | Verified checkpoints of one `epoch`. | Distinct `checkpointHash` values. | id `epoch-N`. | `findEquivocationFinding`, `index.ts:1633` |
-| step 4 manifest terms, including payee | `manifest-terms-mismatch` | Shared manifest pin and manifest body. Terms are the signed payload. | Receipts that carry this `manifestHash` (-70006) and are not `noManifest` (-70007). | Receipt `amount`, `currency`, `timestampMs`, `payee` (-70002) against manifest `amount` (-70202), `currency` (-70203), `expiresAtMs` (-70206), and string `payee` (-70208). | The receipt ref or nonce. | `profile.ts:151-170` |
+| step 4 manifest terms, including payee | `manifest-terms-mismatch` | Shared manifest pin and manifest body. Terms are the signed payload. | Receipts whose `manifestHash` (-70006) names the presented manifest, including a receipt that is also `noManifest` (-70007); a receipt with `noManifest` and a null `manifestHash` is not compared. | Receipt `amount`, `currency`, `timestampMs`, `payee` (-70002) against manifest `amount` (-70202), `currency` (-70203), `expiresAtMs` (-70206), and string `payee` (-70208). | The receipt ref or nonce. | `profile.ts:151-170` |
 | manifest cover | `manifest-covers-no-receipt` | Shared manifest pin. | Presented receipts. | Receipt `manifestHash` against the manifest hash. | id `manifest`. | `auditDetailed` |
 | manifest pin | `unauthenticated-manifest`, `trust-key-unreadable`, `manifest-key-mismatch`, `carried-key-mismatch` | Shared manifest pin. | The presented manifest. | The signature under the pinned publisher key. | id `manifest`. | `index.ts:2677-2752` |
 | manifest body | `manifest-body-mismatch` | Shared manifest body. | A manifest whose signature verified under the pin. | Canonical equality of the decoded payload and the presented body, including `description` and `cancelCondition`. | id `manifest`. | `index.ts:2743-2751` |
@@ -152,11 +152,15 @@ The join is receipt `x402PaymentRef` to row `ref`
 is `amount` and `currency` as exact strings (`profile.ts:198-206`).
 Row `timestampMs` is not part of that comparison. Row `beneficiary` is
 the separate beneficiary check. Receipt `payee` is not read by this
-match. It is read by the shared receipt payload equality.
+match when the ref is disclosed. It is read by the shared receipt
+payload equality. On the hidden-ref path a row that names a
+`beneficiary` is compared with a disclosed `payee` before the row is
+paired (`fieldsFit`).
 
 A pseudonymous payee, an HMAC of a domain key and an interaction id
 rendered as text, leaves step 8 unchanged. `payee` is a text claim
-(`receipts/src/index.ts:96-99`). The match does not inspect it. The
+(`receipts/src/index.ts:96-99`). When the ref is disclosed, the match
+does not inspect it. The
 same text on an otherwise matching receipt produces no
 `settlement-mismatch`. `tests/control-fields.test.ts` signs that
 pseudonym and checks this.

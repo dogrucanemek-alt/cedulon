@@ -1082,6 +1082,49 @@ describe("SD-CWT blinded receipt", () => {
     }
   });
 
+  it("a partial disclosure returns no undisclosed claim, and the type says the claim may be absent", () => {
+    const k = keys();
+    const body = claims();
+    const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem, { redactable: ["amount", "amount"] });
+    // The name listed twice makes one disclosure, which the verifier accepts.
+    const presented = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: AUD });
+    const full = verifyBlindedReceipt(presented, { aud: AUD, pins: [k.issuer.publicKeyPem] });
+    assert.equal(full.ok, true, JSON.stringify(full));
+    const hidden = verifyBlindedReceipt(
+      presentBlindedReceipt(signed.issued, [], k.holderSigner, { aud: AUD }),
+      { aud: AUD, pins: [k.issuer.publicKeyPem] },
+    );
+    assert.equal(hidden.ok, true);
+    if (!hidden.ok) return;
+    assert.equal(hidden.gaps.has("amount"), true);
+    assert.equal("amount" in hidden.claims, false);
+    // @ts-expect-error amount is optional on a verified blinded receipt: it may be undisclosed.
+    const amount: string = hidden.claims.amount;
+    assert.equal(amount, undefined);
+  });
+
+  it("a rejected blinded presentation does not mark the caller's object for a later audit", () => {
+    const k = keys();
+    const body = claims();
+    const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem);
+    // Presented to another audience: this audit (audience AUD) refuses it.
+    const reused = asSigned(
+      presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: "someone-else" }),
+      k.issuer.publicKeyPem,
+      body,
+    );
+    const classic = signReceipt(body, k.issuer.privateKeyPem, k.issuer.publicKeyPem);
+    auditOne({ issuer: k.issuer, receipt: reused, checkpointReceipt: classic, rows: [row(body.x402PaymentRef as string)] });
+    // The same object, now holding a valid classic receipt, is judged like a fresh one.
+    Object.assign(reused, classic);
+    const again = auditOne({ issuer: k.issuer, receipt: reused, checkpointReceipt: classic, rows: [row(body.x402PaymentRef as string)] });
+    const fresh = auditOne({ issuer: k.issuer, receipt: { ...classic }, checkpointReceipt: classic, rows: [row(body.x402PaymentRef as string)] });
+    assert.equal(fresh.ok, true, JSON.stringify(fresh.findings));
+    assert.equal(again.ok, fresh.ok, JSON.stringify(again.findings));
+    assert.deepEqual(again.counts, fresh.counts);
+    assert.deepEqual(again.warnings.map((w) => w.code), fresh.warnings.map((w) => w.code));
+  });
+
   it("a hidden currency does not silence a visible amount that differs on a shared ref", () => {
     const k = keys();
     const body = claims();
