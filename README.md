@@ -1,5 +1,36 @@
 # Cedulon
 
+When one AI agent pays another, what shows afterwards what was offered, what was paid, and whether the two match, without trusting either side's own log?
+
+Cedulon is an audit layer for agent-to-agent spend: an optional publisher-signed offer (trade manifest) before payment, a fail-closed policy, and a signed spend receipt (SCITT-anchorable). The audit then checks the receipts against the payment rail's settlements and reports the mismatches it finds in that window.
+
+Node.js 22.6.0 or newer, with a compatible npm (10 or newer):
+
+```bash
+git clone https://github.com/dogrucanemek-alt/cedulon && cd cedulon
+npm install
+npm run build:packages
+npm run demo:bypasses
+```
+
+`npm run demo:bypasses` runs four bypass cases (missing receipt, wrong amount, null-ref, garbage chain head), prints a FAIL line for each, and exits 0 only when all four are caught.
+
+- **Default-deny spend policy.** A spend the policy does not allow is refused, with a reason such as `limit-amount`.
+- **Signed, chained receipts** with epoch checkpoints.
+- **Reconciliation.** `npm run audit` runs it on a mock rail it builds itself; `npm run demo:live -- --address <address> --from <block> --to <block>`, with an RPC URL in `CEDULON_RPC_URL`, reads a real Base Sepolia USDC window, read-only, with no wallet, key or transaction. The report states whether its completeness guarantee is conditional; both demos give a conditional guarantee.
+- **Check it without us:** [docs/RUN_AS_VERIFIER.md](docs/RUN_AS_VERIFIER.md).
+- **Specified in IETF Internet-Drafts.** draft-dogru-cedulon-pq-hybrid-01 (December 2026) adds an optional ML-DSA-87 signature beside Ed25519 on spend receipts and epoch checkpoints.
+
+What it is not: Cedulon is **not** a payment rail. It sits above x402 and AP2. It holds no wallet and sends no transaction: `cedulon_spend` settles on a mock rail and says so in its own description.
+
+As an MCP server, with nothing to clone or build:
+
+```bash
+claude mcp add cedulon -- npx -y @cedulon/mcp-server
+```
+
+Five-minute path, including other MCP hosts: [docs/QUICKSTART.md](docs/QUICKSTART.md).
+
 Maintained by [VERAX Teknoloji](https://verax-ai.com). Start with the VERAX body: [verax-ai/verax](https://github.com/verax-ai/verax). Related projects:
 [Conarium](https://github.com/dogrucanemek-alt/conarium) ·
 [Tugra](https://github.com/dogrucanemek-alt/tugra).
@@ -9,21 +40,12 @@ Listed on: [npm](https://www.npmjs.com/package/@cedulon/mcp-server) · [Glama](h
 [![M8ven Score](https://m8ven.ai/badge/mcp/cedulon-mcp-server-wlrk7t?v=401716e60039b84a16a3bb64317313be&variant=verified)](https://m8ven.ai/mcp/cedulon-mcp-server-wlrk7t?s=readme)
 [![agora](https://openforallofus.com/badge/io.github.dogrucanemek-alt/cedulon.svg)](https://openforallofus.com/tools/io.github.dogrucanemek-alt/cedulon)
 
-Audit layer for agent-to-agent spend: signed trade manifest, fail-closed
-policy, signed spend receipt (SCITT-anchorable).
-
-Cedulon is **not** a payment rail. It sits above x402 and AP2.
-
-The packages are on npm and the MCP server is in the MCP Registry, but nothing
-here touches money: no real wallets and no network rails, only mock fixtures.
-`cedulon_spend` settles on a mock rail and says so in its own description.
-
 Core packages carry zero runtime dependencies; the MCP server package
 depends only on the official MCP SDK.
 
 ## Requirements
 
-- Node.js 22 or newer (20+ for the libraries; scripts use Node type stripping)
+- Node.js 22.6.0 or newer (20+ for the libraries; scripts use Node type stripping)
 - npm 10 or newer
 
 ## Install and run (clean clone)

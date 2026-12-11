@@ -52,6 +52,14 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.21.1` is prepared in this tree and is not a published npm release; the tag
+publishes it, and this paragraph is brought up to what was published once the
+registry answers. It adds no API and fixes four things in 0.21.0: an explicit
+undefined policy argument is refused, time proofs bind to the signed checkpoint
+and cover only when they verify, an empty or non-text `otsProofHex` is
+malformed, and a pinned verifier reads the carried key once. The differences
+are listed in the 0.21.1 section of `docs/UPGRADING.md`.
+
 `0.21.0` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `c01a377`, and it is what an
 installed package now answers. Measured from the published packages rather

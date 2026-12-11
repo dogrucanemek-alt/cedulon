@@ -1721,8 +1721,8 @@ describe("SD-CWT blinded receipt", () => {
 
   it("lists the optional hybrid content type and verifyHybridBlindedReceipt aud in UPGRADING.md", () => {
     const md = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "docs", "UPGRADING.md"), "utf8");
-    const section = md.slice(md.indexOf("## Prepared after 0.21.0: hybrid content type and a blinded audience"));
-    assert.equal(section.startsWith("## Prepared after 0.21.0: hybrid content type and a blinded audience"), true);
+    const section = md.slice(md.indexOf("## Prepared after 0.21.1: hybrid content type and a blinded audience"));
+    assert.equal(section.startsWith("## Prepared after 0.21.1: hybrid content type and a blinded audience"), true);
     const body = section.slice(0, section.indexOf("\n## ", 4));
     assert.equal(body.includes("verifyPqHalf"), true);
     assert.equal(body.includes("verifyHybridEnvelope"), true);

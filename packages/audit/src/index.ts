@@ -4208,7 +4208,16 @@ function collectTimeAnchorNotes(
     for (const finding of warned) warnings.push({ window, finding });
   };
   assertTimeAnchorBound(raw);
-  const anchors = classifyAnchors(raw);
+  // An absent proof is not presented. A presented proof that is empty or not
+  // text is a malformed presentation, named here; it binds nothing, so the
+  // rest runs as if it were absent.
+  const classified = classifyAnchors(raw);
+  for (const item of classified) {
+    if (item.hex === null) {
+      place(null, [{ code: "presented-object-malformed", id: "time-anchor", detail: "ots-proof-not-text" }], []);
+    }
+  }
+  const anchors = classified.filter((item) => item.hex !== null);
   if (anchors.length === 0) {
     if (requireTimeAnchor !== true) return { findings, warnings };
     if (slots.length === 0) {
@@ -4288,10 +4297,7 @@ function collectTimeAnchorNotes(
   for (const item of anchors) {
     const anchor = item.anchor;
     const hex = item.hex;
-    if (hex === null) {
-      place(null, [{ code: "presented-object-malformed", id: "time-anchor", detail: "ots-proof-not-text" }], []);
-      continue;
-    }
+    if (hex === null) continue;
     // The proof's own size bound, before any copy of those bytes.
     if (hex.length > OTS_MAX_PROOF_BYTES * 2) {
       if (slots.length === 0) {

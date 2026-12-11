@@ -4,13 +4,13 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
-## Prepared after 0.21.0: the result line of a conditional report
+## Prepared after 0.21.1: the result line of a conditional report
 
-`formatAudit` prints `result	conditional findings=0` for a passing report whose `guarantee` is `conditional`, and so does `formatWindows`, new in this release. 0.21.0's `formatAudit` printed `result	balanced findings=0` there, beside a `guarantee	conditional` line, so a reader of the result line alone lost the condition. A passing report with an unconditional guarantee still prints `result	balanced findings=0`. A caller that matched the balanced line to mean "passed" matches `ok` instead.
+`formatAudit` prints `result	conditional findings=0` for a passing report whose `guarantee` is `conditional`, and so does `formatWindows`, new in this release. 0.21.1's `formatAudit`, like 0.21.0's, printed `result	balanced findings=0` there, beside a `guarantee	conditional` line, so a reader of the result line alone lost the condition. A passing report with an unconditional guarantee still prints `result	balanced findings=0`. A caller that matched the balanced line to mean "passed" matches `ok` instead.
 
-## Prepared after 0.21.0: new exports
+## Prepared after 0.21.1: new exports
 
-Every name below is new since 0.21.0 and additive: no export was removed or renamed. The sections that follow say what each feature does.
+Every name below is new since 0.21.1, which added none, and additive: no export was removed or renamed. The sections that follow say what each feature does.
 
 - `@cedulon/cose`: `COSE_HDR_KCWT`, `COSE_HDR_SD_ALG`, `COSE_HDR_SD_CLAIMS`, `COSE_HDR_TYP`, `CTY_BLINDED_RECEIPT`, `CTY_DISCLOSURE_RECORD`, `CTY_DISPUTE_OPENING`, `CTY_KBT`, `CTY_RECIPIENT_RETENTION`, `KBT_TYP`, `SD_ALG_SHA256`, `SD_CWT_TYP`, `cborSimple`, `classicBlindedIssuedOctets`, `classifyBlindedClassic`, `decodeCoseSign1AllowingUnprotected`, `isBlindedHybridClassic`, `isCborSimple`, `mapGetSimple`, `signCoseSign1WithHeader`.
 - `@cedulon/receipts`: `DISPUTE_CHECK_CLAIMS`, `blindedIssuedOctets`, `claimsReadByChecks`, `disclosureRecordHash`, `disputeOpeningHash`, `keyThumbprint`, `presentBlindedReceipt`, `sdCwtRedactedClaimHash`, `signBlindedReceipt`, `signDisclosureRecord`, `signDisclosureRecordUnchecked`, `signDisputeOpening`, `signDisputeOpeningUnchecked`, `signHybridBlindedReceipt`, `signRecipientRetention`, `verifyBlindedReceipt`, `verifyDisclosureRecord`, `verifyDisputeOpening`, `verifyRecipientRetention`.
@@ -19,9 +19,9 @@ Every name below is new since 0.21.0 and additive: no export was removed or rena
 
 New types: `@cedulon/audit`: `CheckNotRun`, `DisputeReport`. `@cedulon/checkpoint`: `ExtractAnchorSource`, `IdentifierScope`, `VerifyExtractTimeAnchorOptions`. `@cedulon/cose`: `BlindedClassicParse`, `CborSimple`, `CoseSign1Loose`. `@cedulon/receipts`: `BlindedReceipt`, `BlindedSignOptions`, `BlindedSpendClaims`, `BlindedVerifiedClaims`, `BlindedVerifyResult`, `DisclosureBinding`, `DisclosureClaims`, `DisclosureRecord`, `DisclosureVerifyResult`, `DisputeOpening`, `DisputeOpeningClaims`, `DisputeRoots`, `OpeningVerifyResult`, `RecipientRetention`, `RetentionClaims`, `RetentionVerifyResult`.
 
-Two behaviours a 0.21.0 caller can see:
+Two behaviours a 0.21.1 caller can see:
 
-- A field a verifier needs must be a plain data property. A getter on it, even one that returns the same value every time, makes the object refused; 0.21.0 accepted it. Pass plain data: copy the fields into ordinary object properties before verifying. The fields each verifier needs:
+- A field a verifier needs must be a plain data property. A getter on it, even one that returns the same value every time, makes the object refused; 0.21.0 and 0.21.1 accepted it. Pass plain data: copy the fields into ordinary object properties before verifying. The fields each verifier needs:
 
   | Verifier | Fields that must be plain data |
   |---|---|
@@ -35,9 +35,9 @@ Two behaviours a 0.21.0 caller can see:
   `verifyReceiptCose` does not read a COSE receipt's `signature`, so a getter there is not called.
 - The CBOR decoder reads a two-byte simple value in 32..255 (for example `simple(59)`, SD-CWT `redacted_claim_keys`) as `{ $simple: 59 }` instead of refusing it as `cbor-unsupported`. Other simple values (0..19, and `undefined`) are still refused. The encoder writes only the values the decoder reads back.
 
-## Prepared after 0.21.0: dispute opening, disclosure record, retention statement
+## Prepared after 0.21.1: dispute opening, disclosure record, retention statement
 
-This section is not a published release. The packages on npm at 0.21.0
+This section is not a published release. The packages on npm at 0.21.1
 do not include it. Encryption of a disclosure is not in this change.
 
 `verifyDispute` in `@cedulon/audit` takes an opening, a disclosure
@@ -53,9 +53,9 @@ name is `retention-check-not-opened`. A later `retentionUntilMs` is
 codes. The other sign and verify refusals of these records are not
 finding codes either. `findingObjectVersion` stays 1. An opening or retention hex longer than the CBOR cap is `cbor-too-large` before the string is scanned. `verifyRecipientRetentionBound` judges a retention statement against disclosure bytes already read once. `anchoredExtractPrepared`, `verifyAnchoredExtractTimeAnchor`, and `timeAnchorCheckpointScanCount` are public and are named here so a caller can find them.
 
-## Prepared after 0.21.0: an OpenTimestamps anchor for a signed extract
+## Prepared after 0.21.1: an OpenTimestamps anchor for a signed extract
 
-This section is not a published release. The packages on npm at 0.21.0
+This section is not a published release. The packages on npm at 0.21.1
 do not include it.
 
 `anchoredExtractOctets` and `verifyExtractTimeAnchor`, in
@@ -85,9 +85,9 @@ named once. These checks reuse the existing `time-anchor-*` codes.
 That feature adds no finding code. An audit that passes neither new option
 produces the same report as before.
 
-## Prepared after 0.21.0: scoped identifiers and a timing audience
+## Prepared after 0.21.1: scoped identifiers and a timing audience
 
-This section is not a published release. The packages on npm at 0.21.0
+This section is not a published release. The packages on npm at 0.21.1
 do not include it, and `FINDING_CODES` in those published packages stays 93.
 
 This tree adds `identifierScope` (-70111) and `timingAudience` (-70112).
@@ -99,9 +99,9 @@ A verifier outside `timingAudience` does not receive a pass for the checks
 that read a receipt timestamp. `scopedIdentifier` is HMAC-SHA-256 of a
 fixed encoding of role and interaction id.
 
-## Prepared after 0.21.0: blinded spend receipt
+## Prepared after 0.21.1: blinded spend receipt
 
-This section is not a published release. The packages on npm at 0.21.0
+This section is not a published release. The packages on npm at 0.21.1
 do not include it.
 
 A blinded receipt is an SD-CWT. The chain identity is the issued octets.
@@ -110,9 +110,9 @@ finding list here is 97. It is a warning, not a sign or decode refusal.
 A check that needs a claim with no disclosure stays open. The result is
 conditional. `findingObjectVersion` stays 1.
 
-## Prepared after 0.21.0: hybrid content type and a blinded audience
+## Prepared after 0.21.1: hybrid content type and a blinded audience
 
-This section is not a published release. The packages on npm at 0.21.0
+This section is not a published release. The packages on npm at 0.21.1
 do not include it.
 
 `verifyPqHalf` and `verifyHybridEnvelope` take an optional content type.
@@ -122,6 +122,12 @@ callback in that position, still verifies. The default content type is the
 Without `aud`, an issued SD-CWT is checked and a presentation is refused.
 With `aud`, only a presentation for that audience is accepted; an issued
 SD-CWT is `missing-kbt`.
+
+## 0.21.1: fixes to 0.21.0, no new API
+
+- `audit(input, undefined)`: a second argument that is present but `undefined` is `presented-object-malformed` with id `policy` and detail `hybrid-policy-invalid`, as `null` or a number already was. 0.21.0 ran the classic audit for an explicit `undefined`, as if the argument were absent. The one-argument call is unchanged. A policy object that throws when read (a revoked Proxy) is now the fixed failing report instead of an exception.
+- Time anchors: the end and epoch a proof is compared with come from the signed checkpoint bytes its digest matched, not from the presented `claims`. A proof that does not verify covers no checkpoint, so `requireTimeAnchor` still names that checkpoint `time-anchor-missing`. Coverage is computed once at the end, so the work grows with checkpoints plus proofs. An `otsProofHex` that is present and empty or not text is `presented-object-malformed` with detail `ots-proof-not-text`; 0.21.0 skipped it. An `otsProofHex` that is absent or `undefined` is not a presented proof, as before. A pinned Bitcoin header that is present and not text (`null`, a number) is `time-anchor-header-malformed`; 0.21.0 threw. A height whose pin is `undefined` counts as unpinned, as an absent one does.
+- `verifyCheckpoint`, `verifyCheckpointIgnoringFurtherLabels`, `verifyReceiptCose` and `verifyReceiptJson` read the carried `publicKeyPem`, the `claims` and the signed bytes once. The key compared with the pin is the key the signature is verified under. A plain data object verifies as in 0.21.0.
 
 ## 0.21.0: optional checkpoint claims, and an OpenTimestamps time anchor
 

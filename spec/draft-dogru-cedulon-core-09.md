@@ -3536,6 +3536,12 @@ The extract-indeterminate path is implemented.
 Checkpoint and witness finding codes live in {{CEDULON-CHECKPOINT}}.
 The codes of Appendix B are the core algorithm's.
 
+# Changes since -08 {#changes-08}
+
+- The local Windows measurement in Implementation Status is 1675 cases, 4 skipped. The nine workspace packages are prepared at 0.21.1 as this revision is written and are not a published npm release; npm serves those nine at 0.21.0. The 0.21.1 section of the companion repository's `docs/UPGRADING.md` lists the changes.
+- Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
+- In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
+
 # Changes since -07 {#changes-07}
 
 - The local Windows measurement in Implementation Status is 1475 cases, 4 skipped. The nine workspace packages are prepared at 0.21.0 as this revision is written and are not a published npm release; npm serves those nine at 0.20.1.
@@ -3683,7 +3689,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1670 cases, 4 skipped with a stated reason rather than passing
+  1675 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -3711,13 +3717,13 @@ ought to announce.
 Note on distribution: the posted series {{CEDULON-DT}} is not all in
 the packages at version 0.9.0. That series itself places the extended
 `MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
-and the nine workspace packages are prepared at 0.21.0 as this
+and the nine workspace packages are prepared at 0.21.1 as this
 revision is written and are not a published npm release; npm serves
-those nine at 0.20.1. Private packages
+those nine at 0.21.0. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those nine
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: every change the 0.21.0 section of
+working tree, with one limit: every change the 0.21.1 section of
 the companion repository's `docs/UPGRADING.md` lists as new is in this
 working tree and in no published version yet. That section is the
 list. This sentence does not repeat it.
