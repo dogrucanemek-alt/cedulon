@@ -87,6 +87,11 @@ describe("run-as-verifier doc", () => {
       false,
       "site/verify.html still shows the pre-covering attested=2 pinless example",
     );
+    // The result line too: the page must not show a conditional run as balanced.
+    const resultLine = audit.expected.split("\n").find((l) => l.startsWith("result\t"));
+    assert.ok(resultLine, "documented audit output has no result line");
+    assert.ok(page.includes(resultLine), `site/verify.html must embed the documented result line: ${resultLine}`);
+    assert.equal(page.includes('<span class="seal ok">result\tbalanced'), resultLine.startsWith("result\tbalanced"));
   });
 
   it("the pin paragraph scopes exclusions to coverage and keeps the chain-walk exception with the matrix", () => {

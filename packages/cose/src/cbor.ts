@@ -112,7 +112,11 @@ function encodeParts(value: CborVal): Buffer[] {
     return parts;
   }
   if (isCborSimple(value)) {
-    return [Buffer.from([0xf8, value.$simple])];
+    // The factory's range, checked again here: a hand-built { $simple } outside
+    // 32..255 would encode to bytes this module's decoder refuses.
+    const simple = value.$simple;
+    if (!Number.isInteger(simple) || simple < 32 || simple > 255) throw new Error("cbor-unsupported");
+    return [Buffer.from([0xf8, simple])];
   }
   const parts: Buffer[] = [head(MT_ARRAY, value.length)];
   for (const item of value) {

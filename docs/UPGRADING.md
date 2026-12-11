@@ -4,14 +4,25 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## Prepared after 0.21.0: the result line of a conditional report
+
+`formatAudit` prints `result	conditional findings=0` for a passing report whose `guarantee` is `conditional`, and so does `formatWindows`, new in this release. 0.21.0's `formatAudit` printed `result	balanced findings=0` there, beside a `guarantee	conditional` line, so a reader of the result line alone lost the condition. A passing report with an unconditional guarantee still prints `result	balanced findings=0`. A caller that matched the balanced line to mean "passed" matches `ok` instead.
+
 ## Prepared after 0.21.0: new exports
 
 Every name below is new since 0.21.0 and additive: no export was removed or renamed. The sections that follow say what each feature does.
 
 - `@cedulon/cose`: `COSE_HDR_KCWT`, `COSE_HDR_SD_ALG`, `COSE_HDR_SD_CLAIMS`, `COSE_HDR_TYP`, `CTY_BLINDED_RECEIPT`, `CTY_DISCLOSURE_RECORD`, `CTY_DISPUTE_OPENING`, `CTY_KBT`, `CTY_RECIPIENT_RETENTION`, `KBT_TYP`, `SD_ALG_SHA256`, `SD_CWT_TYP`, `cborSimple`, `classicBlindedIssuedOctets`, `classifyBlindedClassic`, `decodeCoseSign1AllowingUnprotected`, `isBlindedHybridClassic`, `isCborSimple`, `mapGetSimple`, `signCoseSign1WithHeader`.
-- `@cedulon/receipts`: `DISPUTE_CHECK_CLAIMS`, `blindedIssuedOctets`, `claimsReadByChecks`, `disclosureRecordHash`, `disputeOpeningHash`, `keyThumbprint`, `presentBlindedReceipt`, `sdCwtRedactedClaimHash`, `signBlindedReceipt`, `signDisclosureRecord`, `signDisclosureRecordUnchecked`, `signDisputeOpening`, `signDisputeOpeningUnchecked`, `signHybridBlindedReceipt`, `signRecipientRetention`, `verifyBlindedReceipt`, `verifyDisclosureRecord`, `verifyDisputeOpening`.
+- `@cedulon/receipts`: `DISPUTE_CHECK_CLAIMS`, `blindedIssuedOctets`, `claimsReadByChecks`, `disclosureRecordHash`, `disputeOpeningHash`, `keyThumbprint`, `presentBlindedReceipt`, `sdCwtRedactedClaimHash`, `signBlindedReceipt`, `signDisclosureRecord`, `signDisclosureRecordUnchecked`, `signDisputeOpening`, `signDisputeOpeningUnchecked`, `signHybridBlindedReceipt`, `signRecipientRetention`, `verifyBlindedReceipt`, `verifyDisclosureRecord`, `verifyDisputeOpening`, `verifyRecipientRetention`.
 - `@cedulon/checkpoint`: `IDENTIFIER_SCOPES`, `checkpointClaimsFor0210Verifier`, `isIdentifierScope`, `verifiedStructuralClaims`, `verifierOutsideTimingAudience`.
 - `@cedulon/audit`: `formatWindows`.
+
+New types: `@cedulon/audit`: `CheckNotRun`, `DisputeReport`. `@cedulon/checkpoint`: `ExtractAnchorSource`, `IdentifierScope`, `VerifyExtractTimeAnchorOptions`. `@cedulon/cose`: `BlindedClassicParse`, `CborSimple`, `CoseSign1Loose`. `@cedulon/receipts`: `BlindedReceipt`, `BlindedSignOptions`, `BlindedSpendClaims`, `BlindedVerifyResult`, `DisclosureBinding`, `DisclosureClaims`, `DisclosureRecord`, `DisclosureVerifyResult`, `DisputeOpening`, `DisputeOpeningClaims`, `DisputeRoots`, `OpeningVerifyResult`, `RecipientRetention`, `RetentionClaims`, `RetentionVerifyResult`.
+
+Two behaviours a 0.21.0 caller can see:
+
+- `verifyCheckpoint` reads `claims` once, as a plain data property. A checkpoint whose `claims` is a getter, even one that returns the same value every time, is refused; 0.21.0 accepted it. Pass plain data.
+- The CBOR decoder reads a two-byte simple value in 32..255 (for example `simple(59)`, SD-CWT `redacted_claim_keys`) as `{ $simple: 59 }` instead of refusing it as `cbor-unsupported`. Other simple values (0..19, and `undefined`) are still refused. The encoder writes only the values the decoder reads back.
 
 ## Prepared after 0.21.0: dispute opening, disclosure record, retention statement
 

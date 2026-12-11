@@ -82,7 +82,8 @@ const STRUCTURAL_CLAIMS = new Set([
  * payload-equality row, and it is the row that reads `payer`.
  * Names are the rows in `spec/notes/control-fields.md`.
  */
-export const DISPUTE_CHECK_CLAIMS: Readonly<Record<string, readonly string[]>> = {
+/** Frozen with its rows: the verifier reads its decisions from this table. */
+export const DISPUTE_CHECK_CLAIMS: Readonly<Record<string, readonly string[]>> = freezeTable({
   chain: [],
   window: [],
   count: [],
@@ -122,7 +123,12 @@ export const DISPUTE_CHECK_CLAIMS: Readonly<Record<string, readonly string[]>> =
   "decision-aggregate": [],
   "decision-chain": [],
   "decision-window": [],
-};
+});
+
+function freezeTable(table: Record<string, string[]>): Readonly<Record<string, readonly string[]>> {
+  for (const row of Object.values(table)) Object.freeze(row);
+  return Object.freeze(table);
+}
 
 export type ClaimRow = {
   receiptHash: string;

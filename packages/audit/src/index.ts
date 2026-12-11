@@ -91,6 +91,7 @@ import {
   type WindowsInput,
   type WindowsReport,
 } from "./windows.ts";
+import { coveredSlots } from "./coverage.ts";
 import { prepareHybridLayer, type HybridAuditInput, type HybridFinding } from "./hybrid-audit.ts";
 
 export { DEFAULT_CLOCK_SKEW_MS };
@@ -1406,8 +1407,28 @@ function classifySettlementMatches(
     counts.settlements.matched += 1;
     counts.receipts.matched += 1;
     matched.push(ref);
-    if (claimHidden(r, "amount") || claimHidden(r, "currency")) {
+    const amountHidden = claimHidden(r, "amount");
+    const currencyHidden = claimHidden(r, "currency");
+    if (amountHidden || currencyHidden) {
+      // The comparison that cannot be made is reported apart from a difference
+      // that can be read: a visible field that differs is still a mismatch.
       findings.push(disclosureAbsent("step 8 match", ref));
+      const row = s as { amount?: unknown; currency?: unknown };
+      const shown = r.claims as { amount?: unknown; currency?: unknown };
+      const differs: string[] = [];
+      if (!amountHidden && row.amount !== shown.amount) {
+        differs.push(`amount ${String(row.amount)} != receipt ${String(shown.amount)}`);
+      }
+      if (!currencyHidden && row.currency !== shown.currency) {
+        differs.push(`currency ${String(row.currency)} != receipt ${String(shown.currency)}`);
+      }
+      if (differs.length > 0) {
+        findings.push({
+          code: profile.codes.bindFailure as FindingCode,
+          id: ref,
+          detail: `settlement ${ref} ${differs.join(", ")}; the other field has no disclosure`,
+        });
+      }
     } else {
       const bound = profile.bind(r, s);
       if (!bound.ok) {
@@ -1469,14 +1490,15 @@ function classifySettlementMatches(
   function accountHiddenRefs(): void {
     const openReceipts = hiddenReceipts.map((receipt, index) => ({ receipt, index }));
     const assignedReceipts = new Set<number>();
-    const assignedRows = new Set<string>();
+    // Rows are tracked by identity, not by ref: two rows may share a ref.
+    const assignedRows = new Set<(typeof hiddenCandidates)[number]>();
     const pairs: Array<{ receipt: PresentedRecord; row: { ref: string; settlement: PresentedRow } }> = [];
     let progressed = true;
     while (progressed) {
       progressed = false;
       for (const rec of openReceipts) {
         if (assignedReceipts.has(rec.index)) continue;
-        const fits = hiddenCandidates.filter((row) => !assignedRows.has(row.ref) && fieldsFit(rec.receipt, row.settlement));
+        const fits = hiddenCandidates.filter((row) => !assignedRows.has(row) && fieldsFit(rec.receipt, row.settlement));
         if (fits.length !== 1) continue;
         const row = fits[0]!;
         const fitters = openReceipts.filter(
@@ -1484,7 +1506,7 @@ function classifySettlementMatches(
         );
         if (fitters.length !== 1) continue;
         assignedReceipts.add(rec.index);
-        assignedRows.add(row.ref);
+        assignedRows.add(row);
         pairs.push({ receipt: rec.receipt, row });
         progressed = true;
       }
@@ -1529,7 +1551,7 @@ function classifySettlementMatches(
     }
     const ambiguous = hiddenCandidates
       .filter((row) => {
-        if (assignedRows.has(row.ref)) return false;
+        if (assignedRows.has(row)) return false;
         return openReceipts.some((rec) => !assignedReceipts.has(rec.index) && fieldsFit(rec.receipt, row.settlement));
       })
       .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
@@ -1542,8 +1564,9 @@ function classifySettlementMatches(
         detail: `settlement refs ${named} fit an undisclosed receipt ref and the report does not pick one`,
       });
     }
+    const ambiguousRows = new Set(ambiguous);
     const hard = hiddenCandidates
-      .filter((row) => !assignedRows.has(row.ref) && !ambiguous.some((item) => item.ref === row.ref))
+      .filter((row) => !assignedRows.has(row) && !ambiguousRows.has(row))
       .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
     for (const row of hard) {
       counts.settlements.unmatched += 1;
@@ -4093,8 +4116,10 @@ export function timeAnchorVerificationCount(): number {
 let timeAnchorCheckpointScans = 0;
 
 /**
- * How many checkpoint slots the time-anchor pass has walked while an anchor
- * list was present. One per slot, not one per anchor.
+ * Work units of the time-anchor pass while an anchor list was present: one per
+ * checkpoint slot walked, one per proof that binds (checkpoint or extract), and
+ * one per slot in the closing coverage pass. It grows with slots plus anchors,
+ * never with their product.
  */
 export function timeAnchorCheckpointScanCount(): number {
   return timeAnchorCheckpointScans;
@@ -4139,7 +4164,7 @@ const NO_TIME_ANCHOR_DETAIL =
 
 type TimeAnchorSlot = { window: number; cp: SignedCheckpoint };
 
-type DigestedCheckpoint = TimeAnchorSlot & { digest: string; signedEndMs: number; signedEpoch: number };
+type DigestedCheckpoint = TimeAnchorSlot & { signedEndMs: number; signedEpoch: number };
 
 function classifyAnchors(
   raw: AuditInput["timeAnchor"],
@@ -4195,10 +4220,12 @@ function collectTimeAnchorNotes(
     return { findings, warnings };
   }
 
-  const covered = new Set<SignedCheckpoint>();
+  // Coverage is kept by digest: a proof that binds once covers every copy of the
+  // same signed bytes, and the last pass asks the set, so the work stays linear.
+  const boundCps: SignedCheckpoint[] = [];
+  const digestByCp = new WeakMap<SignedCheckpoint, string>();
   const signedEpochBySlot = new WeakMap<SignedCheckpoint, number>();
   const byDigest = new Map<string, DigestedCheckpoint>();
-  const peers = new Map<string, DigestedCheckpoint[]>();
   for (const slot of slots) {
     timeAnchorCheckpointScans += 1;
     const cose = strictHexBytes(slot.cp.coseHex);
@@ -4213,11 +4240,9 @@ function collectTimeAnchorNotes(
       continue;
     }
     const key = createHash("sha256").update(cose).digest("hex");
-    const digested: DigestedCheckpoint = { ...slot, digest: key, signedEndMs, signedEpoch };
+    const digested: DigestedCheckpoint = { ...slot, signedEndMs, signedEpoch };
     signedEpochBySlot.set(slot.cp, signedEpoch);
-    const group = peers.get(key);
-    if (group) group.push(digested);
-    else peers.set(key, [digested]);
+    digestByCp.set(slot.cp, key);
     if (!byDigest.has(key)) byDigest.set(key, digested);
   }
   const noPresented = (): Finding => ({
@@ -4250,7 +4275,8 @@ function collectTimeAnchorNotes(
     pushTimeAnchor(result, `epoch-${slot.signedEpoch}`, found, warned);
     place(slot.window, found, warned);
     if (result.status !== "anchored") return;
-    for (const other of peers.get(slot.digest) ?? []) covered.add(other.cp);
+    timeAnchorCheckpointScans += 1;
+    boundCps.push(slot.cp);
   };
   for (const item of anchors) {
     const anchor = item.anchor;
@@ -4313,8 +4339,15 @@ function collectTimeAnchorNotes(
   }
 
   if (requireTimeAnchor === true) {
-    for (const slot of slots) {
-      if (!covered.has(slot.cp)) {
+    const covered = coveredSlots(
+      slots.map((slot) => slot.cp),
+      boundCps,
+      (cp) => digestByCp.get(cp),
+    );
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      timeAnchorCheckpointScans += 1;
+      if (!covered[i]) {
         const epoch = signedEpochBySlot.get(slot.cp);
         warnings.push({
           window: slot.window,
@@ -4512,7 +4545,7 @@ function collectExtractAnchorNotes(
     return { findings, warnings };
   }
 
-  const covered = new Set<PresentedExtract>();
+  const boundExtracts: PresentedExtract[] = [];
   const digestOf = new Map<PresentedExtract, string>();
   const byDigest = new Map<string, ExtractAnchorSlot>();
   for (const slot of slots) {
@@ -4553,12 +4586,8 @@ function collectExtractAnchorNotes(
     // A proof that does not verify does not cover. Late, skew and test-network
     // stay anchored and do cover. A warning whose status is failure does not.
     if (result.status !== "anchored") return;
-    const key = digestOf.get(slot.extract);
-    for (const other of slots) {
-      if (other.extract === slot.extract || (key !== undefined && digestOf.get(other.extract) === key)) {
-        covered.add(other.extract);
-      }
-    }
+    timeAnchorCheckpointScans += 1;
+    boundExtracts.push(slot.extract);
   };
   for (const item of anchors) {
     const anchor = item.anchor;
@@ -4625,8 +4654,15 @@ function collectExtractAnchorNotes(
   }
 
   if (requireExtractAnchor === true) {
-    for (const slot of slots) {
-      if (!covered.has(slot.extract)) warnings.push({ window: slot.window, finding: missingExtractAnchor(slot) });
+    const covered = coveredSlots(
+      slots.map((slot) => slot.extract),
+      boundExtracts,
+      (extract) => digestOf.get(extract),
+    );
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      timeAnchorCheckpointScans += 1;
+      if (!covered[i]) warnings.push({ window: slot.window, finding: missingExtractAnchor(slot) });
     }
   }
   return { findings, warnings };
@@ -4895,6 +4931,7 @@ function formatResultLine(
   findings: readonly unknown[] | null,
   slotInvalid: boolean,
   timeReason?: string,
+  conditional = false,
 ): string {
   const okBool = ok === true || ok === false;
   if (!okBool || findings === null || slotInvalid) {
@@ -4910,6 +4947,8 @@ function formatResultLine(
   if (ok === true && timeReason !== undefined) {
     return `result\tconditional findings=0\t${escapeReportText(timeReason)}`;
   }
+  // A client may read only this line: a conditional guarantee is never printed as balanced.
+  if (ok === true && conditional) return "result\tconditional findings=0";
   if (ok === true) return "result\tbalanced findings=0";
   return `result\tfail findings=${n}`;
 }
@@ -5415,7 +5454,7 @@ export function formatAudit(report: AuditReport, _receiptCount?: number): string
     const timeReason = conditionalResultReason(snap);
     return [
       `summary\t${slots.text(snap.summary)}`,
-      formatResultLine(snap.ok, snap.findings, slots.invalid, timeReason),
+      formatResultLine(snap.ok, snap.findings, slots.invalid, timeReason, snap.guarantee === "conditional"),
       ...body,
     ].join("\n");
   } catch {
@@ -5460,6 +5499,8 @@ export function formatWindows(report: WindowsReport): string {
   const lines = [`summary\t${summary}`];
   if (report.ok && hard === 0 && reason !== undefined) {
     lines.push(`result\tconditional findings=0\t${reason}`);
+  } else if (report.ok && hard === 0 && report.guarantee === "conditional") {
+    lines.push("result\tconditional findings=0");
   } else if (report.ok && hard === 0) {
     lines.push("result\tbalanced findings=0");
   } else {

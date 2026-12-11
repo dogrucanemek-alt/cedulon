@@ -430,6 +430,39 @@ describe("audit extract anchors", () => {
     );
   });
 
+  it("many windows with one proof each stay linear in the extract coverage pass", async () => {
+    // The work counter sits inside each extract coverage step (one per proof that
+    // binds, one per window in the closing pass). A loop that walks every window
+    // for every proof grows with their product and breaks the bound below.
+    const n = 24;
+    const step = 60_000;
+    const extracts = Array.from({ length: n }, (_, i) => extractFor("acct", "rail", NOW + i * step, NOW + (i + 1) * step, "", 0));
+    const input = {
+      trust: { publicKeyPem: rail.publicKeyPem, accountId: "acct", railId: "rail", windowStartMs: NOW, windowEndMs: NOW + n * step },
+      issuerTrust: { publicKeyPem: issuer.publicKeyPem },
+      windows: extracts.map((extract) => ({ receipts: [], checkpoints: [], extract })),
+      requireExtractAnchor: true,
+    };
+    const mod = (await import("@cedulon/audit")) as {
+      timeAnchorCheckpointScanCount: () => number;
+      timeAnchorVerificationCount: () => number;
+    };
+    const work0 = mod.timeAnchorCheckpointScanCount();
+    const verified0 = mod.timeAnchorVerificationCount();
+    const all = auditWindows({ ...input, extractAnchors: [...extracts].reverse().map((extract) => anchorOf(extract)) });
+    const work = mod.timeAnchorCheckpointScanCount() - work0;
+    assert.equal(mod.timeAnchorVerificationCount() - verified0, n);
+    const missing = all.windows.flatMap((w) => w.warnings.filter((x) => x.code === "time-anchor-missing"));
+    assert.equal(missing.length, 0, JSON.stringify(missing));
+    assert.ok(work <= 3 * n, `work ${work} for ${n} windows and ${n} proofs`);
+
+    // Without the first window's proof, exactly that window is missing.
+    const some = auditWindows({ ...input, extractAnchors: extracts.slice(1).map((extract) => anchorOf(extract)) });
+    const gaps = some.windows.flatMap((w) => w.warnings.filter((x) => x.code === "time-anchor-missing"));
+    assert.equal(gaps.length, 1);
+    assert.equal(namesExtract(gaps[0]!.id, gaps[0]!.detail, extracts[0]!), true);
+  });
+
   it("a window run anchors each window's extract, including the neighbour used at the boundary", () => {
     const signed = receipt("ref-late", CLOSING, "n-late");
     const windows = {

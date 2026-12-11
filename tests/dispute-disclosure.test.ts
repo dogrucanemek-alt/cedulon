@@ -10,7 +10,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { FINDING_CODES, verifyDispute } from "@cedulon/audit";
-import { CBOR_MAX_BYTES, createHybridPolicy, pemPqSigner, pemSigner, type HybridPolicy } from "@cedulon/cose";
+import { CBOR_MAX_BYTES, encodeCbor, createHybridPolicy, pemPqSigner, pemSigner, type HybridPolicy } from "@cedulon/cose";
 import {
   DISPUTE_CHECK_CLAIMS,
   claimsReadByChecks,
@@ -1072,6 +1072,15 @@ describe("names registered with the finding list and the note", () => {
     assert.deepEqual(DISPUTE_CHECK_CLAIMS.beneficiary, ["payee"]);
     assert.equal(DISPUTE_CHECK_CLAIMS["receipt-payload"].includes("payer"), true);
     assert.equal(Object.hasOwn(DISPUTE_CHECK_CLAIMS, "window"), true);
+    // The verifier reads its decisions from this table: neither it nor a row can change at run time.
+    assert.equal(Object.isFrozen(DISPUTE_CHECK_CLAIMS), true);
+    for (const row of Object.values(DISPUTE_CHECK_CLAIMS)) assert.equal(Object.isFrozen(row), true);
+    assert.throws(() => (DISPUTE_CHECK_CLAIMS.totals as string[]).push("payer"));
+  });
+
+  it("the CBOR encoder writes only the simple values its decoder reads back", () => {
+    assert.equal(Buffer.from(encodeCbor({ $simple: 59 })).toString("hex"), "f83b");
+    for (const bad of [256, 31, 59.5, -1]) assert.throws(() => encodeCbor({ $simple: bad }), /cbor-unsupported/);
   });
 
   it("the note states the records, the refusals, and the list items, and there is no query", () => {

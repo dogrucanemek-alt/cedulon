@@ -939,6 +939,19 @@ describe("auditWindows time anchor", () => {
     assert.equal(plain.guarantee, "unconditional");
   });
 
+  it("a conditional run with no time reason ends with result conditional, not balanced", () => {
+    const { input } = twoWindows();
+    // The extracts are signed, but the verifier holds no rail pin: the guarantee is conditional.
+    const { trust: _trust, ...unpinned } = input;
+    const report = auditWindows(unpinned as typeof input);
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+    assert.equal(report.guarantee, "conditional");
+    const lines = formatWindows(report).split("\n");
+    assert.match(lines[0] ?? "", /^summary\taudit: conditional/);
+    assert.equal(lines.includes("result\tbalanced findings=0"), false, lines.join("\n"));
+    assert.match(lines[1] ?? "", /^result\tconditional findings=0/);
+  });
+
   it("two consecutive windows with one anchor give exactly one time-anchor-missing warning", () => {
     const { input, cp0, cp1 } = twoWindows();
     const report = auditWindows({
@@ -1224,6 +1237,23 @@ describe("FAZ-A time anchor fixes", () => {
       issuerTrust: { publicKeyPem: keys.publicKeyPem },
       timeAnchor: made.map((item) => item.anchor),
     });
-    assert.equal(mod.timeAnchorCheckpointScanCount!() - before, made.length);
+    // One scan per checkpoint and one bind per proof: linear in slots plus anchors.
+    assert.ok(mod.timeAnchorCheckpointScanCount!() - before <= 3 * made.length);
+  });
+
+  it("many copies of one checkpoint with one proof each stay linear in the coverage pass", async () => {
+    const { input, checkpoint } = spendWindow();
+    const copies = 40;
+    const mod = (await import("@cedulon/audit")) as { timeAnchorCheckpointScanCount?: () => number };
+    const before = mod.timeAnchorCheckpointScanCount!();
+    const report = audit({
+      ...input,
+      checkpoints: Array.from({ length: copies }, () => checkpoint),
+      timeAnchor: Array.from({ length: copies }, () => anchorOf(checkpoint)),
+      requireTimeAnchor: true,
+    });
+    const work = mod.timeAnchorCheckpointScanCount!() - before;
+    assert.equal(report.warnings.some((w) => w.code === "time-anchor-missing"), false, JSON.stringify(report.warnings));
+    assert.ok(work <= 4 * copies, `work ${work} for ${copies} copies and ${copies} proofs`);
   });
 });

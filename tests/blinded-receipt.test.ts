@@ -1082,6 +1082,49 @@ describe("SD-CWT blinded receipt", () => {
     }
   });
 
+  it("a hidden currency does not silence a visible amount that differs on a shared ref", () => {
+    const k = keys();
+    const body = claims();
+    const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem, { redactable: ["currency"] });
+    const report = auditOne({
+      issuer: k.issuer,
+      receipt: asSigned(
+        presentBlindedReceipt(signed.issued, [], k.holderSigner, { aud: AUD }),
+        k.issuer.publicKeyPem,
+        body,
+      ),
+      checkpointReceipt: asSigned(signed.issued, k.issuer.publicKeyPem, body),
+      rows: [row(body.x402PaymentRef as string, { amount: "9" })],
+      clockSkewMs: 0,
+    });
+    assert.equal(report.ok, false, JSON.stringify(report.findings));
+    assert.equal(report.findings.some((item) => item.code === "settlement-mismatch" && item.detail.includes("amount")), true);
+    assert.equal(
+      report.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("step 8 match")),
+      true,
+    );
+  });
+
+  it("two extract rows with one ref are counted apart when a hidden-ref receipt takes one", () => {
+    const k = keys();
+    const body = claims();
+    const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem, { redactable: ["x402PaymentRef"] });
+    const report = auditOne({
+      issuer: k.issuer,
+      receipt: asSigned(
+        presentBlindedReceipt(signed.issued, [], k.holderSigner, { aud: AUD }),
+        k.issuer.publicKeyPem,
+        body,
+      ),
+      checkpointReceipt: asSigned(signed.issued, k.issuer.publicKeyPem, body),
+      rows: [row("shared-row", {}), row("shared-row", { amount: "5" })],
+      clockSkewMs: 0,
+    });
+    const s = report.counts.settlements;
+    assert.equal(s.rows, 2, JSON.stringify(s));
+    assert.equal(s.matched + s.deferred + s.unmatched + s.repeated + s.unreconciled, s.rows, JSON.stringify(s));
+  });
+
   it("a hidden ref does not absorb a settlement row whose amount does not fit", () => {
     const k = keys();
     const body = claims();

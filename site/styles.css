@@ -176,6 +176,11 @@ pre {
   color: var(--fail);
 }
 
+/* A run that passed on a conditional guarantee: not the balanced green. */
+.seal.muted {
+  color: var(--muted);
+}
+
 .claims {
   font-size: 0.92rem;
   color: var(--muted);

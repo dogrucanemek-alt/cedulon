@@ -123,35 +123,57 @@ describe("release manifest", () => {
     }
   });
 
-  // @cedulon/audit imports anchoredExtractOctets and verifyExtractTimeAnchor.
-  // Published @cedulon/checkpoint@0.21.0 does not export them. The caret
-  // ^0.21.0 admits that release. The floor can move only when the workspace
-  // version moves; this tree does not bump it.
-  it("audit's checkpoint floor excludes 0.21.0 once the workspace moves past it", () => {
-    assert.equal(checkpointFloorTooLow("0.22.0", "^0.21.0"), true);
-    assert.equal(checkpointFloorTooLow("0.22.0", "^0.22.0"), false);
-    assert.equal(checkpointFloorTooLow("0.21.0", "^0.21.0"), false);
-    const auditPkg = read("../packages/audit/package.json") as {
-      dependencies: Record<string, string>;
-    };
-    const checkpointVersion = (read("../packages/checkpoint/package.json") as { version: string }).version;
-    const range = auditPkg.dependencies["@cedulon/checkpoint"];
-    assert.equal(checkpointFloorTooLow(checkpointVersion, range), false);
-    if (checkpointVersion === "0.21.0") assert.equal(range, "^0.21.0");
-    const checklist = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
-    assert.equal(checklist.includes("anchoredExtractOctets"), true);
-    assert.equal(checklist.includes("verifyExtractTimeAnchor"), true);
+  // The packages move in lockstep, and phase B code in @cedulon/audit, receipts and
+  // checkpoint uses names that 0.21.0 of cose, receipts and checkpoint do not export.
+  // So every @cedulon/* range is the caret of that package's current version: a
+  // release that bumps the workspace must raise every internal floor with it.
+  it("every internal @cedulon/* dependency floor is the dependency's current version", () => {
+    assert.deepEqual(internalFloorsBehind(workspacePackages()), []);
+
+    // A release prepared the right way (every version and every internal range
+    // moved together) passes, whatever version the tree is at today.
+    const released = workspacePackages().map((pkg) => ({
+      ...pkg,
+      version: "9.1.0",
+      dependencies: Object.fromEntries(
+        Object.entries(pkg.dependencies).map(([dep, range]) => [dep, dep.startsWith("@cedulon/") ? "^9.1.0" : range]),
+      ),
+    }));
+    assert.deepEqual(internalFloorsBehind(released), []);
+
+    // Fixed packages, independent of the tree: each edge left behind is named.
+    const fixed: WorkspacePackage[] = [
+      { name: "@cedulon/cose", version: "9.1.0", dependencies: {} },
+      { name: "@cedulon/receipts", version: "9.1.0", dependencies: { "@cedulon/cose": "^9.0.0" } },
+      { name: "@cedulon/audit", version: "9.1.0", dependencies: { "@cedulon/cose": "^9.1.0", "@cedulon/receipts": "^9.0.0", left: "^1.0.0" } },
+    ];
+    assert.deepEqual(internalFloorsBehind(fixed), [
+      "@cedulon/receipts -> @cedulon/cose: ^9.0.0, workspace has 9.1.0",
+      "@cedulon/audit -> @cedulon/receipts: ^9.0.0, workspace has 9.1.0",
+    ]);
   });
 });
 
-/** True when `range` would still install checkpoint 0.21.0 after the workspace leaves that version. */
-function checkpointFloorTooLow(workspaceVersion: string, range: string): boolean {
-  if (workspaceVersion === "0.21.0") return false;
-  const caret = /^(\^)(\d+)\.(\d+)\.(\d+)$/.exec(range);
-  if (!caret) return true;
-  const major = Number(caret[2]);
-  const minor = Number(caret[3]);
-  const patch = Number(caret[4]);
-  if (major !== 0 || minor !== 21) return false;
-  return patch === 0;
+type WorkspacePackage = { name: string; version: string; dependencies: Record<string, string> };
+
+function workspacePackages(): WorkspacePackage[] {
+  const dir = new URL("../packages/", import.meta.url);
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(new URL(`${entry.name}/package.json`, dir)))
+    .map((entry) => JSON.parse(readFileSync(new URL(`${entry.name}/package.json`, dir), "utf8")) as WorkspacePackage)
+    .map((pkg) => ({ name: pkg.name, version: pkg.version, dependencies: pkg.dependencies ?? {} }));
+}
+
+/** Every internal dependency whose range is not `^<that package's version>`. */
+function internalFloorsBehind(packages: WorkspacePackage[]): string[] {
+  const versions = new Map(packages.map((pkg) => [pkg.name, pkg.version]));
+  const out: string[] = [];
+  for (const pkg of packages) {
+    for (const [dep, range] of Object.entries(pkg.dependencies)) {
+      const version = versions.get(dep);
+      if (version === undefined) continue;
+      if (range !== `^${version}`) out.push(`${pkg.name} -> ${dep}: ${range}, workspace has ${version}`);
+    }
+  }
+  return out;
 }
