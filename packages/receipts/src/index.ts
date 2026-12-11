@@ -243,14 +243,15 @@ function presentedClaimsAreObject(claims: unknown): boolean {
 export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
   // Each field is read once: the value compared with the pin is the value verified.
   const pem = signed.publicKeyPem;
-  const claims = signed.claims;
-  const sig0 = signed.signature;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
   // before the signature question is asked.
   if (typeof pem !== "string") return false;
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
     return false;
   }
+  // Read once, after the key check, as 0.21.0 read them after it.
+  const claims = signed.claims;
+  const sig0 = signed.signature;
   if (!presentedClaimsAreObject(claims)) return false;
   if (claims.noManifest !== (claims.manifestHash === null)) {
     return false;
@@ -313,14 +314,15 @@ export function signReceiptCose(
 export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
   // Each field is read once: the value compared with the pin is the value verified.
   const pem = signed.publicKeyPem;
-  const claims = signed.claims;
-  const coseHex = signed.coseHex;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
   // before the signature question is asked.
   if (typeof pem !== "string") return false;
   if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
     return false;
   }
+  // Read once, after the key check, as 0.21.0 read them after it.
+  const claims = signed.claims;
+  const coseHex = signed.coseHex;
   if (!coseHex) {
     return false;
   }

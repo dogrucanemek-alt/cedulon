@@ -315,7 +315,10 @@ function parseProof(bytes: Buffer): ParsedProof {
   return { fileDigest, attestations };
 }
 
-function decodeHeader(hex: string): Buffer | TimeAnchorResult {
+function decodeHeader(hex: unknown): Buffer | TimeAnchorResult {
+  if (typeof hex !== "string") {
+    return failure("time-anchor-header-malformed", "pinned Bitcoin header must be 80 bytes of hex");
+  }
   const text = hex.trim();
   if (!/^[0-9a-fA-F]{160}$/.test(text)) {
     return failure("time-anchor-header-malformed", "pinned Bitcoin header must be 80 bytes of hex");

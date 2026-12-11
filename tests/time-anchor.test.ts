@@ -1179,4 +1179,17 @@ describe("FAZ-A time anchor fixes", () => {
     assert.equal(mismatch.id, `epoch-${checkpoint.claims.epoch}`);
     assert.notEqual(mismatch.id, "epoch-99");
   });
+  it("a pinned header that is not text is time-anchor-header-malformed, not an exception", () => {
+    const { input, checkpoint } = spendWindow();
+    const good = anchorOf(checkpoint);
+    const pins = Object.fromEntries(Object.keys(good.pinnedBitcoinHeaders).map((height) => [height, 42])) as never;
+    const report = audit({ ...input, timeAnchor: { ...good, pinnedBitcoinHeaders: pins } });
+    assert.equal(report.findings.some((finding) => finding.code === "time-anchor-header-malformed"), true, JSON.stringify(report.findings));
+  });
+
+  it("only malformed proofs and no checkpoint still leave time-anchor-missing under requireTimeAnchor", () => {
+    const report = audit({ receipts: [], checkpoints: [], requireTimeAnchor: true, timeAnchor: { otsProofHex: "" } });
+    assert.equal(report.findings.some((finding) => finding.detail === "ots-proof-not-text"), true, JSON.stringify(report.findings));
+    assert.equal(report.warnings.some((finding) => finding.code === "time-anchor-missing"), true, JSON.stringify(report.warnings));
+  });
 });

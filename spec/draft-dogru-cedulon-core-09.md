@@ -3529,7 +3529,7 @@ The codes of Appendix B are the core algorithm's.
 
 # Changes since -08 {#changes-08}
 
-- The local Windows measurement in Implementation Status is 1482 cases, 4 skipped. The nine workspace packages are prepared at 0.21.1 as this revision is written and are not a published npm release; npm serves those nine at 0.21.0. The 0.21.1 section of the companion repository's `docs/UPGRADING.md` lists the changes.
+- The local Windows measurement in Implementation Status is 1485 cases, 4 skipped. The nine workspace packages are prepared at 0.21.1 as this revision is written and are not a published npm release; npm serves those nine at 0.21.0. The 0.21.1 section of the companion repository's `docs/UPGRADING.md` lists the changes.
 
 # Changes since -07 {#changes-07}
 
@@ -3678,7 +3678,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1482 cases, 4 skipped with a stated reason rather than passing
+  1485 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to

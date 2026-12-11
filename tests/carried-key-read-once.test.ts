@@ -64,4 +64,20 @@ describe("a pinned verifier reads the carried key once", () => {
     assert.equal(verifyReceiptJson(switching(forgedJson, issuer.publicKeyPem), issuer.publicKeyPem), false);
     assert.equal(verifyReceiptCose(signReceipt(claims(), issuer.privateKeyPem, issuer.publicKeyPem), issuer.publicKeyPem), true);
   });
+
+  it("checks the carried key before it reads the claims, as 0.21.0 did", () => {
+    const signed = signReceiptJson(claims(), issuer.privateKeyPem, issuer.publicKeyPem);
+    let reads = 0;
+    const probe = { ...signed, publicKeyPem: "not a key" } as typeof signed;
+    Object.defineProperty(probe, "claims", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        throw new Error("claims read");
+      },
+    });
+    assert.equal(verifyReceiptJson(probe, issuer.publicKeyPem), false);
+    assert.equal(reads, 0);
+  });
 });
