@@ -506,18 +506,22 @@ function payloadClaimsMatch(bytes: Uint8Array, claims: CheckpointClaims, ignoreF
  */
 export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?: string): boolean {
   if (!isPresentedCheckpoint(signed)) return false;
-  if (!checkpointHashGrammarOk(signed.claims)) return false;
+  // Each field is read once: the value compared with the pin is the value verified.
+  const pem = signed.publicKeyPem;
+  const claims = signed.claims;
+  const coseHex = signed.coseHex;
+  if (!checkpointHashGrammarOk(claims)) return false;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
   // before the signature question is asked. The pin path does not read it.
-  if (typeof signed.publicKeyPem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
+  if (typeof pem !== "string") return false;
+  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
     return false;
   }
-  const bytes = strictHexBytes(signed.coseHex);
-  if (!bytes || !verifyCoseSign1(bytes, signed.publicKeyPem, CTY_CHECKPOINT)) {
+  const bytes = strictHexBytes(coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, pem, CTY_CHECKPOINT)) {
     return false;
   }
-  return payloadClaimsMatch(bytes, signed.claims, false);
+  return payloadClaimsMatch(bytes, claims, false);
 }
 
 /**
@@ -530,16 +534,20 @@ export function verifyCheckpointIgnoringFurtherLabels(
   expectedIssuerKeyPem?: string,
 ): boolean {
   if (!isPresentedCheckpoint(signed)) return false;
-  if (!checkpointHashGrammarOk(signed.claims)) return false;
-  if (typeof signed.publicKeyPem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
+  // Each field is read once: the value compared with the pin is the value verified.
+  const pem = signed.publicKeyPem;
+  const claims = signed.claims;
+  const coseHex = signed.coseHex;
+  if (!checkpointHashGrammarOk(claims)) return false;
+  if (typeof pem !== "string") return false;
+  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
     return false;
   }
-  const bytes = strictHexBytes(signed.coseHex);
-  if (!bytes || !verifyCoseSign1(bytes, signed.publicKeyPem, CTY_CHECKPOINT)) {
+  const bytes = strictHexBytes(coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, pem, CTY_CHECKPOINT)) {
     return false;
   }
-  return payloadClaimsMatch(bytes, signed.claims, true);
+  return payloadClaimsMatch(bytes, claims, true);
 }
 
 /** Signature under this pin, ignoring the carried PEM. Same question as receipts. */

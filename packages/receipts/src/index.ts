@@ -241,17 +241,21 @@ function presentedClaimsAreObject(claims: unknown): boolean {
  * signature text, so a second spelling would be a second identity.
  */
 export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
+  // Each field is read once: the value compared with the pin is the value verified.
+  const pem = signed.publicKeyPem;
+  const claims = signed.claims;
+  const sig0 = signed.signature;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
   // before the signature question is asked.
-  if (typeof signed.publicKeyPem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
+  if (typeof pem !== "string") return false;
+  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
     return false;
   }
-  if (!presentedClaimsAreObject(signed.claims)) return false;
-  if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
+  if (!presentedClaimsAreObject(claims)) return false;
+  if (claims.noManifest !== (claims.manifestHash === null)) {
     return false;
   }
-  const sig = signed.signature;
+  const sig = sig0;
   if (sig === "" || Buffer.from(sig, "base64").toString("base64") !== sig) {
     return false;
   }
@@ -259,8 +263,8 @@ export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: 
     // Same reason the COSE sibling encodes inside its try: a claim set
     // carrying a value RFC 8785 cannot encode is unverifiable, and this
     // function's contract is to say so rather than to throw.
-    const payload = Buffer.from(canonical(signed.claims), "utf8");
-    return verify(null, payload, signed.publicKeyPem, Buffer.from(sig, "base64"));
+    const payload = Buffer.from(canonical(claims), "utf8");
+    return verify(null, payload, pem, Buffer.from(sig, "base64"));
   } catch {
     return false;
   }
@@ -307,22 +311,26 @@ export function signReceiptCose(
 }
 
 export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
+  // Each field is read once: the value compared with the pin is the value verified.
+  const pem = signed.publicKeyPem;
+  const claims = signed.claims;
+  const coseHex = signed.coseHex;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
   // before the signature question is asked.
-  if (typeof signed.publicKeyPem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
+  if (typeof pem !== "string") return false;
+  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
     return false;
   }
-  if (!signed.coseHex) {
+  if (!coseHex) {
     return false;
   }
-  if (!presentedClaimsAreObject(signed.claims)) return false;
-  if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
+  if (!presentedClaimsAreObject(claims)) return false;
+  if (claims.noManifest !== (claims.manifestHash === null)) {
     return false;
   }
   try {
-    const bytes = hexToBytes(signed.coseHex);
-    if (!verifyCoseSign1(bytes, signed.publicKeyPem, CTY_RECEIPT)) {
+    const bytes = hexToBytes(coseHex);
+    if (!verifyCoseSign1(bytes, pem, CTY_RECEIPT)) {
       return false;
     }
     const msg = decodeCoseSign1(bytes);
@@ -330,7 +338,7 @@ export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: 
     // The signer refuses a nonce under 16 UTF-8 bytes. The same shape is a
     // verification rule: a COSE object that already carries a short nonce
     // does not verify. Eight U+00E9 characters are 16 UTF-8 bytes and pass.
-    return canonical(decoded) === canonical(signed.claims) && isValidNonce(decoded.nonce);
+    return canonical(decoded) === canonical(claims) && isValidNonce(decoded.nonce);
   } catch {
     // Anything unreadable is unverified, which is fail-closed on its own.
     // A caller that wants to say why asks coseDecodeRefusalHex; see the note
