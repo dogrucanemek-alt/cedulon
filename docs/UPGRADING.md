@@ -4,6 +4,20 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## Prepared after 0.21.0: dispute opening, disclosure record, retention statement
+
+This section is not a published release. The packages on npm at 0.21.0
+do not include it. Encryption of a disclosure is not in this change.
+
+`verifyDispute` in `@cedulon/audit` takes an opening, a disclosure
+record, and an optional recipient retention statement that a sender
+hands over. It does not query a store. The finding list here is 99.
+`recipient-retention-unstated` and `recipient-claims-exceed-check` are
+appended after `disclosure-absent`. The first is a warning and leaves
+the guarantee conditional. The second is a finding. The sign and verify
+refusals of these records are not finding codes. `findingObjectVersion`
+stays 1.
+
 ## Prepared after 0.21.0: an OpenTimestamps anchor for a signed extract
 
 This section is not a published release. The packages on npm at 0.21.0

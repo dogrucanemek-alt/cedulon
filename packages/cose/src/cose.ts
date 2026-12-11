@@ -43,6 +43,12 @@ export const CTY_DECISION = "application/cedulon-decision+cbor";
 /** Decision Record, not the token. Token keeps CTY_DECISION. */
 export const CTY_DECISION_RECORD = "application/cedulon-decision-record+cbor";
 export const CTY_COUNTERSIGN = "application/cedulon-countersign+cbor";
+/** Dispute opening. Not an IANA `+cbor` registration; the posted drafts are unchanged. */
+export const CTY_DISPUTE_OPENING = "application/cedulon-dispute-opening";
+/** Disclosure record carried in the pq-hybrid receipt slot. */
+export const CTY_DISCLOSURE_RECORD = "application/cedulon-disclosure-record";
+/** Recipient retention statement. */
+export const CTY_RECIPIENT_RETENTION = "application/cedulon-recipient-retention";
 
 export type CoseSign1 = {
   protectedHeader: Uint8Array;

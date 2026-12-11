@@ -104,10 +104,11 @@ malformed hex proof, an unreadable proof header, and an unmatched
 digest use `id: "time-anchor"`. More than 256 such anchors is
 `audit-too-large` on `extractAnchors`. An audit that does not pass
 these options is unchanged. Extract anchors add no finding code. This
-tree's `FINDING_CODES` is 97 after `identifierScope`, `timingAudience`,
-and the blinded receipt: `identifier-scope-unstated`,
-`identifier-scope-global`, `timing-audience-exceeded`, and
-`disclosure-absent`. The published 0.21.0 packages still have 93.
+tree's `FINDING_CODES` is 99 after `identifierScope`, `timingAudience`,
+the blinded receipt, and the dispute records: `identifier-scope-unstated`,
+`identifier-scope-global`, `timing-audience-exceeded`,
+`disclosure-absent`, `recipient-retention-unstated`, and
+`recipient-claims-exceed-check`. The published 0.21.0 packages still have 93.
 
 `0.20.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `76dffd5`, and it is what an

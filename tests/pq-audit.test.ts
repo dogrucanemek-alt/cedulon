@@ -2245,7 +2245,7 @@ describe("finding object version 1", () => {
       $defs: { finding: { properties: { code: { enum: string[] } } } };
     };
     assert.equal(schema.properties.findingObjectVersion.const, 1);
-    assert.equal(FINDING_CODES.length, 97);
+    assert.equal(FINDING_CODES.length, 99);
     assert.equal(FINDING_CODES[57], "presented-object-malformed");
     assert.deepEqual(FINDING_CODES.slice(0, 58), [...CLASSIC_FINDING_CODES]);
     assert.deepEqual(schema.$defs.finding.properties.code.enum.slice(0, 58), [...CLASSIC_FINDING_CODES]);
@@ -2291,6 +2291,8 @@ describe("finding object version 1", () => {
       "identifier-scope-global",
       "timing-audience-exceeded",
       "disclosure-absent",
+      "recipient-retention-unstated",
+      "recipient-claims-exceed-check",
     ]);
     assert.deepEqual(schema.$defs.finding.properties.code.enum, [...FINDING_CODES]);
   });

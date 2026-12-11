@@ -173,7 +173,21 @@ It is not a pass and it is not a balanced result. The refusal names of
 the blinded profile (`missing-kbt`, `kbt-aud`, `kbt-cnf`,
 `disclosure-digest-mismatch`, `disclosure-structural`,
 `duplicate-disclosure`) are sign and verify names, not finding codes.
-`findingObjectVersion` stays 1. This tree's `FINDING_CODES` is 97.
+`findingObjectVersion` stays 1. That brought this tree's `FINDING_CODES` to 97.
+
+After `disclosure-absent` this tree appends `recipient-retention-unstated`
+and `recipient-claims-exceed-check`. The first is a warning: a dispute
+was handed over without the recipient's retention statement, and the
+guarantee is conditional. The second is a finding: the statement lists
+a claim that none of its named checks reads. The refusal names of the
+dispute records (`missing-dispute-id`, `unpinned-signer`,
+`receipt-unheld`, `opener-mismatch`, `recipient-not-party`,
+`claim-not-requested`, `claim-outside-check`, `structural-claim`,
+`opening-unverified`, `retention-dispute-mismatch`,
+`retention-thumbprint-mismatch`, `retention-record-hash`) are sign and
+verify names, not finding codes. `findingObjectVersion` stays 1. This
+tree's `FINDING_CODES` is 99. The published 0.21.0 packages still
+report 93.
 
 ## Unknown codes
 

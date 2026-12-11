@@ -18,6 +18,7 @@ import {
   COSE_HDR_KID,
   CTY_BLINDED_RECEIPT,
   CTY_CHECKPOINT,
+  CTY_DISCLOSURE_RECORD,
   CTY_RECEIPT,
   COSE_HDR_SD_ALG,
   COSE_HDR_TYP,
@@ -481,7 +482,9 @@ function profileProblem(
     role === "receipt"
       ? classicCt === CTY_BLINDED_RECEIPT
         ? CTY_BLINDED_RECEIPT
-        : CTY_RECEIPT
+        : classicCt === CTY_DISCLOSURE_RECORD
+          ? CTY_DISCLOSURE_RECORD
+          : CTY_RECEIPT
       : CTY_CHECKPOINT;
   if (classicCt !== expected || mapGet(pqHeader, COSE_HDR_CONTENT_TYPE) !== expected) {
     return "content-type";

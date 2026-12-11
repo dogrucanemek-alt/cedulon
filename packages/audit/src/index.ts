@@ -107,6 +107,7 @@ export {
   type HybridAuditInput,
   type HybridInclusionReceipt,
 } from "./hybrid-audit.ts";
+export { verifyDispute, type DisputeReport } from "./dispute.ts";
 
 export const FINDING_CODES = [
   "settlement-without-receipt",
@@ -206,6 +207,8 @@ export const FINDING_CODES = [
   "identifier-scope-global",
   "timing-audience-exceeded",
   "disclosure-absent",
+  "recipient-retention-unstated",
+  "recipient-claims-exceed-check",
 ] as const;
 
 export type FindingCode = (typeof FINDING_CODES)[number];

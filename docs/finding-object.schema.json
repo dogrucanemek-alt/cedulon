@@ -212,7 +212,9 @@
             "identifier-scope-unstated",
             "identifier-scope-global",
             "timing-audience-exceeded",
-            "disclosure-absent"
+            "disclosure-absent",
+            "recipient-retention-unstated",
+            "recipient-claims-exceed-check"
           ]
         },
         "id": { "type": "string", "minLength": 1 },
