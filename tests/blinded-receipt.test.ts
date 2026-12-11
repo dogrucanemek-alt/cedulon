@@ -3,8 +3,11 @@
  * Each refusal sits beside an accepted presentation of the same receipt.
  */
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { audit, auditWindows, formatAudit, formatWindows, type AuditReport } from "@cedulon/audit";
 import {
@@ -19,20 +22,24 @@ import {
   COSE_HDR_KCWT,
   COSE_HDR_TYP,
   CTY_BLINDED_RECEIPT,
+  KBT_TYP,
   asMap,
   bytesToHex,
   cborMap,
   createHybridPolicy,
   decodeCbor,
   decodeCoseSign1,
+  decodeCoseSign1AllowingUnprotected,
   encodeCbor,
   isCborMap,
   hexToBytes,
+  mapGet,
   isCborSimple,
   pemPqSigner,
   pemSigner,
   signCoseSign1WithHeader,
   signPqCoseSign1,
+  verifyPqHalf,
   toSpkiDer,
   type CborVal,
 } from "@cedulon/cose";
@@ -1365,5 +1372,253 @@ describe("SD-CWT blinded receipt", () => {
       () => signBlindedReceipt(claims(), k.issuerSigner, k.holder.publicKeyPem, { redactable: ["toString"] }),
       { message: "redactable-structural" },
     );
+  });
+
+  it("refuses an issued SD-CWT and a stripped KBT when aud is supplied", () => {
+    if (!requirePositiveRuntime()) return;
+    const k = keys();
+    const pq = mlDsa87Pair();
+    const pqSigner = pemPqSigner(pq.privateKeyPem, pq.publicKeyPem);
+    const signed = signHybridBlindedReceipt(claims(), k.issuerSigner, k.holder.publicKeyPem, pqSigner);
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "b4-aud",
+      receiptPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+      checkpointPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const issued = verifyHybridBlindedReceipt(
+      { hybrid: 1 as const, receipt: { coseHex: bytesToHex(signed.issued) }, pqCoseHex: signed.pqCoseHex },
+      created.policy,
+      AUD,
+    );
+    assert.equal(issued.ok, false);
+    if (!issued.ok) assert.equal(issued.detail, "missing-kbt");
+    const withoutAud = verifyHybridBlindedReceipt(
+      { hybrid: 1 as const, receipt: { coseHex: bytesToHex(signed.issued) }, pqCoseHex: signed.pqCoseHex },
+      created.policy,
+    );
+    assert.equal(withoutAud.ok, true);
+
+    const forOther = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: "other-verifier" });
+    const kbt = decodeCoseSign1AllowingUnprotected(forOther);
+    const kcwt = mapGet(asMap(decodeCbor(kbt.protectedHeader)), COSE_HDR_KCWT);
+    if (!Array.isArray(kcwt)) throw new Error("kcwt");
+    const stripped = encodeCbor(kcwt);
+    const hybridStripped = verifyHybridBlindedReceipt(
+      { hybrid: 1 as const, receipt: { coseHex: bytesToHex(stripped) }, pqCoseHex: signed.pqCoseHex },
+      created.policy,
+      AUD,
+    );
+    const classicStripped = verifyBlindedReceipt(stripped, { aud: AUD, pins: [k.issuer.publicKeyPem] });
+    assert.equal(hybridStripped.ok, false);
+    if (!hybridStripped.ok) assert.equal(hybridStripped.detail, "missing-kbt");
+    assert.equal(classicStripped.ok, false);
+    if (!classicStripped.ok) assert.equal(classicStripped.code, "missing-kbt");
+  });
+
+  it("reads the inner coseHex once and refuses a __proto__ key", () => {
+    if (!requirePositiveRuntime()) return;
+    const k = keys();
+    const pq = mlDsa87Pair();
+    const pqSigner = pemPqSigner(pq.privateKeyPem, pq.publicKeyPem);
+    const signed = signHybridBlindedReceipt(claims(), k.issuerSigner, k.holder.publicKeyPem, pqSigner);
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "b4-snap",
+      receiptPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+      checkpointPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const forOther = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: "other-verifier" });
+    let reads = 0;
+    const proxied = new Proxy(
+      { coseHex: bytesToHex(forOther) },
+      {
+        getOwnPropertyDescriptor(target, key) {
+          if (key !== "coseHex") return Reflect.getOwnPropertyDescriptor(target, key);
+          reads += 1;
+          return {
+            value: reads === 1 ? bytesToHex(forOther) : "00",
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          };
+        },
+      },
+    );
+    const proxiedResult = verifyHybridBlindedReceipt(
+      { hybrid: 1 as const, receipt: proxied, pqCoseHex: signed.pqCoseHex },
+      created.policy,
+      AUD,
+    );
+    assert.equal(reads, 1);
+    assert.equal(proxiedResult.ok, false);
+    if (!proxiedResult.ok) assert.equal(proxiedResult.detail, "kbt-aud");
+
+    const honest = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: AUD });
+    const polluted: { hybrid: 1; receipt: { coseHex: string }; pqCoseHex: string } = {
+      hybrid: 1,
+      receipt: { coseHex: bytesToHex(honest) },
+      pqCoseHex: signed.pqCoseHex,
+    };
+    Object.defineProperty(polluted, "__proto__", {
+      value: { admin: true },
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    const proto = verifyHybridBlindedReceipt(polluted, created.policy, AUD);
+    assert.equal(proto.ok, false);
+    if (!proto.ok) assert.equal(proto.detail, "presented-object");
+  });
+
+  it("refuses typ=KBT plus kcwt on a twelve-label receipt by name, and does not report the outer amount", () => {
+    if (!requirePositiveRuntime()) return;
+    const k = keys();
+    const pq = mlDsa87Pair();
+    const pqSigner = pemPqSigner(pq.privateKeyPem, pq.publicKeyPem);
+    const inner = signBlindedReceipt(claims({ amount: "1" }), k.issuerSigner, k.holder.publicKeyPem);
+    const outer = signReceipt(
+      claims({ amount: "9", x402PaymentRef: "ref-outer", nonce: "n9--------------" }),
+      k.issuer.privateKeyPem,
+      k.issuer.publicKeyPem,
+    );
+    const outerMsg = decodeCoseSign1(hexToBytes(outer.coseHex!));
+    const header = decodeCbor(outerMsg.protectedHeader);
+    if (!isCborMap(header)) throw new Error("header");
+    const protectedHeader = encodeCbor(
+      cborMap([
+        ...header.$map.filter((entry) => entry[0] !== COSE_HDR_KCWT && entry[0] !== COSE_HDR_TYP),
+        [COSE_HDR_KCWT, decodeCbor(inner.issued)],
+        [COSE_HDR_TYP, KBT_TYP],
+      ]),
+    );
+    const outerBytes = signCoseSign1WithHeader(outerMsg.payload, k.issuerSigner, protectedHeader);
+    const outerSigned = { ...outer, coseHex: bytesToHex(outerBytes) };
+    const pqBytes = signPqCoseSign1(inner.issued, pqSigner, CTY_BLINDED_RECEIPT);
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "b4-classify",
+      receiptPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+      checkpointPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const half = verifyPqHalf(
+      { hybrid: 1 as const, receipt: outerSigned, pqCoseHex: bytesToHex(pqBytes) },
+      created.policy,
+      "receipt",
+      CTY_BLINDED_RECEIPT,
+    );
+    const reported = half.ok ? (half.inner.claims as { amount?: string }).amount : undefined;
+    assert.equal(half.ok, false);
+    if (!half.ok) assert.equal(half.detail, "protected-label");
+    assert.notEqual(reported, "9");
+    const classic = verifyBlindedReceipt(outerBytes, { aud: AUD, pins: [k.issuer.publicKeyPem] });
+    assert.equal(classic.ok, false);
+    if (!classic.ok) assert.equal(classic.code, "missing-kbt");
+
+    const rail = generateExtractKeys();
+    const checkpoint = signHybridCheckpoint(
+      buildCheckpointClaims(1, [outerSigned], T0, T0 + 10_000, null),
+      k.issuerSigner,
+      pqSigner,
+    );
+    const extract = signRailExtract(
+      {
+        accountId: "acct-1",
+        railId: "mock-rail",
+        windowStartMs: T0,
+        windowEndMs: T0 + 10_000,
+        settlements: [row("ref-outer", { amount: "9" })],
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+    const report = audit(
+      {
+        receipts: [{ hybrid: 1 as const, receipt: outerSigned, pqCoseHex: bytesToHex(pqBytes) }],
+        checkpoints: [checkpoint],
+        extract,
+        trust: {
+          publicKeyPem: rail.publicKeyPem,
+          accountId: "acct-1",
+          railId: "mock-rail",
+          windowStartMs: T0,
+          windowEndMs: T0 + 10_000,
+        },
+      },
+      {
+        mode: "hybrid",
+        issuerId: "b4-classify-audit",
+        receiptPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+        checkpointPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+      },
+    );
+    assert.equal(report.ok, false);
+    assert.equal(report.findings.some((item) => item.code.startsWith("pq-")), true);
+  });
+
+  it("names a hidden-ref receipt that accounted for a row apart from a match", () => {
+    const k = keys();
+    const weak = (redactable: Array<"x402PaymentRef" | "amount" | "currency" | "payee" | "payer">, nonce: string, settlement: ReturnType<typeof row>) => {
+      const body = claims({ nonce });
+      const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem, { redactable });
+      const shown = signed.disclosures.filter((item) => !redactable.some((name) => disclosureKey(item) === RECEIPT_CLAIM[name]));
+      return auditOne({
+        issuer: k.issuer,
+        receipt: asSigned(presentBlindedReceipt(signed.issued, shown, k.holderSigner, { aud: AUD }), k.issuer.publicKeyPem, body),
+        checkpointReceipt: asSigned(signed.issued, k.issuer.publicKeyPem, body),
+        rows: [settlement],
+        clockSkewMs: 0,
+        redactTotals: true,
+      });
+    };
+    const amountHidden = weak(
+      ["x402PaymentRef", "amount"],
+      "n7--------------",
+      row("ghost-big", { amount: "1000000" }),
+    );
+    assert.equal(amountHidden.ok, true, JSON.stringify(amountHidden.findings));
+    assert.equal(amountHidden.guarantee, "conditional");
+    assert.notEqual(amountHidden.summary, "audit: balanced");
+    assert.equal(amountHidden.counts.settlements.matched, 0);
+    assert.equal(amountHidden.counts.receipts.matched, 0);
+    const named = amountHidden.warnings.find((item) => item.detail.includes("accounted for settlement"));
+    assert.ok(named, JSON.stringify(amountHidden.warnings));
+    assert.equal(named.detail.includes("hidden-ref receipt nonce=n7--------------"), true);
+    assert.equal(named.detail.includes("ghost-big"), true);
+    assert.equal(named.detail.includes("not a matched ref"), true);
+    assert.equal(named.detail.includes("step 8 match"), false);
+    assert.equal(amountHidden.findings.some((item) => item.code === "settlement-without-receipt"), false);
+
+    const allHidden = weak(
+      ["x402PaymentRef", "amount", "currency", "payee", "payer"],
+      "n8--------------",
+      row("ghost-all", { amount: "777", currency: "EUR", beneficiary: "attacker" }),
+    );
+    assert.equal(allHidden.ok, true, JSON.stringify(allHidden.findings));
+    assert.equal(allHidden.counts.settlements.matched, 0);
+    const namedAll = allHidden.warnings.find((item) => item.detail.includes("accounted for settlement ghost-all"));
+    assert.ok(namedAll, JSON.stringify(allHidden.warnings));
+    assert.equal(namedAll.detail.includes("nonce=n8--------------"), true);
+    assert.equal(namedAll.detail.includes("not a matched ref"), true);
+    assert.equal(allHidden.findings.some((item) => item.code === "beneficiary-mismatch"), false);
+  });
+
+  it("lists the optional hybrid content type and verifyHybridBlindedReceipt aud in UPGRADING.md", () => {
+    const md = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "docs", "UPGRADING.md"), "utf8");
+    const section = md.slice(md.indexOf("## Prepared after 0.21.0: hybrid content type and a blinded audience"));
+    assert.equal(section.startsWith("## Prepared after 0.21.0: hybrid content type and a blinded audience"), true);
+    const body = section.slice(0, section.indexOf("\n## ", 4));
+    assert.equal(body.includes("verifyPqHalf"), true);
+    assert.equal(body.includes("verifyHybridEnvelope"), true);
+    assert.equal(body.includes("optional content type"), true);
+    assert.equal(body.includes("verifyHybridBlindedReceipt"), true);
+    assert.equal(body.includes("`aud`"), true);
+    assert.equal(body.includes("missing-kbt"), true);
   });
 });

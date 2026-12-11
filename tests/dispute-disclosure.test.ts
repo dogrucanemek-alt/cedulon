@@ -921,6 +921,64 @@ describe("disclosure record and recipient retention", () => {
     assert.equal(exceed || report.refused === "dispute-shape", true);
     assert.notEqual(report.refused, "retention-until-exceeded");
   });
+
+  it("reads arbiterPem and heldReceiptHashes once", () => {
+    if (!armPq()) return;
+    const opening = signedOpening();
+    const policy = policyFor();
+    const disclosure = signDisclosure(disclosureBody(opening));
+    const counts: Record<string, number> = {};
+    const pins = {
+      get issuerRootPem() {
+        counts.issuerRootPem = (counts.issuerRootPem ?? 0) + 1;
+        return [issuer.publicKeyPem];
+      },
+      get payeeRootPem() {
+        counts.payeeRootPem = (counts.payeeRootPem ?? 0) + 1;
+        return [payee.publicKeyPem];
+      },
+      get arbiterPem() {
+        counts.arbiterPem = (counts.arbiterPem ?? 0) + 1;
+        return [arbiter.publicKeyPem];
+      },
+    };
+    let iterations = 0;
+    const held = new Proxy([HASH_A], {
+      get(target, key, receiver) {
+        if (key === Symbol.iterator) iterations += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const honest = verifyDispute({ opening, disclosure, pins, heldReceiptHashes: held, policy });
+    assert.equal(honest.ok, true, JSON.stringify(honest));
+    assert.equal(counts.arbiterPem, 1);
+    assert.equal(counts.issuerRootPem, 1);
+    assert.equal(counts.payeeRootPem, 1);
+    assert.equal(iterations, 1);
+
+    let arbiterReads = 0;
+    const swapping = {
+      issuerRootPem: [issuer.publicKeyPem],
+      payeeRootPem: [payee.publicKeyPem],
+      get arbiterPem() {
+        arbiterReads += 1;
+        return arbiterReads === 1 ? [arbiter.publicKeyPem] : [stranger.publicKeyPem];
+      },
+    };
+    const toStranger = signDisclosure(
+      disclosureBody(opening, { recipient: keyThumbprint(stranger.publicKeyPem) }),
+    );
+    const swapped = verifyDispute({
+      opening,
+      disclosure: toStranger,
+      pins: swapping,
+      heldReceiptHashes: [HASH_A],
+      policy,
+    });
+    assert.equal(arbiterReads, 1);
+    assert.equal(swapped.ok, false);
+    assert.equal(swapped.refused, "recipient-not-party");
+  });
 });
 
 const PROTO_CHECK_NAMES = ["__proto__", "constructor", "toString"] as const;

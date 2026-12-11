@@ -477,11 +477,11 @@ export type BlindedClassicParse =
   | { kind: "other" };
 
 /**
- * One classification of classic COSE bytes, shared with the receipt audit.
- * Either `typ` or the content type naming a KBT unwraps `kcwt`. A bare
- * `kcwt` on a twelve-label receipt does not unwrap. An issued SD-CWT is
- * the bytes with an empty unprotected header. Anything else is not a
- * blinded receipt.
+ * One classification of classic COSE bytes, shared with `verifyBlindedReceipt`.
+ * A presentation is a KBT only when both `typ` and the content type name a
+ * KBT. `typ` alone, or a bare `kcwt`, on a twelve-label receipt does not
+ * unwrap. An issued SD-CWT is the bytes with an empty unprotected header.
+ * Anything else is not a blinded receipt.
  */
 export function classifyBlindedClassic(bytes: Uint8Array): BlindedClassicParse {
   try {
@@ -490,7 +490,7 @@ export function classifyBlindedClassic(bytes: Uint8Array): BlindedClassicParse {
     if (!isCborMap(header)) return { kind: "other" };
     const typ = mapGet(header, COSE_HDR_TYP);
     const contentType = mapGet(header, COSE_HDR_CONTENT_TYPE);
-    if (typ === KBT_TYP || contentType === CTY_KBT) {
+    if (typ === KBT_TYP && contentType === CTY_KBT) {
       const kcwt = mapGet(header, COSE_HDR_KCWT);
       if (!Array.isArray(kcwt) || kcwt.length !== 4) return { kind: "other" };
       if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
@@ -653,7 +653,17 @@ function profileProblem(
 }
 
 function labelProblem(header: CborMap, pq: boolean): string | null {
-  const blinded = mapGet(header, COSE_HDR_CONTENT_TYPE) === CTY_BLINDED_RECEIPT;
+  const contentType = mapGet(header, COSE_HDR_CONTENT_TYPE);
+  // A twelve-label receipt keeps the receipt content type. `typ` and `kcwt`
+  // are presentation labels; carrying either is not that receipt.
+  if (
+    !pq &&
+    contentType === CTY_RECEIPT &&
+    (mapGet(header, COSE_HDR_TYP) !== undefined || mapGet(header, COSE_HDR_KCWT) !== undefined)
+  ) {
+    return "protected-label";
+  }
+  const blinded = contentType === CTY_BLINDED_RECEIPT;
   let sawPair = false;
   for (const [key] of header.$map) {
     if (key === COSE_HDR_ALG || key === 2 || key === COSE_HDR_CONTENT_TYPE || key === COSE_HDR_KID) {

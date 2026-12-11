@@ -803,7 +803,45 @@ function sealRetention(claims: RetentionClaims, signer: Signer): RecipientRetent
   };
 }
 
-function pinThatVerifies(bytes: Uint8Array, contentType: string, pins: DisputeRoots): string | null {
+type PinSnap = {
+  issuerRootPem: readonly string[];
+  payeeRootPem: readonly string[];
+  arbiterPem: readonly string[];
+};
+
+/** One copy of a pin list. A string and an array are both accepted; a later read is not. */
+function copyPinList(value: unknown): string[] | null {
+  if (typeof value === "string") return [value];
+  if (!Array.isArray(value)) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item === "string") out.push(item);
+  }
+  return out;
+}
+
+/** Each pin field is read once. The copies are what every later check uses. */
+function snapshotRoots(pins: DisputeRoots): PinSnap | null {
+  if (pins === null || typeof pins !== "object") return null;
+  const issuerRootPem = copyPinList(pins.issuerRootPem);
+  const payeeRootPem = copyPinList(pins.payeeRootPem);
+  const arbiterPem = copyPinList(pins.arbiterPem);
+  if (issuerRootPem === null || payeeRootPem === null || arbiterPem === null) return null;
+  return { issuerRootPem, payeeRootPem, arbiterPem };
+}
+
+/** One iteration of the caller's list. Later membership tests use the copy. */
+function snapshotHeld(held: readonly string[]): string[] | null {
+  if (!Array.isArray(held)) return null;
+  const out: string[] = [];
+  for (const item of held) {
+    if (typeof item !== "string") return null;
+    out.push(item);
+  }
+  return out;
+}
+
+function pinThatVerifies(bytes: Uint8Array, contentType: string, pins: PinSnap): string | null {
   for (const list of [pins.issuerRootPem, pins.payeeRootPem, pins.arbiterPem]) {
     for (const pem of pinList(list)) {
       if (typeof pem === "string" && verifyCoseSign1(bytes, pem, contentType)) return pem;
@@ -850,7 +888,10 @@ export function verifyDisputeOpening(
   heldReceiptHashes: readonly string[],
 ): OpeningVerifyResult {
   try {
-    return verifyDisputeOpeningInner(opening, pins, heldReceiptHashes);
+    const pinSnap = snapshotRoots(pins);
+    const heldSnap = snapshotHeld(heldReceiptHashes);
+    if (pinSnap === null || heldSnap === null) return { ok: false, code: "dispute-shape" };
+    return verifyDisputeOpeningInner(opening, pinSnap, heldSnap);
   } catch {
     return { ok: false, code: "dispute-shape" };
   }
@@ -925,7 +966,7 @@ function disclosureFromCoseBytes(coseBytes: Uint8Array): Norm<{ claims: Disclosu
 
 function verifyDisputeOpeningInner(
   opening: DisputeOpening,
-  pins: DisputeRoots,
+  pins: PinSnap,
   heldReceiptHashes: readonly string[],
 ): OpeningVerifyResult {
   const snap = snapshotOpening(opening);
@@ -1027,7 +1068,7 @@ function claimRefusal(name: string, requested: ReadonlySet<string>, readable: Re
   return null;
 }
 
-function allowedRecipients(opening: DisputeOpeningClaims, pins: DisputeRoots): Set<string> {
+function allowedRecipients(opening: DisputeOpeningClaims, pins: PinSnap): Set<string> {
   const allowed = new Set<string>(opening.parties);
   allowed.add(opening.opener);
   for (const pem of pinList(pins.arbiterPem)) {
@@ -1046,7 +1087,10 @@ export function verifyDisclosureRecord(
   heldReceiptHashes: readonly string[],
 ): DisclosureVerifyResult {
   try {
-    return verifyDisclosureRecordInner(record, opening, policy, pins, heldReceiptHashes);
+    const pinSnap = snapshotRoots(pins);
+    const heldSnap = snapshotHeld(heldReceiptHashes);
+    if (pinSnap === null || heldSnap === null) return { ok: false, code: "dispute-shape" };
+    return verifyDisclosureRecordInner(record, opening, policy, pinSnap, heldSnap);
   } catch {
     return { ok: false, code: "dispute-shape" };
   }
@@ -1056,7 +1100,7 @@ function verifyDisclosureRecordInner(
   record: DisclosureRecord,
   opening: DisputeOpening,
   policy: HybridPolicy,
-  pins: DisputeRoots,
+  pins: PinSnap,
   heldReceiptHashes: readonly string[],
 ): DisclosureVerifyResult {
   const snap = snapshotDisclosureRecord(record);
@@ -1067,7 +1111,7 @@ function verifyDisclosureRecordInner(
   if (!opened.ok) return opened;
   const decoded = disclosureFromPayload(opened.value.payload);
   if (!decoded.ok) return decoded;
-  const verifiedOpening = verifyDisputeOpening(opening, pins, heldReceiptHashes);
+  const verifiedOpening = verifyDisputeOpeningInner(opening, pins, heldReceiptHashes);
   if (!verifiedOpening.ok || !sameHash(decoded.value.openingHash, verifiedOpening.openingHash)) {
     return { ok: false, code: "opening-unverified" };
   }

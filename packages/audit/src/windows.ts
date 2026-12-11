@@ -393,9 +393,9 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
 
 /**
  * Every checks-not-run reason in the run, plus `disclosure-absent` when a
- * window warned it. `time-anchor-*` stays off this string: the locked windows
- * report still says `audit: balanced`, and `formatWindows` names those codes
- * on its own result line.
+ * window warned it. `time-anchor-*` stays off this string so the locked
+ * windows JSON stays byte-for-byte. `formatWindows` does not print
+ * `audit: balanced` when the run's guarantee is conditional.
  */
 export function windowsConditionReason(windows: AuditReport[]): string | undefined {
   const reasons: string[] = [];

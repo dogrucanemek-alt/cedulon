@@ -956,6 +956,8 @@ describe("auditWindows time anchor", () => {
     const printed = formatWindows(report);
     assert.equal(printed.includes("balanced findings=0"), false);
     assert.equal(printed.includes("time-anchor-missing"), true);
+    assert.equal(printed.split("\n")[0]?.startsWith("summary\taudit: balanced"), false);
+    assert.match(printed.split("\n")[0] ?? "", /^summary\taudit: conditional/);
     assert.equal(report.guarantee, "conditional");
   });
 

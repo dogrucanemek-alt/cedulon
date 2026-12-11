@@ -1436,8 +1436,10 @@ function classifySettlementMatches(
 
   /**
    * A hidden ref may account for a row only when every comparable field fits.
-   * A unique mutual fit is matched. Anything still fitting more than one side
-   * is named and not chosen. Order of the input rows does not change the result.
+   * Amount still in the clear: a unique mutual fit is a conditional match.
+   * Amount hidden: the receipt accounted for the row and is not a match.
+   * Anything still fitting more than one side is named and not chosen.
+   * Order of the input rows does not change the result.
    */
   function fieldsFit(receipt: PresentedRecord, row: PresentedRow): boolean {
     if (profile.id !== SPEND_PROFILE.id) return false;
@@ -1489,6 +1491,30 @@ function classifySettlementMatches(
     }
     const paired = [...pairs].sort((a, b) => (a.row.ref < b.row.ref ? -1 : a.row.ref > b.row.ref ? 1 : 0));
     for (const pair of paired) {
+      // Amount still disclosed: the row was paired on the payment facts. The
+      // hidden ref is a conditional match. Amount hidden: any figure fits, so
+      // this is not a match. The report names the receipt that accounted for
+      // the row, and the count stays out of `matched`.
+      if (claimHidden(pair.receipt, "amount")) {
+        counts.settlements.unmatched += 1;
+        counts.receipts.unmatched += 1;
+        const nonce =
+          "nonce" in pair.receipt.claims && typeof pair.receipt.claims.nonce === "string"
+            ? pair.receipt.claims.nonce
+            : "receipt";
+        const used: string[] = [];
+        if (!claimHidden(pair.receipt, "currency")) used.push("currency");
+        if (!claimHidden(pair.receipt, "payee")) used.push("payee");
+        if (boundary !== undefined) used.push("time");
+        const how = used.length === 0 ? "no disclosed payment field" : used.join(" and ");
+        findings.push({
+          code: "disclosure-absent",
+          id: pair.row.ref,
+          severity: "warn",
+          detail: `hidden-ref receipt nonce=${nonce} accounted for settlement ${pair.row.ref} only by ${how}; conditional, not a matched ref`,
+        });
+        continue;
+      }
       counts.settlements.matched += 1;
       counts.receipts.matched += 1;
       matched.push(pair.row.ref);
@@ -5421,11 +5447,17 @@ function printedWindowReason(report: WindowsReport): string | undefined {
   return reasons.length === 0 ? undefined : reasons.join("; ");
 }
 
-/** Top line of a consecutive-window run. A window whose time checks did not run is conditional. */
+/** Top line of a consecutive-window run. A conditional run does not print `audit: balanced`. */
 export function formatWindows(report: WindowsReport): string {
   const reason = printedWindowReason(report);
   const hard = report.findings.length + report.windows.reduce((sum, window) => sum + window.findings.length, 0);
-  const lines = [`summary\t${report.summary}`];
+  const summary =
+    report.summary === "audit: balanced" && report.guarantee === "conditional"
+      ? reason !== undefined
+        ? `audit: conditional ${reason}`
+        : "audit: conditional"
+      : report.summary;
+  const lines = [`summary\t${summary}`];
   if (report.ok && hard === 0 && reason !== undefined) {
     lines.push(`result\tconditional findings=0\t${reason}`);
   } else if (report.ok && hard === 0) {

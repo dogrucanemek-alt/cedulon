@@ -79,6 +79,19 @@ finding list here is 97. It is a warning, not a sign or decode refusal.
 A check that needs a claim with no disclosure stays open. The result is
 conditional. `findingObjectVersion` stays 1.
 
+## Prepared after 0.21.0: hybrid content type and a blinded audience
+
+This section is not a published release. The packages on npm at 0.21.0
+do not include it.
+
+`verifyPqHalf` and `verifyHybridEnvelope` take an optional content type.
+A caller from 0.21.0 that omits it, or that passes the cache or the claims
+callback in that position, still verifies. The default content type is the
+0.21.0 role default. `verifyHybridBlindedReceipt` takes an optional `aud`.
+Without `aud`, an issued SD-CWT is checked and a presentation is refused.
+With `aud`, only a presentation for that audience is accepted; an issued
+SD-CWT is `missing-kbt`.
+
 ## 0.21.0: optional checkpoint claims, and an OpenTimestamps time anchor
 
 0.21.0 adds optional checkpoint claims and optional audit inputs. It

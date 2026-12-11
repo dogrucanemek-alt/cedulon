@@ -361,6 +361,10 @@ export function verifyBlindedReceipt(
   presentation: Uint8Array,
   opts: { aud: string; pins: readonly string[] },
 ): BlindedVerifyResult {
+  // Same presentation rule as classifyBlindedClassic: both typ and content type.
+  if (classifyBlindedClassic(presentation).kind !== "presentation") {
+    return { ok: false, code: "missing-kbt" };
+  }
   let outer;
   try {
     outer = decodeCoseSign1AllowingUnprotected(presentation);
@@ -369,9 +373,6 @@ export function verifyBlindedReceipt(
   }
   const outerHeader = headerMap(outer.protectedHeader);
   if (outerHeader === null) return { ok: false, code: "missing-kbt" };
-  const typ = mapGet(outerHeader, COSE_HDR_TYP);
-  const contentType = mapGet(outerHeader, COSE_HDR_CONTENT_TYPE);
-  if (typ !== KBT_TYP || contentType !== CTY_KBT) return { ok: false, code: "missing-kbt" };
   const kcwt = mapGet(outerHeader, COSE_HDR_KCWT);
   if (!Array.isArray(kcwt) || kcwt.length !== 4) return { ok: false, code: "missing-kbt" };
   if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
@@ -571,12 +572,16 @@ export function signHybridBlindedReceipt(
   return { ...signed, pqCoseHex: bytesToHex(pq) };
 }
 
-/** Own data, one read each. An accessor is not a presentation this function will trust twice. */
-function plainEvidence(evidence: unknown): Record<string, unknown> | null {
-  if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) return null;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.getOwnPropertyNames(evidence)) {
-    const desc = Object.getOwnPropertyDescriptor(evidence, key);
+/**
+ * Own data, one read each, on a prototype-less object. An accessor is not a
+ * presentation this function will trust twice. An own `__proto__` key is refused.
+ */
+function snapshotOwn(value: unknown): Record<string, unknown> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const out = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (key === "__proto__") return null;
+    const desc = Object.getOwnPropertyDescriptor(value, key);
     if (desc === undefined || desc.get !== undefined || !("value" in desc)) return null;
     out[key] = desc.value;
   }
@@ -585,18 +590,26 @@ function plainEvidence(evidence: unknown): Record<string, unknown> | null {
 
 /**
  * Both halves of a blinded receipt. An issued SD-CWT needs no audience.
- * A presentation is accepted only when `aud` is passed, and then the full
- * holder, audience, and disclosure checks run. Payer or amount left in the
- * clear by a redactable subset is not a twelve-label clear copy.
+ * When the caller supplies `aud`, only a presentation is accepted; an issued
+ * SD-CWT is `missing-kbt`. The classic hex is `receipt.coseHex`, the field
+ * the envelope verified, copied once. A top-level `coseHex` is not that field.
+ * Payer or amount left in the clear by a redactable subset is not a
+ * twelve-label clear copy.
  */
 export function verifyHybridBlindedReceipt(
   evidence: unknown,
   policy: HybridPolicy,
   aud?: string,
 ): HybridVerifyResult {
-  const snap = plainEvidence(evidence);
+  const snap = snapshotOwn(evidence);
   if (snap === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
-  const hybrid = verifyHybridEnvelope(snap, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
+  const receipt = snapshotOwn(snap.receipt);
+  if (receipt === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
+  const envelope = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.getOwnPropertyNames(snap)) {
+    envelope[key] = key === "receipt" ? receipt : snap[key];
+  }
+  const hybrid = verifyHybridEnvelope(envelope, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
     try {
       const map = asMap(decodeCbor(payload));
       if (!isCborMap(mapGet(map, CWT_CNF) as CborVal)) {
@@ -611,26 +624,25 @@ export function verifyHybridBlindedReceipt(
     }
   });
   if (!hybrid.ok) return hybrid;
-  const nested = snap.receipt;
-  let coseHex: string | null = typeof snap.coseHex === "string" ? snap.coseHex : null;
-  if (coseHex === null && nested !== null && typeof nested === "object") {
-    const desc = Object.getOwnPropertyDescriptor(nested, "coseHex");
-    if (desc !== undefined && desc.get === undefined && "value" in desc && typeof desc.value === "string") {
-      coseHex = desc.value;
-    }
-  }
-  if (coseHex === null) return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex" };
+  // The envelope verified receipt.coseHex. A top-level coseHex is a different field.
+  const coseHex = receipt.coseHex;
+  if (typeof coseHex !== "string") return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex" };
   let bytes: Uint8Array;
   try {
     bytes = hexToBytes(coseHex);
   } catch {
     return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex" };
   }
-  if (classifyBlindedClassic(bytes).kind !== "presentation") return hybrid;
-  if (typeof aud !== "string" || aud.length === 0) {
-    return { ok: false, code: "pq-suite-mismatch", detail: "kbt-aud" };
+  const kind = classifyBlindedClassic(bytes).kind;
+  if (aud !== undefined) {
+    if (kind !== "presentation") return { ok: false, code: "pq-suite-mismatch", detail: "missing-kbt" };
+    if (typeof aud !== "string" || aud.length === 0) {
+      return { ok: false, code: "pq-suite-mismatch", detail: "kbt-aud" };
+    }
+    const full = verifyBlindedReceipt(bytes, { aud, pins: policy.classicIssuerKeys() });
+    if (!full.ok) return { ok: false, code: "pq-suite-mismatch", detail: full.code };
+    return hybrid;
   }
-  const full = verifyBlindedReceipt(bytes, { aud, pins: policy.classicIssuerKeys() });
-  if (!full.ok) return { ok: false, code: "pq-suite-mismatch", detail: full.code };
+  if (kind === "presentation") return { ok: false, code: "pq-suite-mismatch", detail: "kbt-aud" };
   return hybrid;
 }
