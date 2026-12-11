@@ -266,6 +266,17 @@ function presentedClaimsAreObject(claims: unknown): boolean {
   return claims !== null && typeof claims === "object";
 }
 
+/** Own data, one read. An accessor is absent, so a later check cannot see a different value. */
+function ownPresented(signed: object, key: string): unknown {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(signed, key);
+    if (desc === undefined || desc.get !== undefined || !("value" in desc)) return undefined;
+    return desc.value;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * @deprecated The JSON encoding is outside the core profile (MUST-T4-1);
  * the profile's verifiers refuse it as receipt-not-cose. Only the padded
@@ -274,25 +285,24 @@ function presentedClaimsAreObject(claims: unknown): boolean {
  */
 export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
   // The carried PEM is unsigned. A non-string value differs; it must not throw
-  // before the signature question is asked.
-  if (typeof signed.publicKeyPem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
-    return false;
-  }
-  if (!presentedClaimsAreObject(signed.claims)) return false;
-  if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
-    return false;
-  }
-  const sig = signed.signature;
-  if (sig === "" || Buffer.from(sig, "base64").toString("base64") !== sig) {
-    return false;
-  }
+  // before the signature question is asked. The pin and the PEM are each read once.
+  if (signed === null || typeof signed !== "object") return false;
+  const pin = expectedIssuerKeyPem === undefined ? undefined : String(expectedIssuerKeyPem);
+  const publicKeyPem = ownPresented(signed, "publicKeyPem");
+  const claims = ownPresented(signed, "claims");
+  const sig = ownPresented(signed, "signature");
+  if (typeof publicKeyPem !== "string") return false;
+  if (pin !== undefined && !sameSpkiKey(publicKeyPem, pin)) return false;
+  if (!presentedClaimsAreObject(claims)) return false;
+  const presented = claims as SpendReceiptClaims;
+  if (presented.noManifest !== (presented.manifestHash === null)) return false;
+  if (typeof sig !== "string" || sig === "" || Buffer.from(sig, "base64").toString("base64") !== sig) return false;
   try {
     // Same reason the COSE sibling encodes inside its try: a claim set
     // carrying a value RFC 8785 cannot encode is unverifiable, and this
     // function's contract is to say so rather than to throw.
-    const payload = Buffer.from(canonical(signed.claims), "utf8");
-    return verify(null, payload, signed.publicKeyPem, Buffer.from(sig, "base64"));
+    const payload = Buffer.from(canonical(presented), "utf8");
+    return verify(null, payload, publicKeyPem, Buffer.from(sig, "base64"));
   } catch {
     return false;
   }
@@ -340,29 +350,27 @@ export function signReceiptCose(
 
 export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
   // The carried PEM is unsigned. A non-string value differs; it must not throw
-  // before the signature question is asked.
-  if (typeof signed.publicKeyPem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
-    return false;
-  }
-  if (!signed.coseHex) {
-    return false;
-  }
-  if (!presentedClaimsAreObject(signed.claims)) return false;
-  if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
-    return false;
-  }
+  // before the signature question is asked. The pin and the PEM are each read once.
+  if (signed === null || typeof signed !== "object") return false;
+  const pin = expectedIssuerKeyPem === undefined ? undefined : String(expectedIssuerKeyPem);
+  const publicKeyPem = ownPresented(signed, "publicKeyPem");
+  const coseHex = ownPresented(signed, "coseHex");
+  const claims = ownPresented(signed, "claims");
+  if (typeof publicKeyPem !== "string") return false;
+  if (pin !== undefined && !sameSpkiKey(publicKeyPem, pin)) return false;
+  if (typeof coseHex !== "string" || coseHex.length === 0) return false;
+  if (!presentedClaimsAreObject(claims)) return false;
+  const presented = claims as SpendReceiptClaims;
+  if (presented.noManifest !== (presented.manifestHash === null)) return false;
   try {
-    const bytes = hexToBytes(signed.coseHex);
-    if (!verifyCoseSign1(bytes, signed.publicKeyPem, CTY_RECEIPT)) {
-      return false;
-    }
+    const bytes = hexToBytes(coseHex);
+    if (!verifyCoseSign1(bytes, publicKeyPem, CTY_RECEIPT)) return false;
     const msg = decodeCoseSign1(bytes);
     const decoded = claimsFromCbor(msg.payload);
     // The signer refuses a nonce under 16 UTF-8 bytes. The same shape is a
     // verification rule: a COSE object that already carries a short nonce
     // does not verify. Eight U+00E9 characters are 16 UTF-8 bytes and pass.
-    return canonical(decoded) === canonical(signed.claims) && isValidNonce(decoded.nonce);
+    return canonical(decoded) === canonical(presented) && isValidNonce(decoded.nonce);
   } catch {
     // Anything unreadable is unverified, which is fail-closed on its own.
     // A caller that wants to say why asks coseDecodeRefusalHex; see the note
@@ -448,24 +456,22 @@ export function verifyReceipt(signed: SignedReceipt, expectedIssuerKeyPem?: stri
  * Attestation follows this question, not the unsigned `publicKeyPem` field.
  */
 export function verifyReceiptUnderPin(signed: SignedReceipt, pinPem: string): boolean {
-  if (signed.encoding !== "cose") {
-    return false;
-  }
-  if (!presentedClaimsAreObject(signed.claims)) return false;
-  if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
-    return false;
-  }
-  if (!signed.coseHex) {
-    return false;
-  }
+  if (signed === null || typeof signed !== "object") return false;
+  const pin = String(pinPem);
+  const encoding = ownPresented(signed, "encoding");
+  const claims = ownPresented(signed, "claims");
+  const coseHex = ownPresented(signed, "coseHex");
+  if (encoding !== "cose") return false;
+  if (!presentedClaimsAreObject(claims)) return false;
+  const presented = claims as SpendReceiptClaims;
+  if (presented.noManifest !== (presented.manifestHash === null)) return false;
+  if (typeof coseHex !== "string" || coseHex.length === 0) return false;
   try {
-    const bytes = hexToBytes(signed.coseHex);
-    if (!verifyCoseSign1(bytes, pinPem, CTY_RECEIPT)) {
-      return false;
-    }
+    const bytes = hexToBytes(coseHex);
+    if (!verifyCoseSign1(bytes, pin, CTY_RECEIPT)) return false;
     const msg = decodeCoseSign1(bytes);
     const decoded = claimsFromCbor(msg.payload);
-    return canonical(decoded) === canonical(signed.claims) && isValidNonce(decoded.nonce);
+    return canonical(decoded) === canonical(presented) && isValidNonce(decoded.nonce);
   } catch {
     return false;
   }
@@ -789,6 +795,8 @@ export {
   verifyDisclosureRecord,
   verifyDisputeOpening,
   verifyRecipientRetention,
+  verifyRecipientRetentionBound,
+  type DisclosureBinding,
   type DisclosureClaims,
   type DisclosureRecord,
   type DisclosureVerifyResult,

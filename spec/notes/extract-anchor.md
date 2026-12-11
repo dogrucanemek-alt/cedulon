@@ -40,7 +40,11 @@ the signature is not a string, the carried key is not a string, the
 key is not a SubjectPublicKeyInfo, the body is not I-JSON, or the
 RFC 8785 encoding cannot be formed. `verifyExtractTimeAnchor(null, proof)`
 and any other malformed input MUST return a structured result code.
-It MUST NOT throw a TypeError.
+It MUST NOT throw a TypeError. A throwing options getter MUST be the
+structured result `time-anchor-malformed`. An empty string, a
+non-string, or an accessor `otsProofHex` MUST be
+`presented-object-malformed` with detail `ots-proof-not-text`, whether
+or not the anchor is required. An absent property is not that finding.
 
 ## What the anchor shows
 

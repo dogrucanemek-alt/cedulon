@@ -13,7 +13,11 @@ and `verifyHybridCheckpoint` refuse a checkpoint object that carries
 `timingAudience`. Released 0.21.0 `verifyCheckpointIgnoringFurtherLabels`
 accepts that object. `checkpointClaimsFor0210Verifier` omits this claim,
 leaving the claims a 0.21.0 verifier knows, so those three entry points
-can verify the same signed bytes.
+can verify the same signed bytes. A true result from
+`verifyCheckpointIgnoringFurtherLabels` attests only the seven
+structural claims. 0.21.0 reads a 0.20.1 seven-field checkpoint. The
+reverse is not true: 0.20.1 refuses a presented object that carries a
+later label.
 
 There is no `requireTimingAudience`. An absent claim, or a verifier that
 states no role, produces no `timing-audience-exceeded` warning. When

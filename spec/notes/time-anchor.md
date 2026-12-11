@@ -31,7 +31,19 @@ lowercase hex. That is the same grammar as `coseHex`. Uppercase hex MUST be
 refused as `hex-not-lowercase`. An odd number of digits MUST be refused as
 `hex-odd`. A digit that is not hex MUST be refused as `hex-not-hex`. Each
 of those is the finding `presented-object-malformed` on `time-anchor`, and
-the detail is that refusal. The audit MUST NOT accept the proof as bytes.
+the detail is that refusal. An empty string, a non-string, or an
+accessor MUST be `presented-object-malformed` with detail
+`ots-proof-not-text`. An absent property, or a data value that is
+`undefined`, is no proof. The audit MUST NOT accept the proof as bytes.
+The `endMs` and `epoch` used for the comparison and the finding id MUST
+be the values signed in the COSE payload, not an unsigned `claims` copy.
+The first presented copy of the same COSE bytes wins, and a tampered
+outer `endMs` or `epoch` on that copy MUST NOT change the comparison.
+A proof whose status is not `anchored` MUST NOT cover the checkpoint.
+`requireTimeAnchor` still reports `time-anchor-missing` for that
+checkpoint, and a hard `time-anchor-` finding MUST leave the guarantee
+conditional. Checkpoint digests are grouped once per slot. The walk
+MUST be linear in the checkpoint count, not in anchors times checkpoints.
 
 `verifyCheckpointTimeAnchor` still takes `otsProofBytes`. The audit decodes
 `otsProofHex` and passes those bytes to it.

@@ -751,6 +751,83 @@ describe("cross proofs", () => {
     });
     assert.equal(auditCross.findings.some((finding) => finding.code === "time-anchor-digest-mismatch"), true);
   });
+
+  it("does not throw when an extract-anchor option getter throws", () => {
+    const anchor = anchorOf(mainExtract);
+    const options = new Proxy(
+      {
+        pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,
+        allowTestNetworkDifficulty: true,
+      },
+      {
+        get(target, prop, receiver) {
+          if (prop === "pinnedBitcoinHeaders") throw new Error("header-get");
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+    let threw = false;
+    let result: TimeAnchorResult | undefined;
+    try {
+      result = verifyExtractTimeAnchor(mainExtract, anchor.proof, options);
+    } catch {
+      threw = true;
+    }
+    assert.equal(threw, false);
+    assert.equal(result?.status, "failure");
+    assert.equal(result?.code, "time-anchor-malformed");
+  });
+
+  it("binds an extract anchor to the first body read", () => {
+    const first = extractFor("acct", "rail", NOW, WINDOW_END, "", 0);
+    const anchor = anchorOf(first);
+    const realEnd = first.body.windowEndMs;
+    const body = { ...first.body };
+    let reads = 0;
+    Object.defineProperty(body, "windowEndMs", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return realEnd;
+      },
+    });
+    const input = {
+      receipts: [] as SignedReceipt[],
+      checkpoints: [],
+      extract: { ...first, body },
+      trust: {
+        publicKeyPem: rail.publicKeyPem,
+        accountId: "acct",
+        railId: "rail",
+        windowStartMs: NOW,
+        windowEndMs: WINDOW_END,
+      },
+    };
+    audit(input);
+    const beforeAnchor = reads;
+    reads = 0;
+    Object.defineProperty(body, "windowEndMs", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return reads <= beforeAnchor + 1 ? realEnd : realEnd + 5_000;
+      },
+    });
+    const report = audit({
+      ...input,
+      extractAnchors: {
+        otsProofHex: anchor.otsProofHex,
+        pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,
+        allowTestNetworkDifficulty: true,
+        endMs: WINDOW_END,
+      },
+    });
+    assert.ok(reads > beforeAnchor);
+    assert.equal(report.findings.some((finding) => finding.code === "time-anchor-digest-mismatch"), false);
+    assert.equal(report.findings.some((finding) => finding.code === "time-anchor-endms-mismatch"), false);
+  });
 });
 
 describe("extract anchor documentation", () => {

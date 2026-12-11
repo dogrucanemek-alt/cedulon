@@ -174,6 +174,13 @@ The countersignature pin is stored under the payee text
 (`index.ts:1830`). A pin stored under that same pseudonym resolves.
 The check does not parse the text.
 
+The dispute disclosure table follows the same rows. The ref sieve may
+disclose `x402PaymentRef`. Step 8 completeness may disclose
+`x402PaymentRef` and may not disclose receipt `amount` or `currency`:
+those two come from the reconciliation row. Step 9 repeated ref may
+disclose `amount`, `currency`, and `x402PaymentRef`, because the
+per-currency sum reads the receipt currency.
+
 Chain, window, count, totals, the ref sieve, duplicate ref, duplicate
 nonce, and delivery do not compare the payee text. A receipt signed
 with the pseudonym as its payee still links, because `receiptHash` is

@@ -811,6 +811,10 @@ type PreparedExtract = { octets: Uint8Array; windowEndMs: number | undefined };
  * Null when the extract is not three I-JSON values the anchor can name.
  * A throw while reading the extract is a refusal, not a TypeError for the caller.
  */
+export function anchoredExtractPrepared(extract: unknown): PreparedExtract | null {
+  return prepareAnchoredExtract(extract);
+}
+
 function prepareAnchoredExtract(extract: unknown): PreparedExtract | null {
   try {
     if (extract === null || typeof extract !== "object") return null;
@@ -860,6 +864,18 @@ export function verifyExtractTimeAnchor(
   otsProofBytes?: Uint8Array,
   options: VerifyExtractTimeAnchorOptions | null = {},
 ): TimeAnchorResult {
+  return verifyAnchoredExtractTimeAnchor(prepareAnchoredExtract(extract), otsProofBytes, options);
+}
+
+/**
+ * The same check as `verifyExtractTimeAnchor`, over octets and a window end
+ * already taken from one read of the extract.
+ */
+export function verifyAnchoredExtractTimeAnchor(
+  prepared: PreparedExtract | null,
+  otsProofBytes?: Uint8Array,
+  options: VerifyExtractTimeAnchorOptions | null = {},
+): TimeAnchorResult {
   const proof = otsProofBytes;
   if (!(proof instanceof Uint8Array) || proof.length === 0) {
     return warning("time-anchor-missing", "no OpenTimestamps proof was supplied");
@@ -872,7 +888,6 @@ export function verifyExtractTimeAnchor(
   }
   try {
     const parsed = parseProof(Buffer.from(proof));
-    const prepared = prepareAnchoredExtract(extract);
     return attestParsedProof(parsed, prepared?.octets, {
       mismatchDetail: "OpenTimestamps file digest does not equal SHA-256 of the anchored extract octets",
       absentDetail:
@@ -891,6 +906,6 @@ export function verifyExtractTimeAnchor(
     });
   } catch (err) {
     if (err instanceof OtsRefuse) return failure(err.code, err.message);
-    throw err;
+    return failure("time-anchor-malformed", "extract time-anchor options could not be read");
   }
 }

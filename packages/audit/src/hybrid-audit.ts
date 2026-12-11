@@ -330,6 +330,8 @@ export function prepareHybridLayer(
       findings.push(findingOf(verdict, id));
       return undefined;
     }
+    // isPlainData already refused accessors and proxies. The classic audit
+    // receives this object by reference, including an own "__proto__" member.
     return verdict.inner;
   };
 

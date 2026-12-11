@@ -6,7 +6,17 @@ Spend receipts keep their twelve labels. This note adds nothing to a receipt.
 
 A checkpoint MAY carry three further signed claims. The signature over the
 whole payload still binds the labels a verifier knows.
+`verifyCheckpointIgnoringFurtherLabels` ignores a further signed label.
 A further signed label MUST be ignored.
+A true result attests only the seven structural claims: `epoch`,
+`startMs`, `endMs`, `receiptCount`, `chainHeadHash`, `totals`, and
+`prevCheckpointHash`. It does not attest `retentionUntilMs`,
+`disputePeriodMs`, `countAudience`, `identifierScope`, or
+`timingAudience`. `verifiedStructuralClaims` returns those seven claims
+when the helper is true, and null otherwise. The direction is one way:
+0.21.0 reads a 0.20.1 seven-field checkpoint, and 0.20.1 compares the
+decoded seven fields with the entire presented JSON, so a later label
+fails there.
 Released 0.21.0 `verifyCheckpoint`, `verifyCheckpointUnderPin`, and
 `verifyHybridCheckpoint` accept these three claims and refuse a checkpoint
 object that also carries `identifierScope` or `timingAudience`. Released

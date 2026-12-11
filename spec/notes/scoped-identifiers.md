@@ -44,7 +44,11 @@ Released 0.21.0 `verifyCheckpoint`, `verifyCheckpointUnderPin`, and
 `identifierScope`. Released 0.21.0 `verifyCheckpointIgnoringFurtherLabels`
 accepts that object. `checkpointClaimsFor0210Verifier` omits this claim,
 leaving the claims a 0.21.0 verifier knows, so those three entry points
-can verify the same signed bytes.
+can verify the same signed bytes. A true result from
+`verifyCheckpointIgnoringFurtherLabels` attests only the seven
+structural claims. 0.21.0 reads a 0.20.1 seven-field checkpoint. The
+reverse is not true: 0.20.1 refuses a presented object that carries a
+later label.
 
 `global` means AUDIT item 2 is not met. When the caller sets
 `requireIdentifierScope` and the claim is absent, the audit warns

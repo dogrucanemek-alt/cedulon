@@ -539,6 +539,41 @@ function isPresentedCheckpoint(value: unknown): value is SignedCheckpoint {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Own data, read once. An accessor is refused rather than sampled again. */
+function ownCheckpointField(signed: object, key: string): unknown {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(signed, key);
+    if (desc === undefined || desc.get !== undefined || !("value" in desc)) return undefined;
+    return desc.value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One copy of the fields verification reads. The pin is snapshotted by the
+ * caller. Claims are copied so a later read of the caller's object is not
+ * the value this function returns.
+ */
+function snapshotCheckpoint(signed: unknown): SignedCheckpoint | null {
+  if (!isPresentedCheckpoint(signed)) return null;
+  const coseHex = ownCheckpointField(signed, "coseHex");
+  const publicKeyPem = ownCheckpointField(signed, "publicKeyPem");
+  const claims = ownCheckpointField(signed, "claims");
+  if (typeof coseHex !== "string") return null;
+  if (claims === null || typeof claims !== "object" || Array.isArray(claims)) return null;
+  const copied = { ...(claims as CheckpointClaims) };
+  if (copied.totals !== null && typeof copied.totals === "object") copied.totals = { ...copied.totals };
+  // A missing or non-text carried key differs from a pin. It is not a reason
+  // to skip the signature. A getter is not called; the captured value is absent.
+  const pem = typeof publicKeyPem === "string" ? publicKeyPem : "";
+  return { coseHex, publicKeyPem: pem, claims: copied, encoding: "cose" };
+}
+
+function pinText(expectedIssuerKeyPem: string | undefined): string | undefined {
+  return expectedIssuerKeyPem === undefined ? undefined : String(expectedIssuerKeyPem);
+}
+
 /**
  * Hash claims are part of verifying, the same grammar the signer refuses.
  * A body that is not a claim object does not verify. It must not throw:
@@ -580,19 +615,41 @@ function payloadClaimsMatch(bytes: Uint8Array, claims: CheckpointClaims, ignoreF
  * consistency and nothing about who published the epoch.
  */
 export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?: string): boolean {
-  if (!isPresentedCheckpoint(signed)) return false;
-  if (!checkpointHashGrammarOk(signed.claims)) return false;
+  const snap = snapshotCheckpoint(signed);
+  if (snap === null) return false;
+  if (!checkpointHashGrammarOk(snap.claims)) return false;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
-  // before the signature question is asked. The pin path does not read it.
-  if (typeof signed.publicKeyPem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
-    return false;
+  // before the signature question is asked. The pin and the PEM are each read once.
+  const pin = pinText(expectedIssuerKeyPem);
+  if (pin !== undefined && !sameSpkiKey(snap.publicKeyPem, pin)) return false;
+  const bytes = strictHexBytes(snap.coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, snap.publicKeyPem, CTY_CHECKPOINT)) return false;
+  return payloadClaimsMatch(bytes, snap.claims, false);
+}
+
+/**
+ * The seven structural claims decoded from the verified payload, and null
+ * otherwise. The returned object is not the caller's claims: retention,
+ * dispute period, audiences and later labels are absent, and `totals` is
+ * the map from the COSE bytes.
+ */
+export function verifiedStructuralClaims(
+  signed: SignedCheckpoint,
+  expectedIssuerKeyPem?: string,
+): CheckpointClaims | null {
+  const snap = snapshotCheckpoint(signed);
+  if (snap === null) return null;
+  const pin = pinText(expectedIssuerKeyPem);
+  if (!verifyCheckpointIgnoringFurtherLabels(snap, pin)) return null;
+  const bytes = strictHexBytes(snap.coseHex);
+  if (!bytes) return null;
+  try {
+    const decoded = structuralClaims(checkpoint02FromCbor(decodeCoseSign1(bytes).payload));
+    if (decoded.totals !== null && typeof decoded.totals === "object") decoded.totals = { ...decoded.totals };
+    return decoded;
+  } catch {
+    return null;
   }
-  const bytes = strictHexBytes(signed.coseHex);
-  if (!bytes || !verifyCoseSign1(bytes, signed.publicKeyPem, CTY_CHECKPOINT)) {
-    return false;
-  }
-  return payloadClaimsMatch(bytes, signed.claims, false);
 }
 
 /**
@@ -604,28 +661,25 @@ export function verifyCheckpointIgnoringFurtherLabels(
   signed: SignedCheckpoint,
   expectedIssuerKeyPem?: string,
 ): boolean {
-  if (!isPresentedCheckpoint(signed)) return false;
-  if (!checkpointHashGrammarOk(signed.claims)) return false;
-  if (typeof signed.publicKeyPem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(signed.publicKeyPem, expectedIssuerKeyPem)) {
-    return false;
-  }
-  const bytes = strictHexBytes(signed.coseHex);
-  if (!bytes || !verifyCoseSign1(bytes, signed.publicKeyPem, CTY_CHECKPOINT)) {
-    return false;
-  }
-  return payloadClaimsMatch(bytes, signed.claims, true);
+  const snap = snapshotCheckpoint(signed);
+  if (snap === null) return false;
+  if (!checkpointHashGrammarOk(snap.claims)) return false;
+  const pin = pinText(expectedIssuerKeyPem);
+  if (pin !== undefined && !sameSpkiKey(snap.publicKeyPem, pin)) return false;
+  const bytes = strictHexBytes(snap.coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, snap.publicKeyPem, CTY_CHECKPOINT)) return false;
+  return payloadClaimsMatch(bytes, snap.claims, true);
 }
 
 /** Signature under this pin, ignoring the carried PEM. Same question as receipts. */
 export function verifyCheckpointUnderPin(signed: SignedCheckpoint, pinPem: string): boolean {
-  if (!isPresentedCheckpoint(signed)) return false;
-  if (!checkpointHashGrammarOk(signed.claims)) return false;
-  const bytes = strictHexBytes(signed.coseHex);
-  if (!bytes || !verifyCoseSign1(bytes, pinPem, CTY_CHECKPOINT)) {
-    return false;
-  }
-  return payloadClaimsMatch(bytes, signed.claims, false);
+  const snap = snapshotCheckpoint(signed);
+  if (snap === null) return false;
+  if (!checkpointHashGrammarOk(snap.claims)) return false;
+  const pin = String(pinPem);
+  const bytes = strictHexBytes(snap.coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, pin, CTY_CHECKPOINT)) return false;
+  return payloadClaimsMatch(bytes, snap.claims, false);
 }
 
 /**

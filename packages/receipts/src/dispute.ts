@@ -20,6 +20,7 @@ import {
   decodeCoseSign1,
   decodeProtectedHeader,
   encodeCbor,
+  CBOR_MAX_BYTES,
   hexToBytes,
   isCborMap,
   mapGet,
@@ -94,13 +95,13 @@ export const DISPUTE_CHECK_CLAIMS: Readonly<Record<string, readonly string[]>> =
   "manifest-pin": [],
   "manifest-body": [],
   "hash-grammar": [],
-  "ref-sieve": [],
+  "ref-sieve": ["x402PaymentRef"],
   boundary: ["amount", "currency", "x402PaymentRef"],
   "duplicate-ref": ["x402PaymentRef"],
   "duplicate-nonce": ["x402PaymentRef"],
   "step-8-match": ["amount", "currency", "x402PaymentRef"],
-  "step-8-completeness": ["amount", "currency", "x402PaymentRef"],
-  "repeated-ref": ["amount", "x402PaymentRef"],
+  "step-8-completeness": ["x402PaymentRef"],
+  "repeated-ref": ["amount", "currency", "x402PaymentRef"],
   beneficiary: ["payee"],
   "counterparty-unbound": [],
   countersign: ["payee"],
@@ -194,12 +195,25 @@ export type OpeningVerifyResult =
   | { ok: false; code: string };
 
 export type DisclosureVerifyResult =
-  | { ok: true; claims: DisclosureClaims; opening: DisputeOpeningClaims }
+  | {
+      ok: true;
+      claims: DisclosureClaims;
+      opening: DisputeOpeningClaims;
+      coseBytes: Uint8Array;
+      disclosureHash: string;
+    }
   | { ok: false; code: string };
+
+/** The disclosure a retention statement is bound to, taken from one read. */
+export type DisclosureBinding = {
+  claims: DisclosureClaims;
+  coseBytes: Uint8Array;
+  disclosureHash: string;
+};
 
 export type RetentionVerifyResult =
   | { ok: true; claims: RetentionClaims }
-  | { ok: false; code: string };
+  | { ok: false; code: string; claims?: RetentionClaims };
 
 type Norm<T> = { ok: true; value: T } | { ok: false; code: string };
 
@@ -373,37 +387,108 @@ function samePlain(left: unknown, right: unknown): boolean {
   }
 }
 
-function plainOpening(claims: DisputeOpeningClaims): Record<string, unknown> {
+function copiedStrings(values: readonly string[]): string[] | null {
+  if (!Array.isArray(values)) return null;
+  const out: string[] = [];
+  for (const value of values) {
+    if (typeof value !== "string") return null;
+    out.push(value);
+  }
+  return out;
+}
+
+function copiedRows(rows: readonly ClaimRow[]): Array<{ receiptHash: string; claims: string[] }> | null {
+  if (!Array.isArray(rows)) return null;
+  const out: Array<{ receiptHash: string; claims: string[] }> = [];
+  for (const row of rows) {
+    if (row === null || typeof row !== "object") return null;
+    if (typeof row.receiptHash !== "string") return null;
+    const names = copiedStrings(row.claims);
+    if (names === null) return null;
+    out.push({ receiptHash: row.receiptHash, claims: names });
+  }
+  return out;
+}
+
+/** Own data, one read. A getter is not called. */
+function ownData(value: object, key: string): { ok: true; value: unknown } | { ok: false } {
+  const desc = Object.getOwnPropertyDescriptor(value, key);
+  if (desc === undefined || desc.get !== undefined || !("value" in desc)) return { ok: false };
+  return { ok: true, value: desc.value };
+}
+
+function plainOpening(claims: DisputeOpeningClaims): Record<string, unknown> | null {
+  if (claims === null || typeof claims !== "object") return null;
+  const disputeId = ownData(claims, "disputeId");
+  const receiptHashesRaw = ownData(claims, "receiptHashes");
+  const opener = ownData(claims, "opener");
+  const partiesRaw = ownData(claims, "parties");
+  const rowsRaw = ownData(claims, "claims");
+  const checksRaw = ownData(claims, "checks");
+  if (!disputeId.ok || !receiptHashesRaw.ok || !opener.ok || !partiesRaw.ok || !rowsRaw.ok || !checksRaw.ok) return null;
+  const receiptHashes = copiedStrings(receiptHashesRaw.value as readonly string[]);
+  const parties = copiedStrings(partiesRaw.value as readonly string[]);
+  const checks = copiedStrings(checksRaw.value as readonly string[]);
+  const rows = copiedRows(rowsRaw.value as readonly ClaimRow[]);
+  if (receiptHashes === null || parties === null || checks === null || rows === null) return null;
+  return { disputeId: disputeId.value, receiptHashes, opener: opener.value, parties, claims: rows, checks };
+}
+
+function plainDisclosure(claims: DisclosureClaims): Record<string, unknown> | null {
+  if (claims === null || typeof claims !== "object") return null;
+  const disputeId = ownData(claims, "disputeId");
+  const recipient = ownData(claims, "recipient");
+  const receiptHashesRaw = ownData(claims, "receiptHashes");
+  const rowsRaw = ownData(claims, "claims");
+  const createdMs = ownData(claims, "createdMs");
+  const retentionUntilMs = ownData(claims, "retentionUntilMs");
+  const openingHash = ownData(claims, "openingHash");
+  if (
+    !disputeId.ok ||
+    !recipient.ok ||
+    !receiptHashesRaw.ok ||
+    !rowsRaw.ok ||
+    !createdMs.ok ||
+    !retentionUntilMs.ok ||
+    !openingHash.ok
+  ) {
+    return null;
+  }
+  const receiptHashes = copiedStrings(receiptHashesRaw.value as readonly string[]);
+  const rows = copiedRows(rowsRaw.value as readonly ClaimRow[]);
+  if (receiptHashes === null || rows === null) return null;
   return {
-    disputeId: claims.disputeId,
-    receiptHashes: [...claims.receiptHashes],
-    opener: claims.opener,
-    parties: [...claims.parties],
-    claims: claims.claims.map((row) => ({ receiptHash: row.receiptHash, claims: [...row.claims] })),
-    checks: [...claims.checks],
+    disputeId: disputeId.value,
+    recipient: recipient.value,
+    receiptHashes,
+    claims: rows,
+    createdMs: createdMs.value,
+    retentionUntilMs: retentionUntilMs.value,
+    openingHash: openingHash.value,
   };
 }
 
-function plainDisclosure(claims: DisclosureClaims): Record<string, unknown> {
+function plainRetention(claims: RetentionClaims): Record<string, unknown> | null {
+  if (claims === null || typeof claims !== "object") return null;
+  const thumbprint = ownData(claims, "thumbprint");
+  const disputeId = ownData(claims, "disputeId");
+  const namesRaw = ownData(claims, "claims");
+  const retentionUntilMs = ownData(claims, "retentionUntilMs");
+  const checksRaw = ownData(claims, "checks");
+  const disclosureHash = ownData(claims, "disclosureHash");
+  if (!thumbprint.ok || !disputeId.ok || !namesRaw.ok || !retentionUntilMs.ok || !checksRaw.ok || !disclosureHash.ok) {
+    return null;
+  }
+  const names = copiedStrings(namesRaw.value as readonly string[]);
+  const checks = copiedStrings(checksRaw.value as readonly string[]);
+  if (names === null || checks === null) return null;
   return {
-    disputeId: claims.disputeId,
-    recipient: claims.recipient,
-    receiptHashes: [...claims.receiptHashes],
-    claims: claims.claims.map((row) => ({ receiptHash: row.receiptHash, claims: [...row.claims] })),
-    createdMs: claims.createdMs,
-    retentionUntilMs: claims.retentionUntilMs,
-    openingHash: claims.openingHash,
-  };
-}
-
-function plainRetention(claims: RetentionClaims): Record<string, unknown> {
-  return {
-    thumbprint: claims.thumbprint,
-    disputeId: claims.disputeId,
-    claims: [...claims.claims],
-    retentionUntilMs: claims.retentionUntilMs,
-    checks: [...claims.checks],
-    disclosureHash: claims.disclosureHash,
+    thumbprint: thumbprint.value,
+    disputeId: disputeId.value,
+    claims: names,
+    retentionUntilMs: retentionUntilMs.value,
+    checks,
+    disclosureHash: disclosureHash.value,
   };
 }
 
@@ -556,6 +641,7 @@ function exactLabels(map: CborMap, labels: readonly number[]): boolean {
 }
 
 function readPayload(coseHex: string, contentType: string): Norm<{ payload: Uint8Array; bytes: Uint8Array }> {
+  if (coseHex.length > 2 * CBOR_MAX_BYTES) return fail("cbor-too-large");
   let bytes: Uint8Array;
   try {
     bytes = hexToBytes(coseHex);
@@ -763,14 +849,94 @@ export function verifyDisputeOpening(
   pins: DisputeRoots,
   heldReceiptHashes: readonly string[],
 ): OpeningVerifyResult {
-  if (typeof opening.coseHex !== "string" || opening.claims === null || typeof opening.claims !== "object") {
+  try {
+    return verifyDisputeOpeningInner(opening, pins, heldReceiptHashes);
+  } catch {
     return { ok: false, code: "dispute-shape" };
   }
-  const opened = readPayload(opening.coseHex, CTY_DISPUTE_OPENING);
+}
+
+function snapshotOpening(opening: unknown): { coseHex: string; claims: DisputeOpeningClaims } | null {
+  if (opening === null || typeof opening !== "object") return null;
+  const coseHex = ownData(opening, "coseHex");
+  const claims = ownData(opening, "claims");
+  if (!coseHex.ok || typeof coseHex.value !== "string") return null;
+  if (!claims.ok || claims.value === null || typeof claims.value !== "object") return null;
+  return { coseHex: coseHex.value, claims: claims.value as DisputeOpeningClaims };
+}
+
+function snapshotDisclosureRecord(record: unknown): DisclosureRecord | null {
+  if (record === null || typeof record !== "object") return null;
+  const hybrid = ownData(record, "hybrid");
+  const pq = ownData(record, "pqCoseHex");
+  const receipt = ownData(record, "receipt");
+  if (!hybrid.ok || hybrid.value !== 1 || !pq.ok || typeof pq.value !== "string") return null;
+  if (!receipt.ok || receipt.value === null || typeof receipt.value !== "object") return null;
+  const body = receipt.value as object;
+  const claims = ownData(body, "claims");
+  const coseHex = ownData(body, "coseHex");
+  const publicKeyPem = ownData(body, "publicKeyPem");
+  const encoding = ownData(body, "encoding");
+  const signature = ownData(body, "signature");
+  if (!claims.ok || claims.value === null || typeof claims.value !== "object") return null;
+  if (!coseHex.ok || typeof coseHex.value !== "string") return null;
+  if (!publicKeyPem.ok || typeof publicKeyPem.value !== "string") return null;
+  if (!encoding.ok || encoding.value !== "cose") return null;
+  if (!signature.ok || typeof signature.value !== "string") return null;
+  return {
+    hybrid: 1,
+    pqCoseHex: pq.value,
+    receipt: {
+      claims: claims.value as DisclosureClaims,
+      coseHex: coseHex.value,
+      publicKeyPem: publicKeyPem.value,
+      encoding: "cose",
+      signature: signature.value,
+    },
+  };
+}
+
+function snapshotRetention(statement: unknown): { coseHex: string; publicKeyPem: string; claims: RetentionClaims } | null {
+  if (statement === null || typeof statement !== "object") return null;
+  const coseHex = ownData(statement, "coseHex");
+  const publicKeyPem = ownData(statement, "publicKeyPem");
+  const claims = ownData(statement, "claims");
+  if (!coseHex.ok || typeof coseHex.value !== "string") return null;
+  if (!publicKeyPem.ok || typeof publicKeyPem.value !== "string") return null;
+  if (!claims.ok || claims.value === null || typeof claims.value !== "object") return null;
+  return { coseHex: coseHex.value, publicKeyPem: publicKeyPem.value, claims: claims.value as RetentionClaims };
+}
+
+/** The disclosure inside these bytes. The caller's claims are not the source. */
+function disclosureFromCoseBytes(coseBytes: Uint8Array): Norm<{ claims: DisclosureClaims; hash: string }> {
+  if (!(coseBytes instanceof Uint8Array)) return fail("dispute-shape");
+  if (coseBytes.byteLength > CBOR_MAX_BYTES) return fail("cbor-too-large");
+  try {
+    const msg = decodeCoseSign1(coseBytes);
+    const header = decodeProtectedHeader(msg.protectedHeader);
+    if (header.contentType !== CTY_DISCLOSURE_RECORD) return fail("dispute-shape");
+    const decoded = disclosureFromPayload(msg.payload);
+    if (!decoded.ok) return decoded;
+    return { ok: true, value: { claims: decoded.value, hash: sha256Hex(coseBytes) } };
+  } catch (err) {
+    return fail(thrownCode(err));
+  }
+}
+
+function verifyDisputeOpeningInner(
+  opening: DisputeOpening,
+  pins: DisputeRoots,
+  heldReceiptHashes: readonly string[],
+): OpeningVerifyResult {
+  const snap = snapshotOpening(opening);
+  if (snap === null) return { ok: false, code: "dispute-shape" };
+  const opened = readPayload(snap.coseHex, CTY_DISPUTE_OPENING);
   if (!opened.ok) return opened;
   const decoded = openingFromPayload(opened.value.payload);
   if (!decoded.ok) return decoded;
-  if (!samePlain(plainOpening(opening.claims), plainOpening(decoded.value))) {
+  const presented = plainOpening(snap.claims);
+  const signed = plainOpening(decoded.value);
+  if (presented === null || signed === null || !samePlain(presented, signed)) {
     return { ok: false, code: "dispute-shape" };
   }
   const signerPem = pinThatVerifies(opened.value.bytes, CTY_DISPUTE_OPENING, pins);
@@ -791,7 +957,9 @@ function disclosurePayloadOk(payload: Uint8Array, nested: Record<string, unknown
   }
   const decoded = disclosureFromPayload(payload, true);
   if (!decoded.ok) return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
-  if (!samePlain(plainDisclosure(decoded.value), plainDisclosure(presented as DisclosureClaims))) {
+  const signedClaims = plainDisclosure(decoded.value);
+  const presentedClaims = plainDisclosure(presented as DisclosureClaims);
+  if (signedClaims === null || presentedClaims === null || !samePlain(signedClaims, presentedClaims)) {
     return { ok: false, code: "pq-suite-mismatch", detail: "claims" };
   }
   return null;
@@ -877,9 +1045,25 @@ export function verifyDisclosureRecord(
   pins: DisputeRoots,
   heldReceiptHashes: readonly string[],
 ): DisclosureVerifyResult {
-  const hybrid = verifyHybridEnvelope(record, policy, "receipt", CTY_DISCLOSURE_RECORD, disclosurePayloadOk);
+  try {
+    return verifyDisclosureRecordInner(record, opening, policy, pins, heldReceiptHashes);
+  } catch {
+    return { ok: false, code: "dispute-shape" };
+  }
+}
+
+function verifyDisclosureRecordInner(
+  record: DisclosureRecord,
+  opening: DisputeOpening,
+  policy: HybridPolicy,
+  pins: DisputeRoots,
+  heldReceiptHashes: readonly string[],
+): DisclosureVerifyResult {
+  const snap = snapshotDisclosureRecord(record);
+  if (snap === null) return { ok: false, code: "dispute-shape" };
+  const hybrid = verifyHybridEnvelope(snap, policy, "receipt", CTY_DISCLOSURE_RECORD, disclosurePayloadOk);
   if (!hybrid.ok) return { ok: false, code: hybrid.code };
-  const opened = readPayload(record.receipt.coseHex, CTY_DISCLOSURE_RECORD);
+  const opened = readPayload(snap.receipt.coseHex, CTY_DISCLOSURE_RECORD);
   if (!opened.ok) return opened;
   const decoded = disclosureFromPayload(opened.value.payload);
   if (!decoded.ok) return decoded;
@@ -895,14 +1079,25 @@ export function verifyDisclosureRecord(
   }
   const requestedByHash = new Map(verifiedOpening.claims.claims.map((row) => [row.receiptHash, new Set(row.claims)]));
   const readable = claimsReadByChecks(verifiedOpening.claims.checks);
+  const openedHashes = new Set(verifiedOpening.claims.receiptHashes);
+  const held = new Set(heldReceiptHashes);
   for (const row of decoded.value.claims) {
+    if (!openedHashes.has(row.receiptHash) || !held.has(row.receiptHash)) {
+      return { ok: false, code: "receipt-unheld" };
+    }
     const requested = requestedByHash.get(row.receiptHash);
     for (const name of row.claims) {
       const refusal = claimRefusal(name, requested ?? new Set<string>(), readable);
       if (refusal !== null) return { ok: false, code: refusal };
     }
   }
-  return { ok: true, claims: decoded.value, opening: verifiedOpening.claims };
+  return {
+    ok: true,
+    claims: decoded.value,
+    opening: verifiedOpening.claims,
+    coseBytes: opened.value.bytes,
+    disclosureHash: sha256Hex(opened.value.bytes),
+  };
 }
 
 export function signRecipientRetention(
@@ -919,54 +1114,101 @@ export function signRecipientRetention(
   return sealRetention(normalized.value, signer);
 }
 
+function disclosureCoseHex(disclosure: DisclosureRecord): string | null {
+  if (disclosure === null || typeof disclosure !== "object") return null;
+  const receipt = Object.getOwnPropertyDescriptor(disclosure, "receipt");
+  const receiptValue = receipt !== undefined && "value" in receipt ? receipt.value : receipt?.get?.call(disclosure);
+  if (receiptValue === null || typeof receiptValue !== "object") return null;
+  const hex = Object.getOwnPropertyDescriptor(receiptValue, "coseHex");
+  const value = hex !== undefined && "value" in hex ? hex.value : hex?.get?.call(receiptValue);
+  return typeof value === "string" ? value : null;
+}
+
 export function verifyRecipientRetention(
   statement: RecipientRetention,
   disclosure: DisclosureRecord,
 ): RetentionVerifyResult {
-  if (
-    typeof statement.coseHex !== "string" ||
-    typeof statement.publicKeyPem !== "string" ||
-    statement.claims === null ||
-    typeof statement.claims !== "object" ||
-    typeof disclosure.receipt?.coseHex !== "string"
-  ) {
+  try {
+    const coseHex = disclosureCoseHex(disclosure);
+    if (coseHex === null) return { ok: false, code: "dispute-shape" };
+    const disclosed = readPayload(coseHex, CTY_DISCLOSURE_RECORD);
+    if (!disclosed.ok) return disclosed;
+    const disclosedClaims = disclosureFromPayload(disclosed.value.payload);
+    if (!disclosedClaims.ok) return { ok: false, code: "dispute-shape" };
+    return verifyRecipientRetentionBound(statement, {
+      claims: disclosedClaims.value,
+      coseBytes: disclosed.value.bytes,
+      disclosureHash: sha256Hex(disclosed.value.bytes),
+    });
+  } catch {
     return { ok: false, code: "dispute-shape" };
   }
-  const disclosed = readPayload(disclosure.receipt.coseHex, CTY_DISCLOSURE_RECORD);
-  if (!disclosed.ok) return disclosed;
-  const disclosedClaims = disclosureFromPayload(disclosed.value.payload);
-  if (!disclosedClaims.ok) return { ok: false, code: "dispute-shape" };
-  const opened = readPayload(statement.coseHex, CTY_RECIPIENT_RETENTION);
-  if (!opened.ok) return opened;
-  const decoded = retentionFromPayload(opened.value.payload);
-  if (!decoded.ok) return decoded;
-  if (!samePlain(plainRetention(statement.claims), plainRetention(decoded.value))) {
+}
+
+/**
+ * Judge a retention statement against a disclosure already read once.
+ * Does not touch the disclosure object again.
+ */
+export function verifyRecipientRetentionBound(
+  statement: RecipientRetention,
+  bound: DisclosureBinding,
+): RetentionVerifyResult {
+  try {
+    const snap = snapshotRetention(statement);
+    if (snap === null || bound === null || typeof bound !== "object") return { ok: false, code: "dispute-shape" };
+    const coseBytes = ownData(bound, "coseBytes");
+    const disclosureHash = ownData(bound, "disclosureHash");
+    const presentedClaims = ownData(bound, "claims");
+    if (!coseBytes.ok || !(coseBytes.value instanceof Uint8Array)) return { ok: false, code: "dispute-shape" };
+    if (!disclosureHash.ok || typeof disclosureHash.value !== "string") return { ok: false, code: "dispute-shape" };
+    if (!presentedClaims.ok || presentedClaims.value === null || typeof presentedClaims.value !== "object") {
+      return { ok: false, code: "dispute-shape" };
+    }
+    const derived = disclosureFromCoseBytes(coseBytes.value);
+    if (!derived.ok) return derived;
+    if (!sameHash(derived.value.hash, disclosureHash.value)) return { ok: false, code: "retention-record-hash" };
+    const callerPlain = plainDisclosure(presentedClaims.value as DisclosureClaims);
+    const derivedPlain = plainDisclosure(derived.value.claims);
+    if (callerPlain === null || derivedPlain === null || !samePlain(callerPlain, derivedPlain)) {
+      return { ok: false, code: "dispute-shape" };
+    }
+    const opened = readPayload(snap.coseHex, CTY_RECIPIENT_RETENTION);
+    if (!opened.ok) return opened;
+    const decoded = retentionFromPayload(opened.value.payload);
+    if (!decoded.ok) return decoded;
+    const presented = plainRetention(snap.claims);
+    const signed = plainRetention(decoded.value);
+    if (presented === null || signed === null || !samePlain(presented, signed)) {
+      return { ok: false, code: "dispute-shape" };
+    }
+    const pem = snap.publicKeyPem;
+    if (decoded.value.disputeId !== derived.value.claims.disputeId) {
+      return { ok: false, code: "retention-dispute-mismatch" };
+    }
+    if (decoded.value.thumbprint !== derived.value.claims.recipient) {
+      return { ok: false, code: "retention-thumbprint-mismatch" };
+    }
+    if (!verifyCoseSign1(opened.value.bytes, pem, CTY_RECIPIENT_RETENTION)) {
+      return { ok: false, code: "retention-signature" };
+    }
+    if (keyThumbprint(pem) !== decoded.value.thumbprint) {
+      return { ok: false, code: "retention-thumbprint-mismatch" };
+    }
+    if (!sameHash(decoded.value.disclosureHash, derived.value.hash)) {
+      return { ok: false, code: "retention-record-hash" };
+    }
+    if (decoded.value.retentionUntilMs > derived.value.claims.retentionUntilMs) {
+      return { ok: false, code: "retention-until-exceeded", claims: decoded.value };
+    }
+    const disclosedNames = new Set<string>();
+    for (const row of derived.value.claims.claims) {
+      for (const name of row.claims) disclosedNames.add(name);
+    }
+    for (const name of decoded.value.claims) {
+      if (!disclosedNames.has(name)) return { ok: false, code: "retention-claim-undisclosed", claims: decoded.value };
+    }
+    return { ok: true, claims: decoded.value };
+  } catch {
     return { ok: false, code: "dispute-shape" };
   }
-  if (decoded.value.disputeId !== disclosedClaims.value.disputeId) {
-    return { ok: false, code: "retention-dispute-mismatch" };
-  }
-  if (decoded.value.thumbprint !== disclosedClaims.value.recipient) {
-    return { ok: false, code: "retention-thumbprint-mismatch" };
-  }
-  if (!verifyCoseSign1(opened.value.bytes, statement.publicKeyPem, CTY_RECIPIENT_RETENTION)) {
-    return { ok: false, code: "retention-signature" };
-  }
-  if (keyThumbprint(statement.publicKeyPem) !== decoded.value.thumbprint) {
-    return { ok: false, code: "retention-thumbprint-mismatch" };
-  }
-  if (!sameHash(decoded.value.disclosureHash, sha256Hex(disclosed.value.bytes))) {
-    return { ok: false, code: "retention-record-hash" };
-  }
-  if (decoded.value.retentionUntilMs > disclosedClaims.value.retentionUntilMs) {
-    return { ok: false, code: "retention-until-exceeded" };
-  }
-  const disclosedNames = new Set<string>();
-  for (const row of disclosedClaims.value.claims) {
-    for (const name of row.claims) disclosedNames.add(name);
-  }
-  for (const name of decoded.value.claims) {
-    if (!disclosedNames.has(name)) return { ok: false, code: "retention-claim-undisclosed" };
-  }
-  return { ok: true, claims: decoded.value };
 }

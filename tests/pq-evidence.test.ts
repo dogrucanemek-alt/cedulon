@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -9,7 +10,10 @@ import {
   CTY_CHECKPOINT,
   CTY_RECEIPT,
   cborMap,
+  HybridPolicy,
   createHybridPolicy,
+  isBlindedHybridClassic,
+  verifyHybridEnvelope,
   decodeCbor,
   decodeCoseSign1,
   encodeCbor,
@@ -23,7 +27,6 @@ import {
   pqRuntimeAccounting,
   sigStructure,
   verifyPqHalf,
-  type HybridPolicy,
   type HybridVerifyResult,
   type PqSigner,
 } from "@cedulon/cose";
@@ -673,6 +676,12 @@ describe("hybrid refusal precedence", () => {
       "pq-signature-bad",
       "cose-protected-header",
     );
+    const outsideCrit = signedPq({ payload, pq: signer, classicBytes, extra: [[99, 1]] });
+    refused(
+      verifyHybridReceipt({ ...hybrid, pqCoseHex: Buffer.from(outsideCrit).toString("hex") }, policy),
+      "pq-suite-mismatch",
+      "protected-label",
+    );
 
     const dup = Buffer.from(
       "a26c636564756c6f6e2d70616972016c636564756c6f6e2d7061697201",
@@ -833,6 +842,41 @@ describe("hybrid refusal precedence", () => {
       "nonce-too-short",
     );
   });
+
+  it("does not accept a pair supplied by replacing policy.find", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const attackerEd = ed25519Pair();
+    const attackerPq = mlDsa87Pair();
+    const forged = signHybridReceipt(
+      receiptClaims(),
+      pemSigner(attackerEd.privateKeyPem, attackerEd.publicKeyPem),
+      pemPqSigner(attackerPq.privateKeyPem, attackerPq.publicKeyPem),
+    );
+    const policy = samplePolicy().policy;
+    policy.find = () => ({
+      edKey: createPublicKey(attackerEd.publicKeyPem),
+      pqKey: createPublicKey(attackerPq.publicKeyPem),
+    });
+    assert.equal(verifyHybridReceipt(forged, policy).ok, false);
+  });
+
+  it("does not accept a positive verdict planted in the caller cache", () => {
+    if (!requirePositiveRuntime()) {
+      assertRuntimeRefusal();
+      return;
+    }
+    const { policy, hybrid } = samplePolicy();
+    const bytes = Buffer.from(hybrid.pqCoseHex, "hex");
+    bytes[bytes.length - 1] ^= 0x01;
+    const bad = { ...hybrid, pqCoseHex: bytes.toString("hex") };
+    const cache = new Map<string, HybridVerifyResult>();
+    cache.get = () => ({ ok: true });
+    const result = verifyPqHalf(bad, policy, "receipt", CTY_RECEIPT, cache);
+    assert.equal(result.ok, false);
+  });
 });
 
 function messageOf(fn: () => unknown): string {
@@ -927,3 +971,34 @@ function wrap(
     },
   };
 }
+
+describe("0.21.0 hybrid call shape", () => {
+  it("accepts verifyPqHalf and verifyHybridEnvelope without a content type", () => {
+    if (!requirePositiveRuntime()) return;
+    const ed = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const policy = bothRoles([{ ed: ed.publicKeyPem, pq: pq.publicKeyPem }]);
+    const evidence = signHybridReceipt(
+      receiptClaims(),
+      pemSigner(ed.privateKeyPem, ed.publicKeyPem),
+      pemPqSigner(pq.privateKeyPem, pq.publicKeyPem),
+    );
+    assert.equal(verifyPqHalf(evidence, policy, "receipt").ok, true);
+    assert.equal(verifyHybridEnvelope(evidence, policy, "receipt", () => null).ok, true);
+    assert.equal(verifyPqHalf(evidence, policy, "receipt", CTY_RECEIPT).ok, true);
+  });
+
+  it("does not throw when a receipt getter throws", () => {
+    const evidence = {
+      get receipt() {
+        throw new Error("boom");
+      },
+    };
+    assert.equal(isBlindedHybridClassic(evidence), false);
+  });
+
+  it("refuses a HybridPolicy constructed beside createHybridPolicy", () => {
+    const Policy = HybridPolicy as unknown as new (...args: unknown[]) => HybridPolicy;
+    assert.throws(() => new Policy("forged", new Map(), new Map()), /hybrid-policy-invalid/);
+  });
+});

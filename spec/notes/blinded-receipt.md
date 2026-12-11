@@ -76,9 +76,11 @@ reads it from there. A name that is not an own key of that set,
 including a name inherited from `Object.prototype`, is
 `redactable-structural`. Currency is redactable. When it is hidden, a
 public checkpoint MUST carry `totals: null` inside the signature
-(`redactCheckpointTotals`). A signature that still names a currency is
+(`redactCheckpointTotals`). That includes a currency hidden only on an
+aborted receipt. Any non-null totals, including an empty object, are
 `checkpoint-total-mismatch`, and the totals check still reports
-`disclosure-absent`. Structural claims stay clear: `policyHash`,
+`disclosure-absent`. Hiding only an aborted receipt's amount does not
+skip the numeric total. Structural claims stay clear: `policyHash`,
 `manifestHash`, `noManifest`, `timestampMs`, `nonce`,
 `prevReceiptHash`, `outcome`. Marking one of those redactable is
 `redactable-structural`.
@@ -141,8 +143,17 @@ wrapper. The expected content type is the one the calling API names.
 A blinded presentation unwraps `kcwt` to the issued octets before the
 pair digest, the payload, the kid, and the label check. The classic
 audit still receives the KBT. A twelve-label API presented with an
-issued SD-CWT fails `content-type`. A missing PQ half is
-`pq-signature-missing`.
+issued SD-CWT fails `content-type`. A `kcwt` label on a twelve-label
+receipt does not unwrap: the PQ half and the classic audit classify
+those bytes the same way, and the receipt in the report is the bytes
+whose ML-DSA half verified. A missing PQ half is
+`pq-signature-missing`. `verifyHybridBlindedReceipt` accepts an issued
+SD-CWT with no audience. It accepts a presentation only when the caller
+passes `aud`, and then the holder, audience, and disclosure checks run.
+A presentation with no `aud`, or a holder that did not sign it, is
+`pq-suite-mismatch`. Payer or amount left in the clear by a redactable
+subset is not a twelve-label clear copy. `retainClearCopy: true` still
+throws `blinded-clear-copy` at sign time.
 
 Then the KBT MUST be present, MUST be signed by the key in `cnf`, and
 its `aud` MUST equal the audience the verifier expects. Each disclosure
@@ -182,9 +193,20 @@ A check that needs a claim with no disclosure MUST report
 guarantee conditional. The summary and the result line MUST say
 conditional and MUST name `disclosure-absent` when there is no harder
 finding. That check MUST NOT pass, and the result MUST NOT be balanced.
-A hidden ref MUST NOT be treated as null and MUST NOT be matched. One
-hard unmatched settlement row per such receipt is `disclosure-absent`
-for step 8, and the receipt is not counted unmatched. A hidden `payee`,
+A hidden ref MUST NOT be treated as null and MUST NOT be named as a
+null rail ref. It MAY account for a settlement row only when every
+comparable field fits: amount and currency when those claims are
+disclosed, payee when it is disclosed and the row names a beneficiary,
+and both timestamps inside the window when a boundary was supplied. A
+unique mutual fit is counted matched on both sides and is
+`disclosure-absent` for step 8. A row that fits no such receipt stays a
+hard `settlement-without-receipt` and is counted unmatched; the receipt
+is then counted unmatched and is `disclosure-absent` for step 8. When
+more than one row fits, the report does not pick one: each such row is
+`settlement-without-receipt` and the detail names those refs, sorted,
+so reversing the row order does not change the report. An empty
+settlement list still places the receipt in the unmatched class and
+reports `disclosure-absent` for step 8. A hidden `payee`,
 when a countersignature or a payee pin is in play, is
 `disclosure-absent` for countersign and, when a payee pin was supplied,
 for the payee pin. It is not `countersign-missing`. A hidden amount
@@ -197,9 +219,11 @@ reported. A manifest comparison skips only a consistent absence
 or payee is `disclosure-absent` for step 4, and the fields that are
 still clear are still compared.
 
-When `currency` is hidden, public checkpoint totals are null inside the
+When `currency` is hidden on any receipt in the window, including an
+aborted receipt, public checkpoint totals are null inside the
 signature. The audit still reports `disclosure-absent` for the totals
-check. If the signed totals are not null and still name a currency,
-the audit also reports `checkpoint-total-mismatch`.
+check. Any non-null totals, including an empty object, are also
+`checkpoint-total-mismatch`. Hiding only an aborted receipt's amount
+does not skip the numeric total.
 `checkpoint-totals-redacted` remains the warning it already is for a
 classic redacted total.

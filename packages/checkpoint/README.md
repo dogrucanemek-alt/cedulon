@@ -99,9 +99,12 @@ short. One millisecond under the sum is short.
 `requireRetention: false` and `requireCountAudience: false` ask for nothing.
 A checkpoint without these claims, audited without the new options, produces
 the same report as before. A single audit and a run of consecutive windows
-both apply the rules to every checkpoint in the run. An older verifier ignores
-a further signed label: `verifyCheckpointIgnoringFurtherLabels` checks the
-structural claims and does not read these three.
+both apply the rules to every checkpoint in the run. `verifyCheckpointIgnoringFurtherLabels` checks the seven structural
+claims and does not read these three. A true result attests only
+`epoch`, `startMs`, `endMs`, `receiptCount`, `chainHeadHash`, `totals`,
+and `prevCheckpointHash`. 0.21.0 reads a 0.20.1 seven-field checkpoint.
+0.20.1 compares those seven decoded fields with the entire presented
+JSON, so a later label fails there.
 
 Encoding is deterministic CBOR. The optional labels are omitted when absent,
 and the map is bytewise key order.
@@ -111,7 +114,10 @@ and the map is bytewise key order.
 Two further optional signed claims may sit beside the retention claims.
 They are omitted when absent, they are not encoded as null, and they are
 not redactable. The issuer signature covers them, and so does the pq-hybrid
-half. `verifyCheckpointIgnoringFurtherLabels` does not read them.
+half. `verifyCheckpointIgnoringFurtherLabels` does not read them. A true
+result from that helper is only the seven structural claims.
+`verifiedStructuralClaims` returns those seven fields decoded from the
+signed payload, not the object the caller handed in.
 
 | Claim | Label | Rule |
 | --- | --- | --- |

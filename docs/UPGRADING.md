@@ -20,7 +20,7 @@ name is `retention-check-not-opened`. A later `retentionUntilMs` is
 `retention-until-exceeded`. A claim the disclosure did not disclose is
 `retention-claim-undisclosed`. Those three are refusals, not finding
 codes. The other sign and verify refusals of these records are not
-finding codes either. `findingObjectVersion` stays 1.
+finding codes either. `findingObjectVersion` stays 1. An opening or retention hex longer than the CBOR cap is `cbor-too-large` before the string is scanned. `verifyRecipientRetentionBound` judges a retention statement against disclosure bytes already read once. `anchoredExtractPrepared`, `verifyAnchoredExtractTimeAnchor`, and `timeAnchorCheckpointScanCount` are public and are named here so a caller can find them.
 
 ## Prepared after 0.21.0: an OpenTimestamps anchor for a signed extract
 
@@ -99,7 +99,10 @@ value of them. Signing and decoding refuse `retention-until-invalid`,
 instant below `endMs` can still be signed; the audit reports it.
 Changing a signed claim breaks the signature.
 `verifyCheckpointIgnoringFurtherLabels` still accepts a checkpoint that
-carries the new labels and still checks the structural ones.
+carries the new labels and still checks the structural ones. A true
+result attests only those seven fields. 0.21.0 reads a 0.20.1
+seven-field checkpoint. 0.20.1 does not accept a later label on the
+presented object.
 
 `audit` and `auditWindows` report the claims as follows.
 `retention-before-window-end` is a finding when `retentionUntilMs` is
@@ -124,9 +127,10 @@ raised. Each note names the checkpoint's epoch.
 `otsProofHex`, lowercase hex with the same grammar as `coseHex`. The
 audit does not accept the proof as bytes. `hex-odd`,
 `hex-not-lowercase` and `hex-not-hex` are `presented-object-malformed`
-on `time-anchor`. `requireTimeAnchor` true warns `time-anchor-missing`
+on `time-anchor`. An empty string or a non-text `otsProofHex` is
+`presented-object-malformed` with detail `ots-proof-not-text`. `requireTimeAnchor` true warns `time-anchor-missing`
 for each presented checkpoint that has no proof, names that
-checkpoint's epoch, and leaves the guarantee conditional. The window
+checkpoint's epoch from the signed bytes, and leaves the guarantee conditional. A proof whose verification status is not a full success does not cover the checkpoint. `pending` does not cover. A hard `time-anchor-*` finding leaves the guarantee conditional. The window
 end compared with the block time is the signed `endMs` of the
 checkpoint the proof digest matches. `endMs` on the anchor object does
 not replace that claim. The verifier does not fetch a block header.
@@ -266,7 +270,7 @@ hybrid policy configuration (`HybridPolicyConfig`) as its second argument
 and prepares the policy itself; the prepared `HybridPolicy` is for
 `verifyHybridEnvelope` and the hybrid verify functions. `checkHybridPresentedForm` walks the wrapper. `audit`
 with no policy argument, or with `{ mode: "classic" }`, is the classic
-audit of this tree, including `duplicate-nonce`. `auditWindows` takes no
+audit of this tree, including `duplicate-nonce`. `audit(input, undefined)`, and a wrapper that forwards an explicit `undefined` policy, are `hybrid-policy-invalid`. `auditWindows` takes no
 hybrid policy. The MCP server and the demo CLI call `audit` with one
 argument. The x402 adapter does not call `audit`. The four codes appended after
 `presented-object-malformed`, in that order, are `pq-signature-missing`,

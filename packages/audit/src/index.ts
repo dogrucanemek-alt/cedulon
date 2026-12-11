@@ -25,14 +25,14 @@ import {
   validInclusionProof,
   OTS_FILE_DIGEST_PREFIX,
   OTS_MAX_PROOF_BYTES,
-  anchoredExtractOctets,
+  anchoredExtractPrepared,
   readOtsFileDigest,
   reviewCheckpointRetention,
   verifierOutsideTimingAudience,
   verifyCheckpoint,
   verifyCheckpointTimeAnchor,
   verifyCheckpointUnderPin,
-  verifyExtractTimeAnchor,
+  verifyAnchoredExtractTimeAnchor,
   verifyInclusionEnvelope,
   type CountAudience,
   type InclusionProof,
@@ -85,6 +85,7 @@ import {
 } from "./intentional-throw.ts";
 import {
   runWindows,
+  windowsConditionReason,
   type WindowInput,
   type WindowTimeAnchorNotes,
   type WindowsInput,
@@ -748,7 +749,8 @@ function receiptsOnAuthenticatedChain(
     const raw = byPrev.get(prev) ?? [];
     const unseen = raw.filter((index) => !seen.has(index));
     if (raw.length > 0 && unseen.length === 0) return { records: null, reason: CHAIN_UNNAMED };
-    if (unseen.length !== 1) return unseen.length === 0 ? { records: segment, reason: null } : { records: null, reason: CHAIN_FORK };
+    if (unseen.length === 0) return { records: null, reason: CHAIN_UNNAMED };
+    if (unseen.length !== 1) return { records: null, reason: CHAIN_FORK };
     const index = unseen[0]!;
     const record = receipts[index]!;
     const digest = recordDigest(record, pop);
@@ -1253,8 +1255,10 @@ function classifySettlementMatches(
   const dupeSettlement = pushDuplicateRefsFromGroups(settlementGroups, findings);
   const skip = new Set<string>([...dupeReceipt, ...dupeSettlement]);
 
-  const hiddenRefCount = settled.filter((r) => claimHidden(r, "x402PaymentRef")).length;
-  let hiddenRefLeft = hiddenRefCount;
+  const hiddenReceipts = settled.filter(
+    (r) => claimHidden(r, "x402PaymentRef") && typeof profile.recordRef(r) !== "string",
+  );
+  const hiddenCandidates: Array<{ ref: string; settlement: PresentedRow }> = [];
   const counts: MatchCounts = {
     receipts: {
       aborted: receipts.length - settled.length,
@@ -1264,9 +1268,9 @@ function classifySettlementMatches(
       carried: 0,
       // A settled receipt naming no ref has nothing on the rail side it could
       // pair with; `settled-without-ref` and `receipt-without-settlement` name
-      // it, and the class keeps the identity whole. A hidden ref is not that
-      // receipt: it is absent, not null, and is not counted unmatched.
-      unmatched: settled.length - receiptItems.length - hiddenRefCount,
+      // it, and the class keeps the identity whole. A hidden ref is absent,
+      // not null. It starts outside this count and is placed by the fit below.
+      unmatched: settled.length - receiptItems.length - hiddenReceipts.length,
       repeated: 0,
       unreconciled: 0,
     },
@@ -1378,9 +1382,8 @@ function classifySettlementMatches(
       });
       return;
     }
-    if (hiddenRefLeft > 0) {
-      hiddenRefLeft -= 1;
-      findings.push(disclosureAbsent("step 8 match", ref));
+    if (hiddenReceipts.length > 0) {
+      hiddenCandidates.push({ ref, settlement: s });
       return;
     }
     counts.settlements.unmatched += 1;
@@ -1430,6 +1433,118 @@ function classifySettlementMatches(
       });
     }
   }
+
+  /**
+   * A hidden ref may account for a row only when every comparable field fits.
+   * A unique mutual fit is matched. Anything still fitting more than one side
+   * is named and not chosen. Order of the input rows does not change the result.
+   */
+  function fieldsFit(receipt: PresentedRecord, row: PresentedRow): boolean {
+    if (profile.id !== SPEND_PROFILE.id) return false;
+    const claims = receipt.claims;
+    if (!claimHidden(receipt, "amount")) {
+      const amount = "amount" in claims ? claims.amount : undefined;
+      const rowAmountText = "amount" in row ? row.amount : undefined;
+      if (amount !== rowAmountText) return false;
+    }
+    if (!claimHidden(receipt, "currency")) {
+      const currency = "currency" in claims ? claims.currency : undefined;
+      const rowCurrency = "currency" in row ? row.currency : undefined;
+      if (currency !== rowCurrency) return false;
+    }
+    if (!claimHidden(receipt, "payee") && "beneficiary" in row && typeof row.beneficiary === "string") {
+      const payee = "payee" in claims ? claims.payee : undefined;
+      if (payee !== row.beneficiary) return false;
+    }
+    if (boundary !== undefined) {
+      if (row.timestampMs < boundary.windowStartMs || row.timestampMs >= boundary.windowEndMs) return false;
+      const ts = "timestampMs" in claims ? claims.timestampMs : undefined;
+      if (typeof ts !== "number" || ts < boundary.windowStartMs || ts >= boundary.windowEndMs) return false;
+    }
+    return true;
+  }
+
+  function accountHiddenRefs(): void {
+    const openReceipts = hiddenReceipts.map((receipt, index) => ({ receipt, index }));
+    const assignedReceipts = new Set<number>();
+    const assignedRows = new Set<string>();
+    const pairs: Array<{ receipt: PresentedRecord; row: { ref: string; settlement: PresentedRow } }> = [];
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (const rec of openReceipts) {
+        if (assignedReceipts.has(rec.index)) continue;
+        const fits = hiddenCandidates.filter((row) => !assignedRows.has(row.ref) && fieldsFit(rec.receipt, row.settlement));
+        if (fits.length !== 1) continue;
+        const row = fits[0]!;
+        const fitters = openReceipts.filter(
+          (other) => !assignedReceipts.has(other.index) && fieldsFit(other.receipt, row.settlement),
+        );
+        if (fitters.length !== 1) continue;
+        assignedReceipts.add(rec.index);
+        assignedRows.add(row.ref);
+        pairs.push({ receipt: rec.receipt, row });
+        progressed = true;
+      }
+    }
+    const paired = [...pairs].sort((a, b) => (a.row.ref < b.row.ref ? -1 : a.row.ref > b.row.ref ? 1 : 0));
+    for (const pair of paired) {
+      counts.settlements.matched += 1;
+      counts.receipts.matched += 1;
+      matched.push(pair.row.ref);
+      findings.push(disclosureAbsent("step 8 match", pair.row.ref));
+      if (
+        claimHidden(pair.receipt, "payee") &&
+        "beneficiary" in pair.row.settlement &&
+        typeof pair.row.settlement.beneficiary === "string"
+      ) {
+        findings.push(disclosureAbsent("beneficiary", pair.row.ref));
+      }
+    }
+    const ambiguous = hiddenCandidates
+      .filter((row) => {
+        if (assignedRows.has(row.ref)) return false;
+        return openReceipts.some((rec) => !assignedReceipts.has(rec.index) && fieldsFit(rec.receipt, row.settlement));
+      })
+      .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+    const named = ambiguous.map((row) => row.ref).join(", ");
+    for (const row of ambiguous) {
+      counts.settlements.unmatched += 1;
+      findings.push({
+        code: "settlement-without-receipt",
+        id: row.ref,
+        detail: `settlement refs ${named} fit an undisclosed receipt ref and the report does not pick one`,
+      });
+    }
+    const hard = hiddenCandidates
+      .filter((row) => !assignedRows.has(row.ref) && !ambiguous.some((item) => item.ref === row.ref))
+      .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+    for (const row of hard) {
+      counts.settlements.unmatched += 1;
+      const againstRefusal = refusalRefs.has(row.ref);
+      findings.push({
+        code: (againstRefusal ? profile.codes.rowAgainstRefusal : profile.codes.rowWithoutRecord) as FindingCode,
+        id: row.ref,
+        detail: againstRefusal
+          ? profile.rowAgainstRefusalDetail(row.settlement)
+          : profile.rowWithoutRecordDetail(row.settlement),
+      });
+    }
+    const unassigned = openReceipts
+      .filter((rec) => !assignedReceipts.has(rec.index))
+      .sort((a, b) => {
+        const left = "nonce" in a.receipt.claims ? String(a.receipt.claims.nonce) : "";
+        const right = "nonce" in b.receipt.claims ? String(b.receipt.claims.nonce) : "";
+        return left < right ? -1 : left > right ? 1 : 0;
+      });
+    for (const rec of unassigned) {
+      counts.receipts.unmatched += 1;
+      const id = "nonce" in rec.receipt.claims && typeof rec.receipt.claims.nonce === "string" ? rec.receipt.claims.nonce : "receipt";
+      findings.push(disclosureAbsent("step 8 match", id));
+    }
+  }
+
+  if (hiddenReceipts.length > 0) accountHiddenRefs();
 
   const classifyUnmatchedReceipt = (ref: string, r: PresentedRecord): void => {
     const hidden = withholdReceiptTimes || receiptTimeHidden(r);
@@ -1689,18 +1804,17 @@ export function findCheckpointTotalMismatches(
     let expected: Record<string, string> | undefined;
     const spendsMoney = (record: PresentedRecord): boolean =>
       !("outcome" in record.claims && record.claims.outcome === "aborted");
-    const moneyHidden = inWindow.some(
-      (record) => spendsMoney(record) && (claimHidden(record, "amount") || claimHidden(record, "currency")),
-    );
+    const amountHidden = inWindow.some((record) => spendsMoney(record) && claimHidden(record, "amount"));
+    const currencyHidden = inWindow.some((record) => claimHidden(record, "currency"));
+    const moneyHidden = amountHidden || currencyHidden;
     if (moneyHidden) {
       findings.push(disclosureAbsent("totals", `epoch-${cp.claims.epoch}`));
-      const currencyHidden = inWindow.some((record) => spendsMoney(record) && claimHidden(record, "currency"));
       const signedTotals = cp.claims.totals;
-      if (currencyHidden && signedTotals !== null && Object.keys(signedTotals).length > 0) {
+      if (currencyHidden && signedTotals !== null) {
         findings.push({
           code: "checkpoint-total-mismatch",
           id: `epoch-${cp.claims.epoch}`,
-          detail: `checkpoint epoch ${cp.claims.epoch} totals ${JSON.stringify(signedTotals)} name a currency a receipt has not disclosed`,
+          detail: `checkpoint epoch ${cp.claims.epoch} totals ${JSON.stringify(signedTotals)} are not null while a receipt has not disclosed its currency`,
         });
       }
     } else {
@@ -2573,17 +2687,20 @@ function runHybridAudit(input: unknown, policy: unknown): AuditReport {
 export function audit(input: HybridAuditInput, policy: HybridPolicyConfig): AuditReport;
 export function audit(input: AuditInput, policy?: { mode: "classic" }): AuditReport;
 export function audit(input: AuditInput | HybridAuditInput, policy?: unknown): AuditReport {
-  if (policy !== undefined && !isExactClassicPolicy(policy)) {
-    return withIntentionalThrowScope(() => {
-      try {
-        return runHybridAudit(input, policy);
-      } catch (err) {
-        if (isIntentionalThrow(err)) throw err;
-        return safetyNetReport();
+  const presented = arguments.length >= 2;
+  if (!presented) return auditDetailed(input as AuditInput).report;
+  return withIntentionalThrowScope(() => {
+    try {
+      if (policy === undefined || policy === null || typeof policy !== "object") {
+        return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
       }
-    });
-  }
-  return auditDetailed(input as AuditInput).report;
+      if (isExactClassicPolicy(policy)) return auditDetailed(input as AuditInput).report;
+      return runHybridAudit(input, policy);
+    } catch (err) {
+      if (isIntentionalThrow(err)) throw err;
+      return safetyNetReport();
+    }
+  });
 }
 
 /**
@@ -3908,8 +4025,24 @@ function listTimeAnchors(raw: AuditInput["timeAnchor"]): AuditTimeAnchorInput[] 
 }
 
 function proofHexOf(anchor: AuditTimeAnchorInput): string | undefined {
-  const hex = anchor.otsProofHex;
-  return typeof hex === "string" && hex.length > 0 ? hex : undefined;
+  const proof = anchorProof(anchor);
+  return proof.kind === "text" ? proof.hex : undefined;
+}
+
+/** Absent or an explicit undefined value is no proof. Empty, non-text, or a getter is malformed. */
+function anchorProof(anchor: AuditTimeAnchorInput): { kind: "absent" } | { kind: "malformed" } | { kind: "text"; hex: string } {
+  if (anchor === null || typeof anchor !== "object") return { kind: "malformed" };
+  let desc: PropertyDescriptor | undefined;
+  try {
+    desc = Object.getOwnPropertyDescriptor(anchor, "otsProofHex");
+  } catch {
+    return { kind: "malformed" };
+  }
+  if (desc === undefined) return { kind: "absent" };
+  if (desc.get !== undefined || desc.set !== undefined) return { kind: "malformed" };
+  if (!("value" in desc) || desc.value === undefined) return { kind: "absent" };
+  if (typeof desc.value !== "string" || desc.value.length === 0) return { kind: "malformed" };
+  return { kind: "text", hex: desc.value };
 }
 
 /** Same order as `hexToBytes`: odd length, then uppercase, then a non-hex digit. */
@@ -3931,6 +4064,41 @@ export function timeAnchorVerificationCount(): number {
   return timeAnchorVerifications;
 }
 
+let timeAnchorCheckpointScans = 0;
+
+/**
+ * How many checkpoint slots the time-anchor pass has walked while an anchor
+ * list was present. One per slot, not one per anchor.
+ */
+export function timeAnchorCheckpointScanCount(): number {
+  return timeAnchorCheckpointScans;
+}
+
+function missingAnchorWithoutEpoch(): Finding {
+  return {
+    code: "time-anchor-missing",
+    id: "time-anchor",
+    severity: "warn",
+    detail: NO_TIME_ANCHOR_DETAIL,
+  };
+}
+
+/** Epoch from the COSE bytes. A claims field the caller can rewrite is not the id. */
+function signedEpochOf(cp: SignedCheckpoint): number | null {
+  try {
+    const cose = strictHexBytes(cp.coseHex);
+    if (!cose) return null;
+    return checkpointFromCbor(decodeCoseSign1(cose).payload).epoch;
+  } catch {
+    return null;
+  }
+}
+
+function missingAnchorFor(cp: SignedCheckpoint): Finding {
+  const epoch = signedEpochOf(cp);
+  return epoch === null ? missingAnchorWithoutEpoch() : missingTimeAnchor(epoch);
+}
+
 function missingTimeAnchor(epoch: number): Finding {
   return {
     code: "time-anchor-missing",
@@ -3944,6 +4112,20 @@ const NO_TIME_ANCHOR_DETAIL =
   "no OpenTimestamps proof was supplied, so there is no evidence of when the checkpoint existed that the issuer does not control, and the completeness guarantee is conditional";
 
 type TimeAnchorSlot = { window: number; cp: SignedCheckpoint };
+
+type DigestedCheckpoint = TimeAnchorSlot & { digest: string; signedEndMs: number; signedEpoch: number };
+
+function classifyAnchors(
+  raw: AuditInput["timeAnchor"],
+): Array<{ anchor: AuditTimeAnchorInput; hex: string | null }> {
+  const out: Array<{ anchor: AuditTimeAnchorInput; hex: string | null }> = [];
+  for (const anchor of listTimeAnchors(raw)) {
+    const proof = anchorProof(anchor);
+    if (proof.kind === "absent") continue;
+    out.push({ anchor, hex: proof.kind === "text" ? proof.hex : null });
+  }
+  return out;
+}
 
 /**
  * Absent proof and no `requireTimeAnchor`: no notes.
@@ -3968,7 +4150,7 @@ function collectTimeAnchorNotes(
     for (const finding of warned) warnings.push({ window, finding });
   };
   assertTimeAnchorBound(raw);
-  const anchors = listTimeAnchors(raw).filter((anchor) => proofHexOf(anchor) !== undefined);
+  const anchors = classifyAnchors(raw);
   if (anchors.length === 0) {
     if (requireTimeAnchor !== true) return { findings, warnings };
     if (slots.length === 0) {
@@ -3983,17 +4165,34 @@ function collectTimeAnchorNotes(
       });
       return { findings, warnings };
     }
-    for (const slot of slots) warnings.push({ window: slot.window, finding: missingTimeAnchor(slot.cp.claims.epoch) });
+    for (const slot of slots) warnings.push({ window: slot.window, finding: missingAnchorFor(slot.cp) });
     return { findings, warnings };
   }
 
   const covered = new Set<SignedCheckpoint>();
-  const byDigest = new Map<string, TimeAnchorSlot>();
+  const signedEpochBySlot = new WeakMap<SignedCheckpoint, number>();
+  const byDigest = new Map<string, DigestedCheckpoint>();
+  const peers = new Map<string, DigestedCheckpoint[]>();
   for (const slot of slots) {
+    timeAnchorCheckpointScans += 1;
     const cose = strictHexBytes(slot.cp.coseHex);
     if (!cose) continue;
+    let signedEndMs: number;
+    let signedEpoch: number;
+    try {
+      const decoded = checkpointFromCbor(decodeCoseSign1(cose).payload);
+      signedEndMs = decoded.endMs;
+      signedEpoch = decoded.epoch;
+    } catch {
+      continue;
+    }
     const key = createHash("sha256").update(cose).digest("hex");
-    if (!byDigest.has(key)) byDigest.set(key, slot);
+    const digested: DigestedCheckpoint = { ...slot, digest: key, signedEndMs, signedEpoch };
+    signedEpochBySlot.set(slot.cp, signedEpoch);
+    const group = peers.get(key);
+    if (group) group.push(digested);
+    else peers.set(key, [digested]);
+    if (!byDigest.has(key)) byDigest.set(key, digested);
   }
   const noPresented = (): Finding => ({
     code: "time-anchor-digest-mismatch",
@@ -4012,25 +4211,28 @@ function collectTimeAnchorNotes(
     pushTimeAnchor(result, "time-anchor", found, warned);
     place(null, found, warned);
   };
-  const bind = (slot: TimeAnchorSlot, anchor: AuditTimeAnchorInput, result: TimeAnchorResult) => {
+  const bind = (slot: DigestedCheckpoint, anchor: AuditTimeAnchorInput, result: TimeAnchorResult) => {
     const found: Finding[] = [];
     const warned: Finding[] = [];
-    if (anchor.endMs !== undefined && anchor.endMs !== slot.cp.claims.endMs) {
+    if (anchor.endMs !== undefined && anchor.endMs !== slot.signedEndMs) {
       found.push({
         code: "time-anchor-endms-mismatch",
-        id: `epoch-${slot.cp.claims.epoch}`,
-        detail: `caller endMs ${anchor.endMs} is not the signed checkpoint end ${slot.cp.claims.endMs} for epoch ${slot.cp.claims.epoch}`,
+        id: `epoch-${slot.signedEpoch}`,
+        detail: `caller endMs ${anchor.endMs} is not the signed checkpoint end ${slot.signedEndMs} for epoch ${slot.signedEpoch}`,
       });
     }
-    pushTimeAnchor(result, `epoch-${slot.cp.claims.epoch}`, found, warned);
+    pushTimeAnchor(result, `epoch-${slot.signedEpoch}`, found, warned);
     place(slot.window, found, warned);
-    for (const other of slots) {
-      if (other.cp === slot.cp || other.cp.coseHex === slot.cp.coseHex) covered.add(other.cp);
-    }
+    if (result.status !== "anchored") return;
+    for (const other of peers.get(slot.digest) ?? []) covered.add(other.cp);
   };
-  for (const anchor of anchors) {
-    const hex = proofHexOf(anchor);
-    if (!hex) continue;
+  for (const item of anchors) {
+    const anchor = item.anchor;
+    const hex = item.hex;
+    if (hex === null) {
+      place(null, [{ code: "presented-object-malformed", id: "time-anchor", detail: "ots-proof-not-text" }], []);
+      continue;
+    }
     // The proof's own size bound, before any copy of those bytes.
     if (hex.length > OTS_MAX_PROOF_BYTES * 2) {
       if (slots.length === 0) {
@@ -4069,7 +4271,7 @@ function collectTimeAnchorNotes(
       checkpointCoseBytes: strictHexBytes(slot.cp.coseHex) ?? undefined,
       otsProofBytes: proof,
       pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,
-      endMs: slot.cp.claims.endMs,
+      endMs: slot.signedEndMs,
       maxLagMs: anchor.maxLagMs,
       blockTimeToleranceMs: anchor.blockTimeToleranceMs,
       allowTestNetworkDifficulty: anchor.allowTestNetworkDifficulty,
@@ -4086,7 +4288,13 @@ function collectTimeAnchorNotes(
 
   if (requireTimeAnchor === true) {
     for (const slot of slots) {
-      if (!covered.has(slot.cp)) warnings.push({ window: slot.window, finding: missingTimeAnchor(slot.cp.claims.epoch) });
+      if (!covered.has(slot.cp)) {
+        const epoch = signedEpochBySlot.get(slot.cp);
+        warnings.push({
+          window: slot.window,
+          finding: epoch === undefined ? missingAnchorWithoutEpoch() : missingTimeAnchor(epoch),
+        });
+      }
     }
   }
   return { findings, warnings };
@@ -4198,22 +4406,22 @@ type ExtractAnchorSlot = {
   rail: string;
   windowStartMs: number;
   windowEndMs: number;
+  octets: Uint8Array | null;
 };
 
 function makeExtractSlot(extract: PresentedExtract, window: number, pop: Population): ExtractAnchorSlot {
+  const prepared = anchoredExtractPrepared(extract);
   let account = "";
   let rail = "";
   let windowStartMs = Number.NaN;
-  let windowEndMs = Number.NaN;
+  const windowEndMs = typeof prepared?.windowEndMs === "number" ? prepared.windowEndMs : Number.NaN;
   try {
     const namedAccount = extractAccountId(extract, pop);
     const namedRail = extractRailId(extract, pop);
     if (typeof namedAccount === "string") account = namedAccount;
     if (typeof namedRail === "string") rail = namedRail;
     const start = extract.body?.windowStartMs;
-    const end = extract.body?.windowEndMs;
     if (typeof start === "number") windowStartMs = start;
-    if (typeof end === "number") windowEndMs = end;
   } catch {
     // A body that is not the scoped object has no account, rail or window to read.
   }
@@ -4224,6 +4432,7 @@ function makeExtractSlot(extract: PresentedExtract, window: number, pop: Populat
     rail,
     windowStartMs,
     windowEndMs,
+    octets: prepared?.octets ?? null,
     id: `extract:${account}:${rail}:${windowStartMs}..${windowEndMs}`,
   };
 }
@@ -4270,7 +4479,7 @@ function collectExtractAnchorNotes(
     for (const finding of warned) warnings.push({ window, finding });
   };
   assertExtractAnchorBound(raw);
-  const anchors = listTimeAnchors(raw).filter((anchor) => proofHexOf(anchor) !== undefined);
+  const anchors = classifyAnchors(raw);
   if (anchors.length === 0) {
     if (requireExtractAnchor !== true || slots.length === 0) return { findings, warnings };
     for (const slot of slots) warnings.push({ window: slot.window, finding: missingExtractAnchor(slot) });
@@ -4281,7 +4490,7 @@ function collectExtractAnchorNotes(
   const digestOf = new Map<PresentedExtract, string>();
   const byDigest = new Map<string, ExtractAnchorSlot>();
   for (const slot of slots) {
-    const octets = anchoredExtractOctets(slot.extract);
+    const octets = slot.octets;
     if (!octets) continue;
     const key = createHash("sha256").update(octets).digest("hex");
     digestOf.set(slot.extract, key);
@@ -4325,9 +4534,13 @@ function collectExtractAnchorNotes(
       }
     }
   };
-  for (const anchor of anchors) {
-    const hex = proofHexOf(anchor);
-    if (!hex) continue;
+  for (const item of anchors) {
+    const anchor = item.anchor;
+    const hex = item.hex;
+    if (hex === null) {
+      place(null, [{ code: "presented-object-malformed", id: "time-anchor", detail: "ots-proof-not-text" }], []);
+      continue;
+    }
     if (hex.length > OTS_MAX_PROOF_BYTES * 2) {
       if (slots.length === 0) {
         place(null, [noPresented()], []);
@@ -4361,7 +4574,15 @@ function collectExtractAnchorNotes(
     }
     const proof = hexToBytes(hex);
     timeAnchorVerifications += 1;
-    const result = verifyExtractTimeAnchor(slot.extract, proof, {
+    const result = verifyAnchoredExtractTimeAnchor(
+      slot.octets === null
+        ? null
+        : {
+            octets: slot.octets,
+            windowEndMs: Number.isFinite(slot.windowEndMs) ? slot.windowEndMs : undefined,
+          },
+      proof,
+      {
       pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,
       maxLagMs: anchor.maxLagMs,
       blockTimeToleranceMs: anchor.blockTimeToleranceMs,
@@ -4420,6 +4641,7 @@ function reportGuarantee(warnings: Finding[], hard: Finding[]): AuditReport["gua
   const guaranteeWarnings = warnings.filter((item) => !scopeOnly.has(item.code));
   const doubtedEvidence = hard.some(
     (f) =>
+      f.code.startsWith("time-anchor-") ||
       f.code === "extract-key-mismatch" ||
       f.code === "trust-key-unreadable" ||
       f.code === "extract-scope-mismatch" ||
@@ -5175,11 +5397,33 @@ export function formatAudit(report: AuditReport, _receiptCount?: number): string
   }
 }
 
+/** Warning codes a printed window run must name. They stay out of the JSON summary. */
+function printedWindowReason(report: WindowsReport): string | undefined {
+  const reasons: string[] = [];
+  const named = windowsConditionReason(report.windows);
+  if (named !== undefined) reasons.push(named);
+  const seen = new Set<string>();
+  const add = (code: string) => {
+    if (!code.startsWith("time-anchor-") || seen.has(code)) return;
+    seen.add(code);
+    reasons.push(code);
+  };
+  for (const warning of report.warnings) add(warning.code);
+  for (const finding of report.findings) {
+    if (finding.severity === "warn") add(finding.code);
+  }
+  for (const window of report.windows) {
+    for (const warning of window.warnings) add(warning.code);
+    for (const finding of window.findings) {
+      if (finding.severity === "warn") add(finding.code);
+    }
+  }
+  return reasons.length === 0 ? undefined : reasons.join("; ");
+}
+
 /** Top line of a consecutive-window run. A window whose time checks did not run is conditional. */
 export function formatWindows(report: WindowsReport): string {
-  const reason = report.windows
-    .flatMap((window) => window.checksNotRun ?? [])
-    .find((item) => item.check === "window" || item.check === "decision window, count, totals")?.reason;
+  const reason = printedWindowReason(report);
   const hard = report.findings.length + report.windows.reduce((sum, window) => sum + window.findings.length, 0);
   const lines = [`summary\t${report.summary}`];
   if (report.ok && hard === 0 && reason !== undefined) {

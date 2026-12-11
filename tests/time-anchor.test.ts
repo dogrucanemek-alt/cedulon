@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { AUDIT_MAX_CHECKPOINTS, audit, auditWindows, timeAnchorVerificationCount, type AuditReport } from "@cedulon/audit";
+import { AUDIT_MAX_CHECKPOINTS, audit, auditWindows, formatWindows, timeAnchorVerificationCount, type AuditReport } from "@cedulon/audit";
 import {
   DEFAULT_BLOCK_TIME_TOLERANCE_MS,
   DEFAULT_TIME_ANCHOR_LAG_MS,
@@ -953,6 +953,10 @@ describe("auditWindows time anchor", () => {
     assert.equal(missing.some((item) => item.id === `epoch-${cp0.claims.epoch}`), false);
     const findings = [...report.findings, ...report.windows.flatMap((w) => w.findings)];
     assert.equal(findings.some((item) => item.code === "time-anchor-digest-mismatch"), false);
+    const printed = formatWindows(report);
+    assert.equal(printed.includes("balanced findings=0"), false);
+    assert.equal(printed.includes("time-anchor-missing"), true);
+    assert.equal(report.guarantee, "conditional");
   });
 
   it("an early anchor in window 2 is a finding against the signed endMs", () => {
@@ -1094,5 +1098,130 @@ describe("FAZ-A time anchor fixes", () => {
     const bound = fn.indexOf("OTS_MAX_PROOF_BYTES");
     const copy = fn.indexOf("hexToBytes(");
     assert.ok(bound !== -1 && copy !== -1 && bound < copy, "digest lookup must bound the proof before hexToBytes copies it");
+  });
+
+  it("treats an empty or non-text otsProofHex as a malformed presentation", () => {
+    const { keys, receipts } = chain();
+    const checkpoint = signCheckpoint(
+      buildCheckpointClaims(1, receipts, END_MS, END_MS + 10, null),
+      keys.privateKeyPem,
+      keys.publicKeyPem,
+    );
+    const input = {
+      receipts,
+      checkpoints: [checkpoint],
+      issuerTrust: { publicKeyPem: keys.publicKeyPem },
+    };
+    for (const proof of ["", 1, { hex: "aa" }] as const) {
+      const optional = audit({ ...input, timeAnchor: { otsProofHex: proof as never } });
+      const required = audit({ ...input, timeAnchor: { otsProofHex: proof as never }, requireTimeAnchor: true });
+      for (const report of [optional, required]) {
+        const hit = report.findings.find((finding) => finding.id === "time-anchor" && finding.detail === "ots-proof-not-text");
+        assert.ok(hit, JSON.stringify(report.findings));
+        assert.equal(hit.code, "presented-object-malformed");
+      }
+      assert.equal(
+        required.warnings.some((finding) => finding.code === "time-anchor-missing"),
+        true,
+      );
+    }
+    const absent = audit({ ...input, timeAnchor: {} });
+    assert.equal(absent.findings.some((finding) => finding.detail === "ots-proof-not-text"), false);
+    const spent = spendWindow();
+    const windows = auditWindows({
+      windows: [
+        {
+          receipts: spent.input.receipts ?? [],
+          checkpoints: [spent.checkpoint],
+          extract: spent.input.extract!,
+        },
+      ],
+      trust: spent.input.trust,
+      issuerTrust: spent.input.issuerTrust,
+      timeAnchor: { otsProofHex: "" },
+    });
+    assert.equal(
+      windows.findings.some((finding) => finding.id === "time-anchor" && finding.detail === "ots-proof-not-text"),
+      true,
+    );
+  });
+
+  it("does not cover a checkpoint whose time proof failed", () => {
+    const { input, checkpoint } = spendWindow();
+    const good = anchorOf(checkpoint);
+    const broken = Buffer.from(good.otsProofHex, "hex");
+    broken[broken.length - 1] ^= 0xff;
+    const report = audit({
+      ...input,
+      timeAnchor: { ...good, otsProofHex: broken.toString("hex") },
+      requireTimeAnchor: true,
+    });
+    assert.equal(report.findings.some((finding) => finding.code.startsWith("time-anchor-") && finding.code !== "time-anchor-missing"), true);
+    assert.equal(report.warnings.some((finding) => finding.code === "time-anchor-missing"), true);
+    assert.notEqual(report.guarantee, "unconditional");
+  });
+
+  it("compares the signed checkpoint end and epoch, not the first unsigned copy", () => {
+    const { input, checkpoint } = spendWindow();
+    const honest = anchorOf(checkpoint);
+    const tampered = {
+      ...checkpoint,
+      claims: { ...checkpoint.claims, endMs: 99, epoch: 99 },
+    };
+    const matchedToSigned = audit({
+      ...input,
+      checkpoints: [tampered, checkpoint],
+      timeAnchor: honest,
+    });
+    assert.equal(matchedToSigned.findings.some((finding) => finding.code === "time-anchor-endms-mismatch"), false);
+    const matchedToCaller = audit({
+      ...input,
+      checkpoints: [tampered, checkpoint],
+      timeAnchor: { ...honest, endMs: 99 },
+    });
+    const mismatch = matchedToCaller.findings.find((finding) => finding.code === "time-anchor-endms-mismatch");
+    assert.ok(mismatch, JSON.stringify(matchedToCaller.findings));
+    assert.equal(mismatch.id, `epoch-${checkpoint.claims.epoch}`);
+    assert.notEqual(mismatch.id, "epoch-99");
+  });
+
+  it("scans each checkpoint digest once for the whole anchor list", async () => {
+    const keys = generateReceiptKeys();
+    const made = [0, 1, 2, 3].map((i) => {
+      const receipt = signReceipt(
+        {
+          payer: "p",
+          payee: "q",
+          amount: "1",
+          currency: "USD",
+          policyHash: TEST_HASH,
+          manifestHash: null,
+          noManifest: true,
+          x402PaymentRef: `x402-n${i}`,
+          timestampMs: END_MS + i,
+          nonce: `n${i}`.padEnd(16, "-"),
+          prevReceiptHash: null,
+          outcome: "settled" as const,
+        },
+        keys.privateKeyPem,
+        keys.publicKeyPem,
+      );
+      const checkpoint = signCheckpoint(
+        buildCheckpointClaims(i + 1, [receipt], END_MS + i, END_MS + i + 1, null),
+        keys.privateKeyPem,
+        keys.publicKeyPem,
+      );
+      return { receipt, checkpoint, anchor: anchorOf(checkpoint) };
+    });
+    const mod = (await import("@cedulon/audit")) as { timeAnchorCheckpointScanCount?: () => number };
+    assert.equal(typeof mod.timeAnchorCheckpointScanCount, "function");
+    const before = mod.timeAnchorCheckpointScanCount!();
+    audit({
+      receipts: made.map((item) => item.receipt),
+      checkpoints: made.map((item) => item.checkpoint),
+      issuerTrust: { publicKeyPem: keys.publicKeyPem },
+      timeAnchor: made.map((item) => item.anchor),
+    });
+    assert.equal(mod.timeAnchorCheckpointScanCount!() - before, made.length);
   });
 });

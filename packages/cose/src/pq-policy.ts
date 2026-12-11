@@ -67,25 +67,32 @@ export function ambiguousRoleKid(pairs: readonly DerPair[], across?: readonly De
   return false;
 }
 
+const PINNED = new WeakMap<HybridPolicy, { receipt: Map<string, Prepared>; checkpoint: Map<string, Prepared> }>();
+
+/** Only `createHybridPolicy` holds this. A call beside that function cannot pass it. */
+const POLICY_BRAND = Symbol("cedulon.hybrid-policy");
+
 export class HybridPolicy {
   readonly mode = "hybrid" as const;
   readonly issuerId: string;
   readonly #receipt: Map<string, Prepared>;
   readonly #checkpoint: Map<string, Prepared>;
 
-  private constructor(issuerId: string, receipt: Map<string, Prepared>, checkpoint: Map<string, Prepared>) {
+  private constructor(
+    brand: symbol,
+    issuerId: string,
+    receipt: Map<string, Prepared>,
+    checkpoint: Map<string, Prepared>,
+  ) {
+    if (brand !== POLICY_BRAND) throw new Error("hybrid-policy-invalid");
     this.issuerId = issuerId;
     this.#receipt = receipt;
     this.#checkpoint = checkpoint;
+    PINNED.set(this, { receipt, checkpoint });
   }
 
   find(role: HybridRole, edKid: Uint8Array, pqKid: Uint8Array): { edKey: KeyObject; pqKey: KeyObject } | undefined {
-    const index = role === "receipt" ? this.#receipt : this.#checkpoint;
-    const found = index.get(kidId(edKid, pqKid));
-    if (found === undefined) {
-      return undefined;
-    }
-    return { edKey: found.edKey, pqKey: found.pqKey };
+    return pinnedPair(this, role, edKid, pqKid);
   }
 
   /**
@@ -105,6 +112,34 @@ export class HybridPolicy {
     }
     return out;
   }
+}
+
+/**
+ * True when `createHybridPolicy` built this object. `private constructor` is
+ * erased in JavaScript, so the brand above is what keeps a hand-built
+ * instance out of `PINNED`. A call without that brand throws
+ * `hybrid-policy-invalid` and does not pin.
+ */
+export function isPinnedPolicy(policy: HybridPolicy): boolean {
+  return PINNED.has(policy);
+}
+
+/**
+ * The pair registered in the constructor. Verifiers use this, not `find`,
+ * so replacing `find` on the object does not change the pin.
+ */
+export function pinnedPair(
+  policy: HybridPolicy,
+  role: HybridRole,
+  edKid: Uint8Array,
+  pqKid: Uint8Array,
+): { edKey: KeyObject; pqKey: KeyObject } | undefined {
+  const pinned = PINNED.get(policy);
+  if (pinned === undefined) return undefined;
+  const index = role === "receipt" ? pinned.receipt : pinned.checkpoint;
+  const found = index.get(kidId(edKid, pqKid));
+  if (found === undefined) return undefined;
+  return { edKey: found.edKey, pqKey: found.pqKey };
 }
 
 export type HybridPolicyResult = { ok: true; policy: HybridPolicy } | HybridRefusal;
@@ -178,13 +213,14 @@ export function createHybridPolicy(config: HybridPolicyConfig): HybridPolicyResu
     return checkpointKeys;
   }
   const Policy = HybridPolicy as unknown as new (
+    brand: symbol,
     issuerId: string,
     receipt: Map<string, Prepared>,
     checkpoint: Map<string, Prepared>,
   ) => HybridPolicy;
   return {
     ok: true,
-    policy: new Policy(config.issuerId.slice(), receiptKeys.pairs, checkpointKeys.pairs),
+    policy: new Policy(POLICY_BRAND, config.issuerId.slice(), receiptKeys.pairs, checkpointKeys.pairs),
   };
 }
 

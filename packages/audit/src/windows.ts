@@ -383,7 +383,7 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
   return {
     ok: windows.every((r) => r.ok) && findings.length === 0,
     guarantee: deps.guarantee(warnings, hard),
-    summary: deps.summary(hard, profile.words, profile.codes.rowWithoutRecord, windowsTimeReason(windows)),
+    summary: deps.summary(hard, profile.words, profile.codes.rowWithoutRecord, windowsConditionReason(windows)),
     windows,
     findings,
     warnings: runWarnings,
@@ -391,12 +391,23 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
   };
 }
 
-function windowsTimeReason(windows: AuditReport[]): string | undefined {
+/**
+ * Every checks-not-run reason in the run, plus `disclosure-absent` when a
+ * window warned it. `time-anchor-*` stays off this string: the locked windows
+ * report still says `audit: balanced`, and `formatWindows` names those codes
+ * on its own result line.
+ */
+export function windowsConditionReason(windows: AuditReport[]): string | undefined {
+  const reasons: string[] = [];
+  const seen = new Set<string>();
+  const add = (reason: string | undefined) => {
+    if (reason === undefined || reason.length === 0 || seen.has(reason)) return;
+    seen.add(reason);
+    reasons.push(reason);
+  };
   for (const report of windows) {
-    const hit = report.checksNotRun?.find(
-      (item) => item.check === "window" || item.check === "decision window, count, totals",
-    );
-    if (hit) return hit.reason;
+    for (const item of report.checksNotRun ?? []) add(item.reason);
+    if ((report.warnings ?? []).some((warning) => warning.code === "disclosure-absent")) add("disclosure-absent");
   }
-  return undefined;
+  return reasons.length === 0 ? undefined : reasons.join("; ");
 }

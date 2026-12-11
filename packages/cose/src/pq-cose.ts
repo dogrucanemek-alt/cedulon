@@ -18,11 +18,16 @@ import {
   COSE_HDR_KCWT,
   COSE_HDR_KID,
   CTY_BLINDED_RECEIPT,
+  CTY_CHECKPOINT,
+  CTY_KBT,
+  CTY_RECEIPT,
   COSE_HDR_SD_ALG,
   COSE_HDR_TYP,
+  KBT_TYP,
   SD_ALG_SHA256,
   SD_CWT_TYP,
   decodeCoseSign1,
+  decodeCoseSign1AllowingUnprotected,
   decodeProtectedHeader,
   encodeCoseSign1,
   sigStructure,
@@ -34,7 +39,7 @@ import {
   noteClassicEvidenceVerify,
   notePqEvidenceVerify,
 } from "./pq-probe.ts";
-import { HybridPolicy, type HybridRole } from "./pq-policy.ts";
+import { HybridPolicy, isPinnedPolicy, pinnedPair, type HybridRole } from "./pq-policy.ts";
 import { kidFromDer, parsePublicSpki } from "./pq-spki.ts";
 import { ensureSignProbe, type PqSigner } from "./signer.ts";
 
@@ -145,15 +150,44 @@ type Opened = {
  * object is refused before the runtime probe. Malformed evidence returns a
  * result and does not throw.
  */
+type ClaimsCheck = (payload: Uint8Array, nested: Record<string, unknown>) => HybridVerifyResult | null;
+
+/** The content type 0.21.0 used when the caller did not pass one. */
+export function defaultHybridContentType(role: HybridRole): string {
+  return role === "receipt" ? CTY_RECEIPT : CTY_CHECKPOINT;
+}
+
+/**
+ * `expectedContentType` is optional. 0.21.0 called this with the claims
+ * callback in that position; a string there is the content type, and a
+ * function there is the old call. The default is the 0.21.0 role default.
+ */
 export function verifyHybridEnvelope(
   evidence: unknown,
   policy: HybridPolicy,
   role: HybridRole,
   expectedContentType: string,
-  checkClaims: (payload: Uint8Array, nested: Record<string, unknown>) => HybridVerifyResult | null,
+  checkClaims: ClaimsCheck,
+): HybridVerifyResult;
+export function verifyHybridEnvelope(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  checkClaims: ClaimsCheck,
+): HybridVerifyResult;
+export function verifyHybridEnvelope(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentTypeOrCheck: string | ClaimsCheck,
+  checkClaims?: ClaimsCheck,
 ): HybridVerifyResult {
+  const expectedContentType =
+    typeof expectedContentTypeOrCheck === "string" ? expectedContentTypeOrCheck : defaultHybridContentType(role);
+  const check = typeof expectedContentTypeOrCheck === "function" ? expectedContentTypeOrCheck : checkClaims;
+  if (check === undefined) return fail("pq-suite-mismatch", "content-type");
   try {
-    return verifyHybridInner(evidence, policy, role, expectedContentType, checkClaims);
+    return verifyHybridInner(evidence, policy, role, expectedContentType, check);
   } catch {
     return fail("pq-signature-bad", "pq-verify");
   }
@@ -166,7 +200,7 @@ function verifyHybridInner(
   expectedContentType: string,
   checkClaims: (payload: Uint8Array, nested: Record<string, unknown>) => HybridVerifyResult | null,
 ): HybridVerifyResult {
-  if (!(policy instanceof HybridPolicy)) {
+  if (!(policy instanceof HybridPolicy) || !isPinnedPolicy(policy)) {
     return fail("hybrid-policy-invalid", "policy");
   }
   if (!ensureVerifyProbe()) {
@@ -227,6 +261,36 @@ function policyKey(policy: HybridPolicy): number {
   return key;
 }
 
+/** Keys this module stored. A positive verdict from anywhere else is ignored. */
+const TRUSTED_CACHE_KEYS = new WeakMap<Map<string, HybridVerifyResult>, Set<string>>();
+
+function trustedCacheGet(
+  cache: Map<string, HybridVerifyResult> | undefined,
+  key: string,
+): HybridVerifyResult | undefined {
+  if (cache === undefined) return undefined;
+  const stored = cache.get(key);
+  if (stored === undefined) return undefined;
+  const written = TRUSTED_CACHE_KEYS.get(cache);
+  if (stored.ok === true && (written === undefined || !written.has(key))) return undefined;
+  return stored;
+}
+
+function trustedCacheSet(
+  cache: Map<string, HybridVerifyResult> | undefined,
+  key: string,
+  result: HybridVerifyResult,
+): void {
+  if (cache === undefined) return;
+  cache.set(key, result);
+  let written = TRUSTED_CACHE_KEYS.get(cache);
+  if (written === undefined) {
+    written = new Set<string>();
+    TRUSTED_CACHE_KEYS.set(cache, written);
+  }
+  written.add(key);
+}
+
 export type PqHalfResult =
   | { ok: true; inner: Record<string, unknown> }
   | { ok: false; code: Exclude<HybridVerifyResult, { ok: true }>["code"]; detail: string };
@@ -243,15 +307,36 @@ export type PqHalfResult =
  * COSE hex strings. Those are the bytes and the API argument the verdict
  * depends on beyond the wrapper shape.
  */
+/**
+ * `expectedContentType` is optional. 0.21.0 passed the cache in that
+ * position. A string is the content type; a map is the old cache argument.
+ * The default content type is the 0.21.0 role default.
+ */
+export function verifyPqHalf(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  cache?: Map<string, HybridVerifyResult>,
+): PqHalfResult;
 export function verifyPqHalf(
   evidence: unknown,
   policy: HybridPolicy,
   role: HybridRole,
   expectedContentType: string,
   cache?: Map<string, HybridVerifyResult>,
+): PqHalfResult;
+export function verifyPqHalf(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentTypeOrCache?: string | Map<string, HybridVerifyResult>,
+  cache?: Map<string, HybridVerifyResult>,
 ): PqHalfResult {
+  const expectedContentType =
+    typeof expectedContentTypeOrCache === "string" ? expectedContentTypeOrCache : defaultHybridContentType(role);
+  const resolvedCache = typeof expectedContentTypeOrCache === "string" ? cache : expectedContentTypeOrCache;
   try {
-    return verifyPqHalfInner(evidence, policy, role, expectedContentType, cache);
+    return verifyPqHalfInner(evidence, policy, role, expectedContentType, resolvedCache);
   } catch {
     return { ok: false, code: "pq-signature-bad", detail: "pq-verify" };
   }
@@ -264,7 +349,7 @@ function verifyPqHalfInner(
   expectedContentType: string,
   cache: Map<string, HybridVerifyResult> | undefined,
 ): PqHalfResult {
-  if (!(policy instanceof HybridPolicy)) {
+  if (!(policy instanceof HybridPolicy) || !isPinnedPolicy(policy)) {
     return { ok: false, code: "hybrid-policy-invalid", detail: "policy" };
   }
   if (!ensureVerifyProbe()) {
@@ -285,10 +370,10 @@ function verifyPqHalfInner(
     typeof classicHex === "string" && classicHex.length <= HYBRID_HEX_MAX
       ? `${policyKey(policy)}\u0000${role}\u0000${expectedContentType}\u0000${classicHex}\u0000${wrapped.pqHex}`
       : undefined;
-  let result = key === undefined ? undefined : cache?.get(key);
+  let result = key === undefined ? undefined : trustedCacheGet(cache, key);
   if (result === undefined) {
     result = pqHalfVerdict(wrapped.nested, wrapped.pqHex, role, expectedContentType, policy);
-    if (key !== undefined) cache?.set(key, result);
+    if (key !== undefined) trustedCacheSet(cache, key, result);
   }
   return result.ok ? { ok: true, inner: wrapped.nested } : result;
 }
@@ -324,7 +409,7 @@ function findPair(
   if (!(edKid instanceof Uint8Array) || !(pqKid instanceof Uint8Array)) {
     return { ok: false, result: fail("pq-suite-mismatch", "cose-protected-header") };
   }
-  const pair = policy.find(role, edKid, pqKid);
+  const pair = pinnedPair(policy, role, edKid, pqKid);
   if (pair === undefined) {
     return { ok: false, result: fail("issuer-key-mismatch", "kid") };
   }
@@ -386,46 +471,67 @@ function openWrapper(
   return { ready: true, nested, pqHex };
 }
 
+export type BlindedClassicParse =
+  | { kind: "presentation"; issued: Uint8Array }
+  | { kind: "issued"; issued: Uint8Array }
+  | { kind: "other" };
+
 /**
- * Issued SD-CWT octets inside a KBT. A presentation's `kcwt` holds the
- * issuer's COSE_Sign1; the pair digest and the payload are those octets.
- * Bytes that are already the issued credential are returned as they are.
+ * One classification of classic COSE bytes, shared with the receipt audit.
+ * Either `typ` or the content type naming a KBT unwraps `kcwt`. A bare
+ * `kcwt` on a twelve-label receipt does not unwrap. An issued SD-CWT is
+ * the bytes with an empty unprotected header. Anything else is not a
+ * blinded receipt.
  */
-function issuedBlindedCose(bytes: Uint8Array): Uint8Array {
+export function classifyBlindedClassic(bytes: Uint8Array): BlindedClassicParse {
   try {
-    const msg = decodeCoseSign1(bytes);
+    const msg = decodeCoseSign1AllowingUnprotected(bytes);
     const header = decodeCbor(msg.protectedHeader);
-    if (!isCborMap(header)) return bytes;
-    const kcwt = mapGet(header, COSE_HDR_KCWT);
-    if (!Array.isArray(kcwt) || kcwt.length !== 4) return bytes;
-    if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
-      return bytes;
+    if (!isCborMap(header)) return { kind: "other" };
+    const typ = mapGet(header, COSE_HDR_TYP);
+    const contentType = mapGet(header, COSE_HDR_CONTENT_TYPE);
+    if (typ === KBT_TYP || contentType === CTY_KBT) {
+      const kcwt = mapGet(header, COSE_HDR_KCWT);
+      if (!Array.isArray(kcwt) || kcwt.length !== 4) return { kind: "other" };
+      if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
+        return { kind: "other" };
+      }
+      return { kind: "presentation", issued: encodeCbor([kcwt[0], cborMap([]), kcwt[2], kcwt[3]]) };
     }
-    if (!isCborMap(kcwt[1])) return bytes;
-    return encodeCbor([kcwt[0], cborMap([]), kcwt[2], kcwt[3]]);
+    if (typ === SD_CWT_TYP || contentType === CTY_BLINDED_RECEIPT) {
+      if (msg.unprotected.$map.length === 0) return { kind: "issued", issued: bytes };
+      return {
+        kind: "issued",
+        issued: encodeCbor([msg.protectedHeader, cborMap([]), msg.payload, msg.signature]),
+      };
+    }
+    return { kind: "other" };
   } catch {
-    return bytes;
+    return { kind: "other" };
   }
+}
+
+/** Issued octets of a blinded receipt or a KBT over one; null otherwise. */
+export function classicBlindedIssuedOctets(bytes: Uint8Array): Uint8Array | null {
+  const parsed = classifyBlindedClassic(bytes);
+  return parsed.kind === "other" ? null : parsed.issued;
 }
 
 /**
  * A hybrid receipt whose classic half is an SD-CWT or a KBT over one.
- * The content type the caller asked for decides disclosure; this only
- * distinguishes a blinded spend receipt from a twelve-label receipt.
+ * `receipt` is read once, inside this function's try. A throwing getter
+ * is not a blinded receipt.
  */
 export function isBlindedHybridClassic(evidence: unknown): boolean {
-  if (!isRecord(evidence)) return false;
-  const nested = Object.hasOwn(evidence, "receipt") && isRecord(evidence.receipt) ? evidence.receipt : evidence;
-  const hex = ownData(nested, "coseHex").value;
-  if (typeof hex !== "string" || hex.length === 0 || hex.length > HYBRID_HEX_MAX) return false;
-  const parsed = readHex(hex, "classic-hex-too-long");
-  if (!parsed.ok) return false;
   try {
-    const msg = decodeCoseSign1(parsed.bytes);
-    const header = decodeCbor(msg.protectedHeader);
-    if (!isCborMap(header)) return false;
-    if (mapGet(header, COSE_HDR_CONTENT_TYPE) === CTY_BLINDED_RECEIPT) return true;
-    return mapGet(header, COSE_HDR_KCWT) !== undefined;
+    if (!isRecord(evidence)) return false;
+    const receipt = Object.hasOwn(evidence, "receipt") ? evidence.receipt : undefined;
+    const nested = isRecord(receipt) ? receipt : evidence;
+    const hex = ownData(nested, "coseHex").value;
+    if (typeof hex !== "string" || hex.length === 0 || hex.length > HYBRID_HEX_MAX) return false;
+    const parsed = readHex(hex, "classic-hex-too-long");
+    if (!parsed.ok) return false;
+    return classicBlindedIssuedOctets(parsed.bytes) !== null;
   } catch {
     return false;
   }
@@ -454,8 +560,9 @@ function openHalves(
   if (!classicHex.ok) {
     return { ok: false, result: fail("pq-suite-mismatch", classicHex.detail) };
   }
-  const classicBytes =
-    expectedContentType === CTY_BLINDED_RECEIPT ? issuedBlindedCose(classicHex.bytes) : classicHex.bytes;
+  const parsedBlinded =
+    expectedContentType === CTY_BLINDED_RECEIPT ? classifyBlindedClassic(classicHex.bytes) : { kind: "other" as const };
+  const classicBytes = parsedBlinded.kind === "other" ? classicHex.bytes : parsedBlinded.issued;
   const classic = openCose(classicBytes);
   if (!classic.ok) {
     return { ok: false, result: fail("pq-suite-mismatch", classic.detail) };

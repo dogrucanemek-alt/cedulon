@@ -43,8 +43,11 @@ key that verified.
 An opening with no `disputeId` MUST be refused as `missing-dispute-id`.
 A signer outside those pins MUST be refused as `unpinned-signer`.
 A receipt hash the verifier does not hold MUST be refused as
-`receipt-unheld`. An `opener` that is not the pinned signer's
-thumbprint MUST be refused as `opener-mismatch`. A check name that is
+`receipt-unheld`. An opening or retention hex longer than twice the
+CBOR byte cap MUST be refused as `cbor-too-large` before the hex is
+scanned. A list that is not an array of strings MUST be refused as
+`dispute-shape`, and the verifier MUST NOT throw. An `opener` that is
+not the pinned signer's thumbprint MUST be refused as `opener-mismatch`. A check name that is
 not in the control-field table MUST be refused as `unknown-check`.
 A check name is an own row of that table. `__proto__`, `constructor`
 and `toString` are not rows. They MUST be refused as `unknown-check`
@@ -92,7 +95,14 @@ applies is the refusal.
 
 `payer` is read by the shared receipt payload-equality row
 (`receipt-payload`). `step-8-match` reads `amount`, `currency`, and
-`x402PaymentRef`. A verifier SHOULD treat a check with an empty
+`x402PaymentRef`. `ref-sieve` reads `x402PaymentRef`. `repeated-ref`
+reads `amount`, `currency`, and `x402PaymentRef`.
+`step-8-completeness` reads `x402PaymentRef` only: the amount and
+currency of that check are the reconciliation row, not the receipt.
+A row with an empty claim list is still a row. Its `receiptHash` MUST
+be in the opening and in the held receipts. An empty list MUST NOT
+skip that membership test. Either miss MUST be refused as
+`receipt-unheld`. A verifier SHOULD treat a check with an empty
 redactable set as reading no business claim.
 
 ## Recipient retention statement
@@ -114,8 +124,12 @@ COSE_Sign1 whose content type is
 MUST be refused as `retention-dispute-mismatch`. The thumbprint MUST be
 the disclosure's recipient, and it MUST be the signing key. Otherwise
 the statement MUST be refused as `retention-thumbprint-mismatch`.
-`disclosureHash` MUST be the hash of that disclosure record. Otherwise
-the statement MUST be refused as `retention-record-hash`. A signature
+`disclosureHash` MUST be the hash of that disclosure record. The
+dispute reads the disclosure once, verifies that record, and binds
+the retention statement to those bytes and claims. A later read of
+the same property MUST NOT be used. Otherwise the statement MUST be
+refused as `retention-record-hash` when the hash differs, or as
+`retention-dispute-mismatch` when the dispute id differs. A signature
 that does not verify MUST be refused as `retention-signature`.
 
 When the dispute is handed over without a statement, the verifier MUST

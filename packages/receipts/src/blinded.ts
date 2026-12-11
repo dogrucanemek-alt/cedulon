@@ -21,7 +21,10 @@ import {
   SD_CWT_TYP,
   asMap,
   bytesToHex,
+  classicBlindedIssuedOctets,
+  classifyBlindedClassic,
   cborMap,
+  hexToBytes,
   cborSimple,
   decodeCbor,
   decodeCoseSign1,
@@ -128,28 +131,7 @@ export function sdCwtRedactedClaimHash(disclosureInner: Uint8Array): Uint8Array 
 
 /** Issued octets when `bytes` are a blinded presentation or SD-CWT; otherwise null. */
 export function blindedIssuedOctets(bytes: Uint8Array): Uint8Array | null {
-  try {
-    const msg = decodeCoseSign1AllowingUnprotected(bytes);
-    const header = decodeCbor(msg.protectedHeader);
-    if (!isCborMap(header)) return null;
-    const typ = mapGet(header, COSE_HDR_TYP);
-    const contentType = mapGet(header, COSE_HDR_CONTENT_TYPE);
-    if (typ === KBT_TYP || contentType === CTY_KBT) {
-      const kcwt = mapGet(header, COSE_HDR_KCWT);
-      if (!Array.isArray(kcwt) || kcwt.length !== 4) return null;
-      if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
-        return null;
-      }
-      return encodeCbor([kcwt[0], cborMap([]), kcwt[2], kcwt[3]]);
-    }
-    if (typ === SD_CWT_TYP || contentType === CTY_BLINDED_RECEIPT) {
-      if (msg.unprotected.$map.length === 0) return bytes;
-      return encodeCbor([msg.protectedHeader, cborMap([]), msg.payload, msg.signature]);
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return classicBlindedIssuedOctets(bytes);
 }
 
 function assertText(value: unknown, name: string): void {
@@ -589,8 +571,32 @@ export function signHybridBlindedReceipt(
   return { ...signed, pqCoseHex: bytesToHex(pq) };
 }
 
-export function verifyHybridBlindedReceipt(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
-  return verifyHybridEnvelope(evidence, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
+/** Own data, one read each. An accessor is not a presentation this function will trust twice. */
+function plainEvidence(evidence: unknown): Record<string, unknown> | null {
+  if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) return null;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.getOwnPropertyNames(evidence)) {
+    const desc = Object.getOwnPropertyDescriptor(evidence, key);
+    if (desc === undefined || desc.get !== undefined || !("value" in desc)) return null;
+    out[key] = desc.value;
+  }
+  return out;
+}
+
+/**
+ * Both halves of a blinded receipt. An issued SD-CWT needs no audience.
+ * A presentation is accepted only when `aud` is passed, and then the full
+ * holder, audience, and disclosure checks run. Payer or amount left in the
+ * clear by a redactable subset is not a twelve-label clear copy.
+ */
+export function verifyHybridBlindedReceipt(
+  evidence: unknown,
+  policy: HybridPolicy,
+  aud?: string,
+): HybridVerifyResult {
+  const snap = plainEvidence(evidence);
+  if (snap === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
+  const hybrid = verifyHybridEnvelope(snap, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
     try {
       const map = asMap(decodeCbor(payload));
       if (!isCborMap(mapGet(map, CWT_CNF) as CborVal)) {
@@ -599,12 +605,32 @@ export function verifyHybridBlindedReceipt(evidence: unknown, policy: HybridPoli
       if (typeof mapGet(map, CWT_ISS) !== "string" || typeof mapGet(map, CWT_SUB) !== "string") {
         return { ok: false, code: "pq-suite-mismatch", detail: "iss" };
       }
-      if (mapGet(map, CLAIM.payer) !== undefined || mapGet(map, CLAIM.amount) !== undefined) {
-        return { ok: false, code: "pq-suite-mismatch", detail: "clear-copy" };
-      }
       return null;
     } catch {
       return { ok: false, code: "pq-suite-mismatch", detail: "payload" };
     }
   });
+  if (!hybrid.ok) return hybrid;
+  const nested = snap.receipt;
+  let coseHex: string | null = typeof snap.coseHex === "string" ? snap.coseHex : null;
+  if (coseHex === null && nested !== null && typeof nested === "object") {
+    const desc = Object.getOwnPropertyDescriptor(nested, "coseHex");
+    if (desc !== undefined && desc.get === undefined && "value" in desc && typeof desc.value === "string") {
+      coseHex = desc.value;
+    }
+  }
+  if (coseHex === null) return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex" };
+  let bytes: Uint8Array;
+  try {
+    bytes = hexToBytes(coseHex);
+  } catch {
+    return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex" };
+  }
+  if (classifyBlindedClassic(bytes).kind !== "presentation") return hybrid;
+  if (typeof aud !== "string" || aud.length === 0) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "kbt-aud" };
+  }
+  const full = verifyBlindedReceipt(bytes, { aud, pins: policy.classicIssuerKeys() });
+  if (!full.ok) return { ok: false, code: "pq-suite-mismatch", detail: full.code };
+  return hybrid;
 }

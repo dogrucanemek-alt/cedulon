@@ -877,6 +877,36 @@ describe("hybrid policy precedence", () => {
     assert.equal(extra.ok, false);
     assert.deepEqual(codesOf(extra), ["presented-object-malformed"]);
     assert.equal(extra.findings[0]?.detail, "hybrid-policy-invalid");
+    const explicit = auditClosed(emptyBundle(), undefined);
+    assert.equal(explicit.ok, false);
+    assert.deepEqual(codesOf(explicit), ["presented-object-malformed"]);
+    assert.equal(explicit.findings[0]?.id, "policy");
+    assert.equal(explicit.findings[0]?.detail, "hybrid-policy-invalid");
+    assert.notDeepEqual(explicit, one);
+    const throwing = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("policy-get");
+        },
+        getOwnPropertyDescriptor() {
+          throw new Error("policy-descriptor");
+        },
+        ownKeys() {
+          throw new Error("policy-keys");
+        },
+      },
+    );
+    let threw = false;
+    let trapped: ReturnType<typeof auditClosed> | undefined;
+    try {
+      trapped = audit(emptyBundle(), throwing as never);
+    } catch {
+      threw = true;
+    }
+    assert.equal(threw, false);
+    assert.equal(trapped?.ok, false);
+    assert.equal(trapped?.findings[0]?.code, "presented-object-malformed");
     assert.notDeepEqual(extra, one);
     const inheritedMode = Object.assign(Object.create({ mode: "classic" }), { extra: true });
     const inheritedExtra = Object.assign(Object.create({ extra: true }), { mode: "classic" });

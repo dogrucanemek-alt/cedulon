@@ -74,10 +74,13 @@ export { asSigner, pemPqSigner, pemSigner, setPqProbeFaultForTests, type PqSigne
 export {
   COSE_ALG_ML_DSA_87,
   assertHybridPayloadBound,
+  classicBlindedIssuedOctets,
+  classifyBlindedClassic,
   isBlindedHybridClassic,
   signPqCoseSign1,
   verifyHybridEnvelope,
   verifyPqHalf,
+  type BlindedClassicParse,
   type HybridVerifyResult,
   type PqHalfResult,
 } from "./pq-cose.ts";

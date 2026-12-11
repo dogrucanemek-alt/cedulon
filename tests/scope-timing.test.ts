@@ -2,9 +2,9 @@
  * Scoped identifiers (B4) and timing audience (B6).
  * Accepted cases sit beside the refusals. The base tree has neither claim.
  */
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -49,8 +49,11 @@ import { ed25519Pair, mlDsa87Pair, requirePositiveRuntime } from "./pq-fixtures.
 
 const T0 = 1_700_000_000_000;
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-/** Published 0.21.0 tree. Read only; its dist is the verifier under test. */
-const RELEASED_0210 = "C:\\Users\\emek.dogru\\.cursor\\worktrees\\cedulon\\cedulon-surum-0210";
+/**
+ * Published 0.21.0 verifier, checked in under tests/fixtures so a clean
+ * clone does not need a developer worktree. Its dist is the verifier under test.
+ */
+const RELEASED_0210 = join(root, "tests", "fixtures", "verifier-0.21.0", "node_modules", "@cedulon");
 
 /** Checks that read receipt timestampMs, in control-fields table order. */
 const RECEIPT_TIME_CHECKS = [
@@ -545,14 +548,89 @@ describe("identifierScope", () => {
     assert.equal(quiet.ok, true);
   });
 
+  it("a true seven-field helper attests only the seven structural claims", async () => {
+    const keys = receipts.generateReceiptKeys();
+    const rec = spend(keys);
+    const claims = buildCheckpointClaims(1, [rec], T0, T0 + 10_000, null);
+    const signed = signCheckpoint(
+      { ...claims, retentionUntilMs: T0 + 86_400_000, identifierScope: "interaction", timingAudience: "parties" },
+      keys.privateKeyPem,
+      keys.publicKeyPem,
+    );
+    assert.equal(verifyCheckpointIgnoringFurtherLabels(signed), true);
+    const mod = (await import("@cedulon/checkpoint")) as {
+      verifiedStructuralClaims?: (signed: SignedCheckpoint) => Record<string, unknown> | null;
+    };
+    assert.equal(typeof mod.verifiedStructuralClaims, "function");
+    const structural = mod.verifiedStructuralClaims!(signed);
+    assert.deepEqual(structural === null ? null : Object.keys(structural).sort(), [
+      "chainHeadHash",
+      "endMs",
+      "epoch",
+      "prevCheckpointHash",
+      "receiptCount",
+      "startMs",
+      "totals",
+    ]);
+    assert.equal(structural?.retentionUntilMs, undefined);
+    const tampered = {
+      ...signed,
+      claims: { ...signed.claims, retentionUntilMs: T0 + 1 },
+    };
+    assert.equal(verifyCheckpointIgnoringFurtherLabels(tampered), true);
+    const still = mod.verifiedStructuralClaims!(tampered);
+    assert.equal(still?.endMs, claims.endMs);
+    assert.equal(still?.retentionUntilMs, undefined);
+    const broken = { ...signed, claims: { ...signed.claims, receiptCount: signed.claims.receiptCount + 1 } };
+    assert.equal(mod.verifiedStructuralClaims!(broken), null);
+  });
+
+  it("the 0.21.0 fixture matches its SHA-256 manifest", () => {
+    const fixtureRoot = join(root, "tests", "fixtures", "verifier-0.21.0");
+    const manifestPath = join(fixtureRoot, "SHA256SUMS");
+    const listed = new Map<string, string>();
+    for (const line of readFileSync(manifestPath, "utf8").split(/\r?\n/)) {
+      if (line.length === 0) continue;
+      const hash = line.slice(0, 64);
+      const rel = line.slice(66);
+      assert.equal(/^[0-9a-f]{64}$/.test(hash), true, line);
+      assert.equal(rel.includes(".."), false);
+      listed.set(rel.replaceAll("\\", "/"), hash);
+    }
+    const found: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else if (!path.endsWith("SHA256SUMS")) found.push(path);
+      }
+    };
+    walk(fixtureRoot);
+    const relativePosix = (path: string) => path.slice(fixtureRoot.length + 1).replaceAll("\\", "/");
+    assert.deepEqual(found.map(relativePosix).sort(), [...listed.keys()].sort());
+    for (const path of found) {
+      const rel = relativePosix(path);
+      const hash = createHash("sha256").update(readFileSync(path)).digest("hex");
+      assert.equal(hash, listed.get(rel), rel);
+    }
+  });
+
   it("0.21.0 verifyCheckpoint, verifyCheckpointUnderPin and verifyHybridCheckpoint refuse the new claims", async () => {
-    const oldCheckpoint = (await import(pathToFileURL(join(RELEASED_0210, "packages", "checkpoint", "dist", "index.js")).href)) as {
+    const checkpointEntry = join(RELEASED_0210, "checkpoint", "dist", "index.js");
+    const coseEntry = join(RELEASED_0210, "cose", "dist", "index.js");
+    assert.equal(checkpointEntry.includes("cedulon-surum-0210"), false);
+    assert.equal(coseEntry.includes("cedulon-surum-0210"), false);
+    const fixturePkg = JSON.parse(readFileSync(join(RELEASED_0210, "checkpoint", "package.json"), "utf8")) as {
+      version: string;
+    };
+    assert.equal(fixturePkg.version, "0.21.0");
+    const oldCheckpoint = (await import(pathToFileURL(checkpointEntry).href)) as {
       verifyCheckpoint: typeof verifyCheckpoint;
       verifyCheckpointUnderPin: typeof verifyCheckpointUnderPin;
       verifyCheckpointIgnoringFurtherLabels: typeof verifyCheckpointIgnoringFurtherLabels;
       verifyHybridCheckpoint: typeof verifyHybridCheckpoint;
     };
-    const oldCose = (await import(pathToFileURL(join(RELEASED_0210, "packages", "cose", "dist", "index.js")).href)) as {
+    const oldCose = (await import(pathToFileURL(coseEntry).href)) as {
       createHybridPolicy: typeof createHybridPolicy;
     };
     const keys = receipts.generateReceiptKeys();
@@ -1438,6 +1516,45 @@ describe("notes and finding codes", () => {
     // time may be used: the time checks are reported as not run for the whole audit.
     const wholeAudit = (report.checksNotRun ?? []).filter((item) => item.window === undefined);
     assert.ok(wholeAudit.length > 0, JSON.stringify(report.checksNotRun));
+  });
+
+  it("withholds every receipt time when a middle receipt is missing under a mixed timing audience", () => {
+    const keys = receipts.generateReceiptKeys();
+    const firstReceipt = spend(keys, { nonce: "first-----------", x402PaymentRef: "ref-first" });
+    const middle = spend(keys, {
+      nonce: "middle----------",
+      x402PaymentRef: "ref-middle",
+      timestampMs: T0 + 10_000,
+      prevReceiptHash: receiptHash(firstReceipt),
+    });
+    const later = spend(keys, {
+      nonce: "later-----------",
+      x402PaymentRef: "ref-later",
+      timestampMs: T0 + 20_000,
+      prevReceiptHash: receiptHash(middle),
+    });
+    const open = checkpointFor(keys, [firstReceipt], { timingAudience: "public" });
+    const withheld = checkpointFor(
+      keys,
+      [middle, later],
+      { timingAudience: "auditor" },
+      { start: T0 + 10_000, end: T0 + 30_000, epoch: 2, prev: checkpointHash(open) },
+    );
+    const report = run({
+      keys,
+      receipts: [firstReceipt, later],
+      checkpoints: [open, withheld],
+      rows: [row("ref-first"), row("ref-later", { timestampMs: T0 + 20_000 })],
+      window: { start: T0, end: T0 + 30_000 },
+      verifierRole: "public",
+    });
+    const wholeAudit = (report.checksNotRun ?? []).filter((item) => item.window === undefined);
+    assert.ok(wholeAudit.length > 0, JSON.stringify(report.checksNotRun));
+    assert.equal(wholeAudit.some((item) => item.reason === TIME_REASON), true);
+    assert.equal(
+      (report.checksNotRun ?? []).some((item) => item.reason === "pass"),
+      false,
+    );
   });
 
   it("says conditional on the multi-window summary when a window's time checks did not run", () => {

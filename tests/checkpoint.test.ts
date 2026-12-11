@@ -14,6 +14,7 @@ import {
   findCheckpointChainBreak,
   findEquivocation,
   signCheckpoint,
+  verifiedStructuralClaims,
   verifyCheckpoint,
 } from "@cedulon/checkpoint";
 
@@ -161,5 +162,50 @@ describe("mock transparency service", () => {
     assert.equal(ts.verifyInclusion(a, receipt.coseHex!), true);
     assert.equal(ts.verifyInclusion(b, cp.coseHex!), true);
     assert.equal(b.index, 1);
+  });
+
+  it("returns structural claims decoded from the payload, not the caller's totals array", () => {
+    const rk = generateReceiptKeys();
+    const receipt = signReceipt(sampleClaims("n1"), rk.privateKeyPem, rk.publicKeyPem);
+    const cp = signCheckpoint(buildCheckpointClaims(1, [receipt], 1, 2, null), rk.privateKeyPem, rk.publicKeyPem);
+    const decoded = verifiedStructuralClaims(cp);
+    assert.ok(decoded);
+    assert.notEqual(decoded.totals, cp.claims.totals);
+    assert.deepEqual(decoded.totals, cp.claims.totals);
+    assert.equal(decoded.endMs, cp.claims.endMs);
+    let reads = 0;
+    const callerTotals = ["not-the-payload"];
+    const wrapped = {
+      coseHex: cp.coseHex,
+      publicKeyPem: cp.publicKeyPem,
+      encoding: cp.encoding,
+      get claims() {
+        reads += 1;
+        if (reads >= 3) return { ...cp.claims, endMs: 42, totals: callerTotals };
+        return cp.claims;
+      },
+    };
+    const attacked = verifiedStructuralClaims(wrapped as typeof cp);
+    assert.notEqual(attacked?.endMs, 42);
+    assert.notEqual(attacked?.totals, callerTotals);
+  });
+
+  it("does not verify an attacker signature under the issuer pin when the carried PEM changes", () => {
+    const issuer = generateReceiptKeys();
+    const attacker = generateReceiptKeys();
+    const receipt = signReceipt(sampleClaims("n2"), issuer.privateKeyPem, issuer.publicKeyPem);
+    const claims = buildCheckpointClaims(1, [receipt], 1, 2, null);
+    const forged = signCheckpoint(claims, attacker.privateKeyPem, attacker.publicKeyPem);
+    let reads = 0;
+    const wrapped = {
+      coseHex: forged.coseHex,
+      claims: forged.claims,
+      encoding: forged.encoding,
+      get publicKeyPem() {
+        reads += 1;
+        return reads < 3 ? issuer.publicKeyPem : attacker.publicKeyPem;
+      },
+    };
+    assert.equal(verifyCheckpoint(wrapped as typeof forged, issuer.publicKeyPem), false);
   });
 });
