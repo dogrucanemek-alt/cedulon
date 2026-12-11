@@ -111,7 +111,7 @@ the 0.19.0 and 0.20.0 paragraphs below, were prepared and never published, so
 until 1.8.0 the `latest` launchers on npm were 1.5.0, which depend on
 `^0.18.0`.
 
-Prepared in this tree after the published 0.21.0 packages, and not in
+Prepared in this tree after the published 0.21.1 packages, and not in
 those npm packages: an OpenTimestamps proof may be supplied for a
 presented extract as `extractAnchors`, with `otsProofHex` and
 `requireExtractAnchor`. The proof commits to SHA-256 of the RFC 8785
@@ -127,7 +127,7 @@ tree's `FINDING_CODES` is 99 after `identifierScope`, `timingAudience`,
 the blinded receipt, and the dispute records: `identifier-scope-unstated`,
 `identifier-scope-global`, `timing-audience-exceeded`,
 `disclosure-absent`, `recipient-retention-unstated`, and
-`recipient-claims-exceed-check`. The published 0.21.0 packages still have 93.
+`recipient-claims-exceed-check`. The published 0.21.1 packages still have 93.
 
 `0.20.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `76dffd5`, and it is what an
