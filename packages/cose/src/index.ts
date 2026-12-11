@@ -74,6 +74,7 @@ export { asSigner, pemPqSigner, pemSigner, setPqProbeFaultForTests, type PqSigne
 export {
   COSE_ALG_ML_DSA_87,
   assertHybridPayloadBound,
+  isBlindedHybridClassic,
   signPqCoseSign1,
   verifyHybridEnvelope,
   verifyPqHalf,

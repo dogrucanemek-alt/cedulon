@@ -759,7 +759,9 @@ export function signHybridCheckpoint(
  * `readPresentedJson` before calling this function.
  */
 export function verifyHybridCheckpoint(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
-  return verifyHybridEnvelope(evidence, policy, "checkpoint", (payload, nested) => checkpointClaimsOk(payload, nested));
+  return verifyHybridEnvelope(evidence, policy, "checkpoint", CTY_CHECKPOINT, (payload, nested) =>
+    checkpointClaimsOk(payload, nested),
+  );
 }
 
 function checkpointClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {

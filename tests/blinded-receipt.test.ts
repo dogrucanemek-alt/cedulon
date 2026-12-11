@@ -9,11 +9,14 @@ import { describe, it } from "node:test";
 import { audit, formatAudit, type AuditReport } from "@cedulon/audit";
 import {
   buildCheckpointClaims,
+  checkpointHash,
   redactCheckpointTotals,
   signCheckpoint,
+  signHybridCheckpoint,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
 import {
+  COSE_HDR_TYP,
   CTY_BLINDED_RECEIPT,
   asMap,
   bytesToHex,
@@ -23,9 +26,12 @@ import {
   decodeCoseSign1,
   encodeCbor,
   hexToBytes,
+  isCborSimple,
   pemPqSigner,
   pemSigner,
+  signCoseSign1WithHeader,
   signPqCoseSign1,
+  toSpkiDer,
   type CborVal,
 } from "@cedulon/cose";
 import { generateManifestKeys, manifestHash, signManifest } from "@cedulon/manifest";
@@ -39,6 +45,8 @@ import {
   signReceipt,
   verifyBlindedReceipt,
   verifyHybridBlindedReceipt,
+  verifyHybridReceipt,
+  type BlindedReceipt,
   type SignedReceipt,
   type SpendReceiptClaims,
 } from "@cedulon/receipts";
@@ -108,6 +116,8 @@ function auditOne(opts: {
   redactTotals?: boolean;
   manifest?: ReturnType<typeof signManifest>;
   manifestKey?: string;
+  payeeTrust?: Record<string, string>;
+  clockSkewMs?: number;
 }): AuditReport {
   const rail = generateExtractKeys();
   const built = buildCheckpointClaims(1, [opts.checkpointReceipt], T0, T0 + 10_000, null);
@@ -123,6 +133,7 @@ function auditOne(opts: {
       windowStartMs: T0,
       windowEndMs: T0 + 10_000,
       settlements: opts.rows,
+      ...(opts.clockSkewMs !== undefined ? { clockSkewMs: opts.clockSkewMs } : {}),
     },
     rail.privateKeyPem,
     rail.publicKeyPem,
@@ -142,7 +153,80 @@ function auditOne(opts: {
     presentationAudience: AUD,
     ...(opts.manifest !== undefined ? { manifest: opts.manifest } : {}),
     ...(opts.manifestKey !== undefined ? { manifestTrust: { publicKeyPem: opts.manifestKey } } : {}),
+    ...(opts.payeeTrust !== undefined ? { payeeTrust: opts.payeeTrust } : {}),
   });
+}
+
+const CWT_ISS = 1;
+const CWT_SUB = 2;
+const CWT_AUD = 3;
+const REDACTED_CLAIM_KEYS = 59;
+
+function thumb(prefix: string, pem: string): string {
+  const der = toSpkiDer(pem);
+  if (der === null) throw new Error("thumb");
+  return prefix + createHash("sha256").update(der).digest("hex");
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  return a.length === b.length && Buffer.from(a).equals(Buffer.from(b));
+}
+
+type Entries = Array<[CborVal, CborVal]>;
+
+function payloadEntries(issued: Uint8Array): Entries {
+  const msg = decodeCoseSign1(issued);
+  return asMap(decodeCbor(msg.payload)).$map.map(([label, value]) => [label, value]);
+}
+
+function replaceEntry(entries: Entries, label: CborVal, value: CborVal): Entries {
+  let found = false;
+  const next = entries.map(([key, current]) => {
+    if (key === label) {
+      found = true;
+      return [key, value] as [CborVal, CborVal];
+    }
+    return [key, current] as [CborVal, CborVal];
+  });
+  if (!found) next.push([label, value]);
+  return next;
+}
+
+function digestEntries(entries: Entries): Uint8Array[] {
+  for (const [key, value] of entries) {
+    if (isCborSimple(key) && key.$simple === REDACTED_CLAIM_KEYS && Array.isArray(value)) {
+      return value.filter((item): item is Uint8Array => item instanceof Uint8Array);
+    }
+  }
+  throw new Error("digests");
+}
+
+function setDigests(entries: Entries, digests: CborVal[]): Entries {
+  let found = false;
+  const next = entries.map(([key, value]) => {
+    if (isCborSimple(key) && key.$simple === REDACTED_CLAIM_KEYS) {
+      found = true;
+      return [key, digests] as [CborVal, CborVal];
+    }
+    return [key, value] as [CborVal, CborVal];
+  });
+  if (!found) throw new Error("digests");
+  return next;
+}
+
+function presentResigned(
+  bundle: BlindedReceipt,
+  k: ReturnType<typeof keys>,
+  entries: Entries,
+  disclosures: readonly Uint8Array[],
+): Uint8Array {
+  const msg = decodeCoseSign1(bundle.issued);
+  const issued = signCoseSign1WithHeader(encodeCbor(cborMap(entries)), k.issuerSigner, msg.protectedHeader);
+  return presentBlindedReceipt(issued, disclosures, k.holderSigner, { aud: AUD });
+}
+
+function codeOf(result: ReturnType<typeof verifyBlindedReceipt>): string | null {
+  return result.ok ? null : result.code;
 }
 
 describe("SD-CWT blinded receipt", () => {
@@ -495,5 +579,461 @@ describe("SD-CWT blinded receipt", () => {
     const classic = signReceipt(claims({ x402PaymentRef: "ref-classic" }), issuer.privateKeyPem, issuer.publicKeyPem);
     const direct = createHash("sha256").update(hexToBytes(classic.coseHex!)).digest("hex");
     assert.equal(receiptHash(classic), direct);
+  });
+
+  it("binds iss to the key that verified and sub to the cnf key", () => {
+    const k = keys();
+    const other = ed25519Pair();
+    const signed = signBlindedReceipt(claims(), k.issuerSigner, k.holder.publicKeyPem);
+    const swappedIss = presentResigned(
+      signed,
+      k,
+      replaceEntry(payloadEntries(signed.issued), CWT_ISS, thumb("cedulon:issuer:", other.publicKeyPem)),
+      signed.disclosures,
+    );
+    const cross = verifyBlindedReceipt(swappedIss, { aud: AUD, pins: [k.issuer.publicKeyPem, other.publicKeyPem] });
+    assert.equal(cross.ok, false);
+    assert.equal(codeOf(cross), "issuer-signature");
+
+    const swappedSub = presentResigned(
+      signed,
+      k,
+      replaceEntry(payloadEntries(signed.issued), CWT_SUB, thumb("cedulon:holder:", other.publicKeyPem)),
+      signed.disclosures,
+    );
+    const subject = verifyBlindedReceipt(swappedSub, { aud: AUD, pins: [k.issuer.publicKeyPem] });
+    assert.equal(subject.ok, false);
+    assert.equal(codeOf(subject), "kbt-cnf");
+
+    const honest = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: AUD });
+    assert.equal(verifyBlindedReceipt(honest, { aud: AUD, pins: [other.publicKeyPem, k.issuer.publicKeyPem] }).ok, true);
+  });
+
+  it("enforces an issued aud and refuses a wrong KBT typ when the content type is right", () => {
+    const k = keys();
+    const signed = signBlindedReceipt(claims(), k.issuerSigner, k.holder.publicKeyPem);
+    const restricted = presentResigned(
+      signed,
+      k,
+      replaceEntry(payloadEntries(signed.issued), CWT_AUD, "other-recipient"),
+      signed.disclosures,
+    );
+    const aud = verifyBlindedReceipt(restricted, { aud: AUD, pins: [k.issuer.publicKeyPem] });
+    assert.equal(aud.ok, false);
+    assert.equal(codeOf(aud), "kbt-aud");
+
+    const admitted = presentResigned(
+      signed,
+      k,
+      replaceEntry(payloadEntries(signed.issued), CWT_AUD, AUD),
+      signed.disclosures,
+    );
+    assert.equal(verifyBlindedReceipt(admitted, { aud: AUD, pins: [k.issuer.publicKeyPem] }).ok, true);
+
+    const presented = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: AUD });
+    const outer = decodeCoseSign1(presented);
+    const header = asMap(decodeCbor(outer.protectedHeader));
+    const wrongTyp = signCoseSign1WithHeader(
+      outer.payload,
+      k.holderSigner,
+      encodeCbor(cborMap(header.$map.map(([label, value]) => (label === COSE_HDR_TYP ? [label, 0] : [label, value])) as Entries)),
+    );
+    const typ = verifyBlindedReceipt(wrongTyp, { aud: AUD, pins: [k.issuer.publicKeyPem] });
+    assert.equal(typ.ok, false);
+    assert.equal(codeOf(typ), "missing-kbt");
+  });
+
+  it("checks disclosure shape, signed claim rules, and does not skip an inconsistent manifest", () => {
+    const k = keys();
+    const signed = signBlindedReceipt(claims(), k.issuerSigner, k.holder.publicKeyPem);
+    const amount = signed.disclosures.find((item) => disclosureKey(item) === RECEIPT_CLAIM.amount)!;
+    const decoded = decodeCbor(amount);
+    assert.ok(Array.isArray(decoded));
+    const badSalt = encodeCbor([new Uint8Array(15), decoded[1] as CborVal, decoded[2] as number]);
+    const oldHash = sdCwtRedactedClaimHash(amount);
+    const badHash = sdCwtRedactedClaimHash(badSalt);
+    const entries = payloadEntries(signed.issued);
+    const salted = presentResigned(
+      signed,
+      k,
+      setDigests(
+        entries,
+        digestEntries(entries).map((item) => (sameBytes(item, oldHash) ? badHash : item)),
+      ),
+      signed.disclosures.map((item) => (item === amount ? badSalt : item)),
+    );
+    assert.equal(codeOf(verifyBlindedReceipt(salted, { aud: AUD, pins: [k.issuer.publicKeyPem] })), "disclosure-digest-mismatch");
+
+    const shortDigest = setDigests(payloadEntries(signed.issued), [...digestEntries(payloadEntries(signed.issued)), new Uint8Array(31)]);
+    const listed = presentResigned(signed, k, shortDigest, signed.disclosures);
+    assert.equal(codeOf(verifyBlindedReceipt(listed, { aud: AUD, pins: [k.issuer.publicKeyPem] })), "issuer-signature");
+
+    const collided = presentResigned(
+      signed,
+      k,
+      replaceEntry(payloadEntries(signed.issued), RECEIPT_CLAIM.amount, "1"),
+      signed.disclosures,
+    );
+    assert.equal(codeOf(verifyBlindedReceipt(collided, { aud: AUD, pins: [k.issuer.publicKeyPem] })), "disclosure-structural");
+
+    const badAmount = encodeCbor([decoded[0] as Uint8Array, "01", decoded[2] as number]);
+    const amountHash = sdCwtRedactedClaimHash(badAmount);
+    const amountEntries = payloadEntries(signed.issued);
+    const grammar = presentResigned(
+      signed,
+      k,
+      setDigests(
+        amountEntries,
+        digestEntries(amountEntries).map((item) => (sameBytes(item, oldHash) ? amountHash : item)),
+      ),
+      signed.disclosures.map((item) => (item === amount ? badAmount : item)),
+    );
+    assert.equal(codeOf(verifyBlindedReceipt(grammar, { aud: AUD, pins: [k.issuer.publicKeyPem] })), "issuer-signature");
+
+    const shortNonce = presentResigned(
+      signed,
+      k,
+      replaceEntry(payloadEntries(signed.issued), RECEIPT_CLAIM.nonce, "short"),
+      signed.disclosures,
+    );
+    assert.equal(codeOf(verifyBlindedReceipt(shortNonce, { aud: AUD, pins: [k.issuer.publicKeyPem] })), "issuer-signature");
+
+    const negativeTime = presentResigned(
+      signed,
+      k,
+      replaceEntry(payloadEntries(signed.issued), RECEIPT_CLAIM.timestampMs, -1),
+      signed.disclosures,
+    );
+    assert.equal(codeOf(verifyBlindedReceipt(negativeTime, { aud: AUD, pins: [k.issuer.publicKeyPem] })), "issuer-signature");
+
+    const inconsistent = presentResigned(
+      signed,
+      k,
+      replaceEntry(
+        replaceEntry(payloadEntries(signed.issued), RECEIPT_CLAIM.noManifest, true),
+        RECEIPT_CLAIM.manifestHash,
+        TEST_HASH,
+      ),
+      signed.disclosures,
+    );
+    assert.equal(codeOf(verifyBlindedReceipt(inconsistent, { aud: AUD, pins: [k.issuer.publicKeyPem] })), "issuer-signature");
+
+    const merchant = generateManifestKeys();
+    const manifest = signManifest(
+      {
+        description: "inconsistent terms",
+        amount: "1",
+        currency: "USD",
+        acceptanceCriteriaHash: TEST_HASH,
+        cancelCondition: "none",
+        expiresAtMs: T0 + 10_000,
+        payee: "payee-one",
+      },
+      merchant.privateKeyPem,
+      merchant.publicKeyPem,
+    );
+    const classic = signReceipt(claims({ amount: "1", manifestHash: null, noManifest: true }), k.issuer.privateKeyPem, k.issuer.publicKeyPem);
+    const lying = {
+      ...classic,
+      claims: { ...classic.claims, noManifest: true, manifestHash: manifestHash(manifest), amount: "9" },
+    };
+    const report = audit({
+      receipts: [lying],
+      checkpoints: [],
+      manifest,
+      manifestTrust: { publicKeyPem: merchant.publicKeyPem },
+    });
+    const terms = [...report.findings, ...report.warnings].filter((item) => item.code === "manifest-terms-mismatch");
+    assert.equal(terms.length > 0, true);
+    assert.equal(terms.some((item) => item.detail.includes("amount")), true);
+  });
+
+  it("passes a fully disclosed hybrid blinded receipt through the normal audit", () => {
+    if (!requirePositiveRuntime()) return;
+    const k = keys();
+    const pq = mlDsa87Pair();
+    const pqSigner = pemPqSigner(pq.privateKeyPem, pq.publicKeyPem);
+    const body = claims();
+    const signed = signHybridBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem, pqSigner);
+    const presented = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: AUD });
+    const issuedReceipt = asSigned(signed.issued, k.issuer.publicKeyPem, body);
+    const rail = generateExtractKeys();
+    const anchor = signHybridCheckpoint(
+      buildCheckpointClaims(0, [], T0 - 10_000, T0, null),
+      k.issuerSigner,
+      pqSigner,
+    );
+    const checkpoint = signHybridCheckpoint(
+      buildCheckpointClaims(1, [issuedReceipt], T0, T0 + 10_000, checkpointHash(anchor.checkpoint)),
+      k.issuerSigner,
+      pqSigner,
+    );
+    const extract = signRailExtract(
+      {
+        accountId: "acct-1",
+        railId: "mock-rail",
+        windowStartMs: T0,
+        windowEndMs: T0 + 10_000,
+        settlements: [row("ref-blind-1")],
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+    const policy = {
+      mode: "hybrid" as const,
+      issuerId: "blinded-audit",
+      receiptPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+      checkpointPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+    };
+    const report = audit(
+      {
+        receipts: [
+          {
+            hybrid: 1 as const,
+            receipt: asSigned(presented, k.issuer.publicKeyPem, body),
+            pqCoseHex: signed.pqCoseHex,
+          },
+        ],
+        checkpoints: [checkpoint],
+        anchorCheckpoint: anchor,
+        extract,
+        trust: {
+          publicKeyPem: rail.publicKeyPem,
+          accountId: "acct-1",
+          railId: "mock-rail",
+          windowStartMs: T0,
+          windowEndMs: T0 + 10_000,
+        },
+        presentationAudience: AUD,
+      },
+      policy,
+    );
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+    assert.equal(report.summary, "audit: balanced");
+    assert.equal(report.findings.some((item) => item.code.startsWith("pq-")), false);
+
+    const created = createHybridPolicy(policy);
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const asClassicApi = verifyHybridReceipt(
+      { hybrid: 1 as const, receipt: { coseHex: bytesToHex(signed.issued) }, pqCoseHex: signed.pqCoseHex },
+      created.policy,
+    );
+    assert.equal(asClassicApi.ok, false);
+    if (!asClassicApi.ok) assert.equal(asClassicApi.detail, "content-type");
+  });
+
+  it("keeps a blinded receipt in scope when publicKeyPem is missing or different", () => {
+    const k = keys();
+    const other = ed25519Pair();
+    const body = claims();
+    const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem);
+    const full = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: AUD });
+    const checkpointReceipt = asSigned(signed.issued, k.issuer.publicKeyPem, body);
+    const different = auditOne({
+      issuer: k.issuer,
+      receipt: asSigned(full, other.publicKeyPem, body),
+      checkpointReceipt,
+      rows: [row("ref-blind-1")],
+    });
+    assert.equal(different.ok, true, JSON.stringify(different.findings));
+    assert.equal(different.findings.some((item) => item.code === "issuer-key-mismatch"), false);
+    assert.equal(different.summary, "audit: balanced");
+
+    const carried = asSigned(full, k.issuer.publicKeyPem, body);
+    const missingPem = { ...carried } as Partial<SignedReceipt>;
+    delete missingPem.publicKeyPem;
+    const missing = auditOne({
+      issuer: k.issuer,
+      receipt: missingPem as SignedReceipt,
+      checkpointReceipt,
+      rows: [row("ref-blind-1")],
+    });
+    assert.equal(missing.ok, true, JSON.stringify(missing.findings));
+    assert.equal(missing.findings.some((item) => item.code === "issuer-key-mismatch"), false);
+  });
+
+  it("does not split a hidden payment ref into two unmatched sides, and warns when payee is hidden", () => {
+    const k = keys();
+    const body = claims();
+    const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem);
+    const hiddenRef = signed.disclosures.filter((item) => disclosureKey(item) !== RECEIPT_CLAIM.x402PaymentRef);
+    const refReport = auditOne({
+      issuer: k.issuer,
+      receipt: asSigned(
+        presentBlindedReceipt(signed.issued, hiddenRef, k.holderSigner, { aud: AUD }),
+        k.issuer.publicKeyPem,
+        body,
+      ),
+      checkpointReceipt: asSigned(signed.issued, k.issuer.publicKeyPem, body),
+      rows: [row("ref-blind-1")],
+      clockSkewMs: 0,
+    });
+    assert.equal(refReport.findings.some((item) => item.code === "receipt-without-settlement"), false);
+    assert.equal(refReport.findings.some((item) => item.code === "settlement-without-receipt"), false);
+    assert.equal(
+      refReport.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("step 8 match")),
+      true,
+    );
+    assert.equal(
+      [...refReport.findings, ...refReport.warnings].some((item) => item.detail.includes("null rail ref")),
+      false,
+    );
+    assert.equal(refReport.counts.receipts.unmatched, 0);
+    assert.equal(refReport.counts.settlements.unmatched, 0);
+
+    const payeeKey = ed25519Pair();
+    const hiddenPayee = signed.disclosures.filter((item) => disclosureKey(item) !== RECEIPT_CLAIM.payee);
+    const payeeReport = auditOne({
+      issuer: k.issuer,
+      receipt: asSigned(
+        presentBlindedReceipt(signed.issued, hiddenPayee, k.holderSigner, { aud: AUD }),
+        k.issuer.publicKeyPem,
+        body,
+      ),
+      checkpointReceipt: asSigned(signed.issued, k.issuer.publicKeyPem, body),
+      rows: [row("ref-blind-1")],
+      payeeTrust: { "payee-one": payeeKey.publicKeyPem },
+    });
+    const absent = payeeReport.warnings.filter((item) => item.code === "disclosure-absent").map((item) => item.detail);
+    assert.equal(absent.some((detail) => detail.includes("countersign")), true);
+    assert.equal(absent.some((detail) => detail.includes("payee pin")), true);
+    assert.equal(payeeReport.warnings.some((item) => item.code === "countersign-missing"), false);
+  });
+
+  it("still totals a window when only an aborted amount is hidden, and still checks clear manifest fields", () => {
+    const k = keys();
+    const settledBody = claims();
+    const settled = signBlindedReceipt(settledBody, k.issuerSigner, k.holder.publicKeyPem);
+    const settledIssued = asSigned(settled.issued, k.issuer.publicKeyPem, settledBody);
+    const abortedBody = claims({
+      outcome: "aborted",
+      x402PaymentRef: null,
+      nonce: "n1--------------",
+      prevReceiptHash: receiptHash(settledIssued),
+      timestampMs: T0 + 1,
+      amount: "5",
+    });
+    const aborted = signBlindedReceipt(abortedBody, k.issuerSigner, k.holder.publicKeyPem);
+    const abortedIssued = asSigned(aborted.issued, k.issuer.publicKeyPem, abortedBody);
+    const hiddenAmount = aborted.disclosures.filter((item) => disclosureKey(item) !== RECEIPT_CLAIM.amount);
+    const rail = generateExtractKeys();
+    const checkpoint = signCheckpoint(
+      buildCheckpointClaims(1, [settledIssued, abortedIssued], T0, T0 + 10_000, null, () => ({ USD: "9" })),
+      k.issuer.privateKeyPem,
+      k.issuer.publicKeyPem,
+    );
+    const extract = signRailExtract(
+      {
+        accountId: "acct-1",
+        railId: "mock-rail",
+        windowStartMs: T0,
+        windowEndMs: T0 + 10_000,
+        settlements: [row("ref-blind-1")],
+      },
+      rail.privateKeyPem,
+      rail.publicKeyPem,
+    );
+    const totals = audit({
+      receipts: [
+        asSigned(presentBlindedReceipt(settled.issued, settled.disclosures, k.holderSigner, { aud: AUD }), k.issuer.publicKeyPem, settledBody),
+        asSigned(presentBlindedReceipt(aborted.issued, hiddenAmount, k.holderSigner, { aud: AUD }), k.issuer.publicKeyPem, abortedBody),
+      ],
+      checkpoints: [checkpoint],
+      extract,
+      trust: {
+        publicKeyPem: rail.publicKeyPem,
+        accountId: "acct-1",
+        railId: "mock-rail",
+        windowStartMs: T0,
+        windowEndMs: T0 + 10_000,
+      },
+      issuerTrust: { publicKeyPem: k.issuer.publicKeyPem },
+      presentationAudience: AUD,
+    });
+    assert.equal(totals.findings.some((item) => item.code === "checkpoint-total-mismatch" && item.detail.includes("USD")), true);
+    assert.equal(
+      totals.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("totals")),
+      false,
+    );
+
+    const merchant = generateManifestKeys();
+    const manifest = signManifest(
+      {
+        description: "clear fields stay checked",
+        amount: "1",
+        currency: "USD",
+        acceptanceCriteriaHash: TEST_HASH,
+        cancelCondition: "none",
+        expiresAtMs: T0 - 1,
+        payee: "payee-one",
+      },
+      merchant.privateKeyPem,
+      merchant.publicKeyPem,
+    );
+    const named = claims({ manifestHash: manifestHash(manifest), noManifest: false, amount: "2" });
+    const namedSigned = signBlindedReceipt(named, k.issuerSigner, k.holder.publicKeyPem);
+    const payeeHidden = namedSigned.disclosures.filter((item) => disclosureKey(item) !== RECEIPT_CLAIM.payee);
+    const terms = auditOne({
+      issuer: k.issuer,
+      receipt: asSigned(
+        presentBlindedReceipt(namedSigned.issued, payeeHidden, k.holderSigner, { aud: AUD }),
+        k.issuer.publicKeyPem,
+        named,
+      ),
+      checkpointReceipt: asSigned(namedSigned.issued, k.issuer.publicKeyPem, named),
+      rows: [row("ref-blind-1", { amount: "2" })],
+      manifest,
+      manifestKey: merchant.publicKeyPem,
+    });
+    const mismatch = terms.findings.find((item) => item.code === "manifest-terms-mismatch");
+    assert.ok(mismatch);
+    assert.equal(mismatch.detail.includes("amount"), true);
+    assert.equal(mismatch.detail.includes("expired"), true);
+    assert.equal(terms.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("step 4")), true);
+  });
+
+  it("reports a signed checkpoint total that still names a currency when currency is hidden", () => {
+    const k = keys();
+    const body = claims();
+    const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem);
+    const hiddenCurrency = signed.disclosures.filter((item) => disclosureKey(item) !== RECEIPT_CLAIM.currency);
+    const report = auditOne({
+      issuer: k.issuer,
+      receipt: asSigned(
+        presentBlindedReceipt(signed.issued, hiddenCurrency, k.holderSigner, { aud: AUD }),
+        k.issuer.publicKeyPem,
+        body,
+      ),
+      checkpointReceipt: asSigned(signed.issued, k.issuer.publicKeyPem, body),
+      rows: [row("ref-blind-1")],
+    });
+    const leaked = report.findings.find((item) => item.code === "checkpoint-total-mismatch" && item.detail.includes("USD"));
+    assert.ok(leaked);
+    assert.equal(report.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("totals")), true);
+  });
+
+  it("keeps business fields outside a redactable subset in the clear payload", () => {
+    const k = keys();
+    const body = claims({ payer: "payer-subset", amount: "7", currency: "EUR", x402PaymentRef: "ref-subset" });
+    const signed = signBlindedReceipt(body, k.issuerSigner, k.holder.publicKeyPem, { redactable: ["payee"] });
+    assert.equal(signed.disclosures.length, 1);
+    assert.equal(disclosureKey(signed.disclosures[0]!), RECEIPT_CLAIM.payee);
+    const presented = presentBlindedReceipt(signed.issued, signed.disclosures, k.holderSigner, { aud: AUD });
+    const verified = verifyBlindedReceipt(presented, { aud: AUD, pins: [k.issuer.publicKeyPem] });
+    assert.equal(verified.ok, true);
+    if (!verified.ok) return;
+    assert.equal(verified.gaps.size, 0);
+    for (const field of ["payer", "payee", "amount", "currency", "x402PaymentRef", "outcome"] as const) {
+      assert.deepEqual(verified.claims[field], body[field], field);
+    }
+  });
+
+  it("refuses an inherited redactable name as redactable-structural", () => {
+    const k = keys();
+    assert.throws(
+      () => signBlindedReceipt(claims(), k.issuerSigner, k.holder.publicKeyPem, { redactable: ["toString"] }),
+      { message: "redactable-structural" },
+    );
   });
 });

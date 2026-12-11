@@ -70,12 +70,30 @@ array is invalid (§9 step 2) and is refused as `sd-claims-empty`. When
 nothing is disclosed the parameter is omitted.
 
 Redactable claims are `payer`, `payee`, `amount`, `x402PaymentRef`, and
-`currency`. Currency is redactable. When it is hidden, a public
-checkpoint MUST carry `totals: null` inside the signature
-(`redactCheckpointTotals`). Structural claims stay clear: `policyHash`,
+`currency`. A `redactable` subset redacts only the named fields. Every
+other redactable field stays in the clear payload, and the verifier
+reads it from there. A name that is not an own key of that set,
+including a name inherited from `Object.prototype`, is
+`redactable-structural`. Currency is redactable. When it is hidden, a
+public checkpoint MUST carry `totals: null` inside the signature
+(`redactCheckpointTotals`). A signature that still names a currency is
+`checkpoint-total-mismatch`, and the totals check still reports
+`disclosure-absent`. Structural claims stay clear: `policyHash`,
 `manifestHash`, `noManifest`, `timestampMs`, `nonce`,
 `prevReceiptHash`, `outcome`. Marking one of those redactable is
 `redactable-structural`.
+
+The verifier MUST refuse a disclosure whose salt is not a 16-byte bstr,
+on a claim and on a decoy (`disclosure-digest-mismatch`). Every
+`redacted_claim_keys` item MUST be a 32-byte bstr
+(`issuer-signature`). A claim key that is both disclosed and present in
+the clear payload is `disclosure-structural`. The issued payload MUST
+obey the signer's claim rules: `noManifest` agrees with a missing
+`manifestHash`, time is a non-negative safe integer, the nonce is at
+least 16 UTF-8 bytes, the amount matches the integer grammar, hash
+fields match the hash grammar, and a settled receipt whose ref is
+present is not null. A breach is `issuer-signature`. A hidden ref is
+not present, and is not checked as null.
 
 A receipt whose `x402PaymentRef` contains the clear `nonce` MUST be
 refused as `derivable-ref`. The MCP server's `x402-${nonce}` is that case.
@@ -90,7 +108,12 @@ profile has no issuer certificate in the header (Table 2). `sub` is
 present and clear. `cnf` is confirmation method 1, a COSE_Key for the
 holder's Ed25519 key (kty 1, crv 6, x the 32-byte key). `iss` is
 `cedulon:issuer:` plus the SHA-256 hex of the issuer SPKI. `sub` is
-`cedulon:holder:` plus the SHA-256 hex of the holder SPKI.
+`cedulon:holder:` plus the SHA-256 hex of the holder SPKI. `iss` MUST
+be the thumbprint of the pin that verified the issuer signature, not of
+some other pin in the list. `sub` MUST be the thumbprint of the `cnf`
+key that verified the KBT. An issued `aud`, when present, MUST be the
+expected recipient or a list of strings that contains it. An absent
+issued `aud` is allowed.
 
 A presentation without a key binding token is not allowed (draft §4,
 §8, §8.1). Every presentation MUST be a KBT, including one that
@@ -101,7 +124,9 @@ is an outer untagged COSE_Sign1. Its protected header field `kcwt`
 decoder requires a string content type. The KBT unprotected header is
 empty.
 
-The KBT MUST carry `aud` equal to the recipient. It MUST carry `iat` or
+The KBT protected header MUST carry `typ` 294 and the content type
+`application/kb+cwt` together. Either one alone is `missing-kbt`. The
+KBT MUST carry `aud` equal to the recipient. It MUST carry `iat` or
 `cti`, and MUST NOT carry both. It MUST NOT carry `iss` or `sub`
 (Table 3, §8.1). The draft prefers `iat` when the holder has an accurate
 clock. This profile uses `iat` only when the caller passes one.
@@ -112,7 +137,12 @@ the clock.
 
 The issuer signature MUST be checked first, on the issued octets. Under
 a hybrid policy both halves MUST verify, through the existing pq-hybrid
-wrapper. A missing PQ half is `pq-signature-missing`.
+wrapper. The expected content type is the one the calling API names.
+A blinded presentation unwraps `kcwt` to the issued octets before the
+pair digest, the payload, the kid, and the label check. The classic
+audit still receives the KBT. A twelve-label API presented with an
+issued SD-CWT fails `content-type`. A missing PQ half is
+`pq-signature-missing`.
 
 Then the KBT MUST be present, MUST be signed by the key in `cnf`, and
 its `aud` MUST equal the audience the verifier expects. Each disclosure
@@ -122,18 +152,18 @@ Refusals, by name:
 
 | Name | When |
 | --- | --- |
-| `missing-kbt` | The bytes are not a key binding token |
-| `kbt-aud` | `aud` is not the expected recipient |
-| `kbt-cnf` | The KBT is not signed by the `cnf` key |
+| `missing-kbt` | The bytes are not a key binding token, or `typ` and the content type do not both name a KBT |
+| `kbt-aud` | The KBT `aud`, or an issued `aud`, is not the expected recipient |
+| `kbt-cnf` | The KBT is not signed by the `cnf` key, or `sub` is not that key |
 | `kbt-claims` | The KBT carries `iss` or `sub` |
 | `kbt-time` | `iat` and `cti` are both present or both absent |
 | `sd-claims-empty` | `sd_claims` is present and empty |
-| `disclosure-digest-mismatch` | A disclosure does not hash to a signed digest |
-| `disclosure-structural` | A disclosure names a claim that is not redactable |
+| `disclosure-digest-mismatch` | A disclosure does not hash to a signed digest, or its salt is not a 16-byte bstr |
+| `disclosure-structural` | A disclosure names a claim that is not redactable, or that claim is also in the clear payload |
 | `duplicate-disclosure` | The same disclosure or the same claim key is repeated |
-| `issuer-signature` | The issued octets do not verify under a pinned issuer key |
+| `issuer-signature` | The issued octets do not verify under the pin named by `iss`, a digest is not 32 bytes, or a signed claim breaks the signer's rules |
 | `derivable-ref` | The signer is asked to salt a ref that contains the clear nonce |
-| `redactable-structural` | The signer is asked to redact a structural claim |
+| `redactable-structural` | The signer is asked to redact a structural claim, or a name that is not an own redactable key |
 | `blinded-clear-copy` | The signer is asked to keep a clear twelve-label copy |
 
 `disclosure-absent` is not one of these. It is an audit warning.
@@ -142,20 +172,34 @@ Refusals, by name:
 
 A blinded receipt enters the chain, the window, and the count with no
 disclosure. Those checks key on the issued-octet hash and on
-`timestampMs`, which stays clear. Reconciliation and every other check
-MUST read disclosed values only.
+`timestampMs`, which stays clear. Reconciliation reads a disclosed
+value, or a redactable value the issuer left in the clear payload.
+When the caller supplied issuer pins, those pins are the only issuer
+keys. A missing or different `publicKeyPem` does not drop the receipt.
 
 A check that needs a claim with no disclosure MUST report
 `disclosure-absent` for that check only. The warning leaves the
 guarantee conditional. The summary and the result line MUST say
 conditional and MUST name `disclosure-absent` when there is no harder
 finding. That check MUST NOT pass, and the result MUST NOT be balanced.
-A hidden ref MUST NOT be treated as null. A hidden amount MUST NOT be
-treated as zero and MUST NOT be added into a total. An independent
-finding on the same receipt, such as `beneficiary-mismatch` when `payee`
-is disclosed, MUST still be reported.
+A hidden ref MUST NOT be treated as null and MUST NOT be matched. One
+hard unmatched settlement row per such receipt is `disclosure-absent`
+for step 8, and the receipt is not counted unmatched. A hidden `payee`,
+when a countersignature or a payee pin is in play, is
+`disclosure-absent` for countersign and, when a payee pin was supplied,
+for the payee pin. It is not `countersign-missing`. A hidden amount
+MUST NOT be treated as zero and MUST NOT be added into a total. An
+aborted receipt is already outside the total, so hiding its amount does
+not skip the window total. An independent finding on the same receipt,
+such as `beneficiary-mismatch` when `payee` is disclosed, MUST still be
+reported. A manifest comparison skips only a consistent absence
+(`noManifest` true and `manifestHash` null). A hidden amount, currency,
+or payee is `disclosure-absent` for step 4, and the fields that are
+still clear are still compared.
 
 When `currency` is hidden, public checkpoint totals are null inside the
 signature. The audit still reports `disclosure-absent` for the totals
-check. `checkpoint-totals-redacted` remains the warning it already is
-for a classic redacted total.
+check. If the signed totals are not null and still name a currency,
+the audit also reports `checkpoint-total-mismatch`.
+`checkpoint-totals-redacted` remains the warning it already is for a
+classic redacted total.

@@ -821,7 +821,7 @@ function sealDisclosure(claims: DisclosureClaims, signer: Signer, pqSigner: PqSi
     checkpointPairs: [{ ed25519Spki: signer.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem }],
   });
   if (!created.ok) throw new Error(created.code);
-  const verified = verifyHybridEnvelope(record, created.policy, "receipt", disclosurePayloadOk);
+  const verified = verifyHybridEnvelope(record, created.policy, "receipt", CTY_DISCLOSURE_RECORD, disclosurePayloadOk);
   if (!verified.ok) throw new Error("pq-signer-failed");
   return record;
 }
@@ -877,7 +877,7 @@ export function verifyDisclosureRecord(
   pins: DisputeRoots,
   heldReceiptHashes: readonly string[],
 ): DisclosureVerifyResult {
-  const hybrid = verifyHybridEnvelope(record, policy, "receipt", disclosurePayloadOk);
+  const hybrid = verifyHybridEnvelope(record, policy, "receipt", CTY_DISCLOSURE_RECORD, disclosurePayloadOk);
   if (!hybrid.ok) return { ok: false, code: hybrid.code };
   const opened = readPayload(record.receipt.coseHex, CTY_DISCLOSURE_RECORD);
   if (!opened.ok) return opened;

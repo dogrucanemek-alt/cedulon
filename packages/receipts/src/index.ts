@@ -710,7 +710,9 @@ export function signHybridReceipt(
  * `readPresentedJson` before calling this function.
  */
 export function verifyHybridReceipt(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
-  return verifyHybridEnvelope(evidence, policy, "receipt", (payload, nested) => receiptClaimsOk(payload, nested));
+  return verifyHybridEnvelope(evidence, policy, "receipt", CTY_RECEIPT, (payload, nested) =>
+    receiptClaimsOk(payload, nested),
+  );
 }
 
 function receiptClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {

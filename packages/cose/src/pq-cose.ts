@@ -15,11 +15,9 @@ import {
   COSE_ALG_ED25519,
   COSE_HDR_ALG,
   COSE_HDR_CONTENT_TYPE,
+  COSE_HDR_KCWT,
   COSE_HDR_KID,
   CTY_BLINDED_RECEIPT,
-  CTY_CHECKPOINT,
-  CTY_DISCLOSURE_RECORD,
-  CTY_RECEIPT,
   COSE_HDR_SD_ALG,
   COSE_HDR_TYP,
   SD_ALG_SHA256,
@@ -151,10 +149,11 @@ export function verifyHybridEnvelope(
   evidence: unknown,
   policy: HybridPolicy,
   role: HybridRole,
+  expectedContentType: string,
   checkClaims: (payload: Uint8Array, nested: Record<string, unknown>) => HybridVerifyResult | null,
 ): HybridVerifyResult {
   try {
-    return verifyHybridInner(evidence, policy, role, checkClaims);
+    return verifyHybridInner(evidence, policy, role, expectedContentType, checkClaims);
   } catch {
     return fail("pq-signature-bad", "pq-verify");
   }
@@ -164,6 +163,7 @@ function verifyHybridInner(
   evidence: unknown,
   policy: HybridPolicy,
   role: HybridRole,
+  expectedContentType: string,
   checkClaims: (payload: Uint8Array, nested: Record<string, unknown>) => HybridVerifyResult | null,
 ): HybridVerifyResult {
   if (!(policy instanceof HybridPolicy)) {
@@ -176,7 +176,7 @@ function verifyHybridInner(
   if (!wrapped.ready) {
     return wrapped.result;
   }
-  const opened = openHalves(wrapped.nested, wrapped.pqHex, role);
+  const opened = openHalves(wrapped.nested, wrapped.pqHex, expectedContentType);
   if (!opened.ok) {
     return opened.result;
   }
@@ -239,17 +239,19 @@ export type PqHalfResult =
  * signature copy are the classic verifier's questions and are not asked here.
  * A caller that accepts the result hands `inner` to the classic verifier.
  *
- * `cache` keys the verdict by role and the two COSE hex strings, which are
- * all the bytes the verdict depends on beyond the wrapper shape.
+ * `cache` keys the verdict by role, the expected content type, and the two
+ * COSE hex strings. Those are the bytes and the API argument the verdict
+ * depends on beyond the wrapper shape.
  */
 export function verifyPqHalf(
   evidence: unknown,
   policy: HybridPolicy,
   role: HybridRole,
+  expectedContentType: string,
   cache?: Map<string, HybridVerifyResult>,
 ): PqHalfResult {
   try {
-    return verifyPqHalfInner(evidence, policy, role, cache);
+    return verifyPqHalfInner(evidence, policy, role, expectedContentType, cache);
   } catch {
     return { ok: false, code: "pq-signature-bad", detail: "pq-verify" };
   }
@@ -259,6 +261,7 @@ function verifyPqHalfInner(
   evidence: unknown,
   policy: HybridPolicy,
   role: HybridRole,
+  expectedContentType: string,
   cache: Map<string, HybridVerifyResult> | undefined,
 ): PqHalfResult {
   if (!(policy instanceof HybridPolicy)) {
@@ -280,11 +283,11 @@ function verifyPqHalfInner(
   // shared across policies never hands one policy's verdict to another.
   const key =
     typeof classicHex === "string" && classicHex.length <= HYBRID_HEX_MAX
-      ? `${policyKey(policy)}\u0000${role}\u0000${classicHex}\u0000${wrapped.pqHex}`
+      ? `${policyKey(policy)}\u0000${role}\u0000${expectedContentType}\u0000${classicHex}\u0000${wrapped.pqHex}`
       : undefined;
   let result = key === undefined ? undefined : cache?.get(key);
   if (result === undefined) {
-    result = pqHalfVerdict(wrapped.nested, wrapped.pqHex, role, policy);
+    result = pqHalfVerdict(wrapped.nested, wrapped.pqHex, role, expectedContentType, policy);
     if (key !== undefined) cache?.set(key, result);
   }
   return result.ok ? { ok: true, inner: wrapped.nested } : result;
@@ -294,9 +297,10 @@ function pqHalfVerdict(
   nested: Record<string, unknown>,
   pqHex: string,
   role: HybridRole,
+  expectedContentType: string,
   policy: HybridPolicy,
 ): HybridVerifyResult {
-  const opened = openHalves(nested, pqHex, role);
+  const opened = openHalves(nested, pqHex, expectedContentType);
   if (!opened.ok) {
     return opened.result;
   }
@@ -382,10 +386,55 @@ function openWrapper(
   return { ready: true, nested, pqHex };
 }
 
+/**
+ * Issued SD-CWT octets inside a KBT. A presentation's `kcwt` holds the
+ * issuer's COSE_Sign1; the pair digest and the payload are those octets.
+ * Bytes that are already the issued credential are returned as they are.
+ */
+function issuedBlindedCose(bytes: Uint8Array): Uint8Array {
+  try {
+    const msg = decodeCoseSign1(bytes);
+    const header = decodeCbor(msg.protectedHeader);
+    if (!isCborMap(header)) return bytes;
+    const kcwt = mapGet(header, COSE_HDR_KCWT);
+    if (!Array.isArray(kcwt) || kcwt.length !== 4) return bytes;
+    if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
+      return bytes;
+    }
+    if (!isCborMap(kcwt[1])) return bytes;
+    return encodeCbor([kcwt[0], cborMap([]), kcwt[2], kcwt[3]]);
+  } catch {
+    return bytes;
+  }
+}
+
+/**
+ * A hybrid receipt whose classic half is an SD-CWT or a KBT over one.
+ * The content type the caller asked for decides disclosure; this only
+ * distinguishes a blinded spend receipt from a twelve-label receipt.
+ */
+export function isBlindedHybridClassic(evidence: unknown): boolean {
+  if (!isRecord(evidence)) return false;
+  const nested = Object.hasOwn(evidence, "receipt") && isRecord(evidence.receipt) ? evidence.receipt : evidence;
+  const hex = ownData(nested, "coseHex").value;
+  if (typeof hex !== "string" || hex.length === 0 || hex.length > HYBRID_HEX_MAX) return false;
+  const parsed = readHex(hex, "classic-hex-too-long");
+  if (!parsed.ok) return false;
+  try {
+    const msg = decodeCoseSign1(parsed.bytes);
+    const header = decodeCbor(msg.protectedHeader);
+    if (!isCborMap(header)) return false;
+    if (mapGet(header, COSE_HDR_CONTENT_TYPE) === CTY_BLINDED_RECEIPT) return true;
+    return mapGet(header, COSE_HDR_KCWT) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 function openHalves(
   nested: Record<string, unknown>,
   pqHex: string,
-  role: HybridRole,
+  expectedContentType: string,
 ): { ok: true; value: Opened } | { ok: false; result: HybridVerifyResult } {
   // PQ length is a property of the wrapper string. It is decided before the classic
   // envelope is read, scanned, or decoded.
@@ -405,7 +454,9 @@ function openHalves(
   if (!classicHex.ok) {
     return { ok: false, result: fail("pq-suite-mismatch", classicHex.detail) };
   }
-  const classic = openCose(classicHex.bytes);
+  const classicBytes =
+    expectedContentType === CTY_BLINDED_RECEIPT ? issuedBlindedCose(classicHex.bytes) : classicHex.bytes;
+  const classic = openCose(classicBytes);
   if (!classic.ok) {
     return { ok: false, result: fail("pq-suite-mismatch", classic.detail) };
   }
@@ -422,8 +473,8 @@ function openHalves(
     pq.header,
     classic.msg.payload,
     pq.msg.payload,
-    classicHex.bytes,
-    role,
+    classicBytes,
+    expectedContentType,
   );
   if (profile !== null) {
     return { ok: false, result: fail("pq-suite-mismatch", profile) };
@@ -465,7 +516,7 @@ function profileProblem(
   classicPayload: Uint8Array,
   pqPayload: Uint8Array,
   classicBytes: Uint8Array,
-  role: HybridRole,
+  expectedContentType: string,
 ): string | null {
   const labels = labelProblem(classicHeader, false) ?? labelProblem(pqHeader, true);
   if (labels !== null) {
@@ -478,19 +529,11 @@ function profileProblem(
     return "pq-alg";
   }
   const classicCt = mapGet(classicHeader, COSE_HDR_CONTENT_TYPE);
-  const expected =
-    role === "receipt"
-      ? classicCt === CTY_BLINDED_RECEIPT
-        ? CTY_BLINDED_RECEIPT
-        : classicCt === CTY_DISCLOSURE_RECORD
-          ? CTY_DISCLOSURE_RECORD
-          : CTY_RECEIPT
-      : CTY_CHECKPOINT;
-  if (classicCt !== expected || mapGet(pqHeader, COSE_HDR_CONTENT_TYPE) !== expected) {
+  if (classicCt !== expectedContentType || mapGet(pqHeader, COSE_HDR_CONTENT_TYPE) !== expectedContentType) {
     return "content-type";
   }
   if (
-    expected === CTY_BLINDED_RECEIPT &&
+    expectedContentType === CTY_BLINDED_RECEIPT &&
     (mapGet(classicHeader, COSE_HDR_TYP) !== SD_CWT_TYP || mapGet(classicHeader, COSE_HDR_SD_ALG) !== SD_ALG_SHA256)
   ) {
     return "protected-label";

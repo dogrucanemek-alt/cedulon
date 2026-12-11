@@ -193,7 +193,7 @@ function assertNotDerivable(claims: BlindedSpendClaims): void {
 function selectedRedactable(options: BlindedSignOptions | undefined): string[] {
   const names = options?.redactable ?? Object.keys(REDACTABLE);
   for (const name of names) {
-    if (REDACTABLE[name] === undefined) throw new Error("redactable-structural");
+    if (!Object.hasOwn(REDACTABLE, name)) throw new Error("redactable-structural");
   }
   return [...names];
 }
@@ -213,6 +213,14 @@ function identity(prefix: string, pem: string): string {
   const der = toSpkiDer(pem);
   if (der === null) throw new Error("cnf-key");
   return prefix + createHash("sha256").update(der).digest("hex");
+}
+
+/** An issued `aud` may be absent, one recipient, or a list of recipients. */
+function audienceAdmits(aud: CborVal | undefined, expected: string): boolean {
+  if (aud === undefined) return true;
+  if (typeof aud === "string") return aud === expected;
+  if (Array.isArray(aud) && aud.every((item) => typeof item === "string")) return aud.includes(expected);
+  return false;
 }
 
 function holderCoseKey(pem: string): CborMap {
@@ -286,8 +294,15 @@ export function signBlindedReceipt(
     digests.push(sdCwtRedactedClaimHash(inner));
   }
   digests.sort((a, b) => Buffer.compare(a, b));
+  const selected = new Set(redactable);
+  const clearBusiness: Array<[CborVal, CborVal]> = [];
+  for (const name of Object.keys(REDACTABLE)) {
+    if (selected.has(name)) continue;
+    clearBusiness.push([REDACTABLE[name]!, claims[name as keyof BlindedSpendClaims] as CborVal]);
+  }
   const payload = encodeCbor(
     cborMap([
+      ...clearBusiness,
       [CLAIM.policyHash, claims.policyHash],
       [CLAIM.manifestHash, claims.manifestHash],
       [CLAIM.noManifest, claims.noManifest],
@@ -374,7 +389,7 @@ export function verifyBlindedReceipt(
   if (outerHeader === null) return { ok: false, code: "missing-kbt" };
   const typ = mapGet(outerHeader, COSE_HDR_TYP);
   const contentType = mapGet(outerHeader, COSE_HDR_CONTENT_TYPE);
-  if (typ !== KBT_TYP && contentType !== CTY_KBT) return { ok: false, code: "missing-kbt" };
+  if (typ !== KBT_TYP || contentType !== CTY_KBT) return { ok: false, code: "missing-kbt" };
   const kcwt = mapGet(outerHeader, COSE_HDR_KCWT);
   if (!Array.isArray(kcwt) || kcwt.length !== 4) return { ok: false, code: "missing-kbt" };
   if (!(kcwt[0] instanceof Uint8Array) || !(kcwt[2] instanceof Uint8Array) || !(kcwt[3] instanceof Uint8Array)) {
@@ -382,14 +397,18 @@ export function verifyBlindedReceipt(
   }
   if (!isCborMap(kcwt[1])) return { ok: false, code: "missing-kbt" };
   const issued = encodeCbor([kcwt[0], cborMap([]), kcwt[2], kcwt[3]]);
-  const pinOk = opts.pins.some((pin) => {
+  let verifyingPin: string | undefined;
+  for (const pin of opts.pins) {
     try {
-      return verifyCoseSign1(issued, pin, CTY_BLINDED_RECEIPT);
+      if (verifyCoseSign1(issued, pin, CTY_BLINDED_RECEIPT)) {
+        verifyingPin = pin;
+        break;
+      }
     } catch {
-      return false;
+      // A pin that cannot verify is not the issuer of these octets.
     }
-  });
-  if (!pinOk) return { ok: false, code: "issuer-signature" };
+  }
+  if (verifyingPin === undefined) return { ok: false, code: "issuer-signature" };
 
   let payload: CborMap;
   try {
@@ -409,14 +428,14 @@ export function verifyBlindedReceipt(
   const iss = claimValue(payload, CWT_ISS);
   const sub = claimValue(payload, CWT_SUB);
   if (typeof iss !== "string" || typeof sub !== "string") return { ok: false, code: "issuer-signature" };
-  const issMatches = opts.pins.some((pin) => {
-    try {
-      return identity("cedulon:issuer:", pin) === iss;
-    } catch {
-      return false;
-    }
-  });
-  if (!issMatches) return { ok: false, code: "issuer-signature" };
+  let issuerThumb: string;
+  try {
+    issuerThumb = identity("cedulon:issuer:", verifyingPin);
+  } catch {
+    return { ok: false, code: "issuer-signature" };
+  }
+  if (iss !== issuerThumb) return { ok: false, code: "issuer-signature" };
+  if (!audienceAdmits(claimValue(payload, CWT_AUD), opts.aud)) return { ok: false, code: "kbt-aud" };
 
   let kbtPayload: CborMap;
   try {
@@ -441,9 +460,19 @@ export function verifyBlindedReceipt(
   if (holderPem === null || !verifyCoseSign1(presentation, holderPem, CTY_KBT)) {
     return { ok: false, code: "kbt-cnf" };
   }
+  let holderThumb: string;
+  try {
+    holderThumb = identity("cedulon:holder:", holderPem);
+  } catch {
+    return { ok: false, code: "kbt-cnf" };
+  }
+  if (sub !== holderThumb) return { ok: false, code: "kbt-cnf" };
 
   const digests = mapGetSimple(payload, REDACTED_CLAIM_KEYS);
   if (!Array.isArray(digests)) return { ok: false, code: "issuer-signature" };
+  for (const item of digests) {
+    if (!(item instanceof Uint8Array) || item.length !== 32) return { ok: false, code: "issuer-signature" };
+  }
   const sd = mapGet(kcwt[1], COSE_HDR_SD_CLAIMS);
   const revealed = new Map<number, CborVal>();
   if (sd !== undefined) {
@@ -463,6 +492,10 @@ export function verifyBlindedReceipt(
         return { ok: false, code: "disclosure-digest-mismatch" };
       }
       if (!Array.isArray(decoded)) return { ok: false, code: "disclosure-digest-mismatch" };
+      const salt = decoded[0];
+      if (!(salt instanceof Uint8Array) || salt.length !== 16) {
+        return { ok: false, code: "disclosure-digest-mismatch" };
+      }
       if (decoded.length === 1) {
         if (!digestListed(digests, hash)) return { ok: false, code: "disclosure-digest-mismatch" };
         continue;
@@ -471,6 +504,7 @@ export function verifyBlindedReceipt(
         return { ok: false, code: "disclosure-digest-mismatch" };
       }
       if (!REDACTABLE_KEYS.has(decoded[2])) return { ok: false, code: "disclosure-structural" };
+      if (claimValue(payload, decoded[2]) !== undefined) return { ok: false, code: "disclosure-structural" };
       if (seenKey.has(decoded[2])) return { ok: false, code: "duplicate-disclosure" };
       seenKey.add(decoded[2]);
       if (!digestListed(digests, hash)) return { ok: false, code: "disclosure-digest-mismatch" };
@@ -512,11 +546,13 @@ export function verifyBlindedReceipt(
   };
   const gaps = new Set<string>();
   for (const [name, label] of Object.entries(REDACTABLE)) {
-    if (!revealed.has(label)) {
+    const disclosed = revealed.has(label);
+    const clear = claimValue(payload, label);
+    if (!disclosed && clear === undefined) {
       gaps.add(name);
       continue;
     }
-    const value = revealed.get(label);
+    const value = disclosed ? revealed.get(label) : clear;
     if (name === "x402PaymentRef") {
       if (value !== null && typeof value !== "string") return { ok: false, code: "disclosure-digest-mismatch" };
       rebuilt.x402PaymentRef = value as string | null;
@@ -528,6 +564,16 @@ export function verifyBlindedReceipt(
     else if (name === "amount") rebuilt.amount = value;
     else if (name === "currency") rebuilt.currency = value;
   }
+  if (!isUintClaim(timestampMs)) return { ok: false, code: "issuer-signature" };
+  if (Buffer.byteLength(nonce, "utf8") < 16) return { ok: false, code: "issuer-signature" };
+  if (noManifest !== (manifestHash === null)) return { ok: false, code: "issuer-signature" };
+  if (hashClaimRefusal("policyHash", policyHash) !== null) return { ok: false, code: "issuer-signature" };
+  if (hashClaimRefusal("manifestHash", manifestHash, true) !== null) return { ok: false, code: "issuer-signature" };
+  if (hashClaimRefusal("prevReceiptHash", prev, true) !== null) return { ok: false, code: "issuer-signature" };
+  if (typeof rebuilt.amount === "string" && !AMOUNT_RE.test(rebuilt.amount)) {
+    return { ok: false, code: "issuer-signature" };
+  }
+  if (outcome === "settled" && rebuilt.x402PaymentRef === null) return { ok: false, code: "issuer-signature" };
   return { ok: true, claims: rebuilt as BlindedSpendClaims, gaps };
 }
 
@@ -544,7 +590,7 @@ export function signHybridBlindedReceipt(
 }
 
 export function verifyHybridBlindedReceipt(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
-  return verifyHybridEnvelope(evidence, policy, "receipt", (payload) => {
+  return verifyHybridEnvelope(evidence, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
     try {
       const map = asMap(decodeCbor(payload));
       if (!isCborMap(mapGet(map, CWT_CNF) as CborVal)) {

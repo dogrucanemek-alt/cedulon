@@ -350,9 +350,18 @@ function blindedPresentation(r: { encoding?: string; coseHex?: string }): boolea
   }
 }
 
-function adaptBlindedReceipt(r: PresentedRecord, audience: string | undefined): PresentedRecord {
+function adaptBlindedReceipt(
+  r: PresentedRecord,
+  audience: string | undefined,
+  trustedPins?: readonly string[],
+): PresentedRecord {
   if (!blindedPresentation(r) || typeof r.coseHex !== "string") return receiptUnsignedClaims(r);
-  const pins = typeof r.publicKeyPem === "string" ? [r.publicKeyPem] : [];
+  const pins =
+    trustedPins !== undefined && trustedPins.length > 0
+      ? [...trustedPins]
+      : typeof r.publicKeyPem === "string"
+        ? [r.publicKeyPem]
+        : [];
   if (audience === undefined) {
     blindedGaps.set(r, new Set(BLINDED_REDACTABLE));
     return r;
@@ -1023,7 +1032,7 @@ export function findReceiptRefClashes(receipts: SignedReceipt[]): Finding[] {
       return false;
     })
     .map((r) => ({ ref: receiptRef(r), id: r.claims.nonce, side: "receipt" as const }))
-    .filter((x): x is typeof x & { ref: string } => x.ref !== null);
+    .filter((x): x is typeof x & { ref: string } => typeof x.ref === "string");
   pushDuplicateRefs(withRef, findings);
   return findings;
 }
@@ -1223,12 +1232,12 @@ function classifySettlementMatches(
     receipts
       .filter((r) => !profile.expectsRow(r))
       .map((r) => profile.recordRef(r))
-      .filter((ref): ref is string => ref !== null),
+      .filter((ref): ref is string => typeof ref === "string"),
   );
 
   const receiptItems = settled
     .map((r) => ({ ref: profile.recordRef(r), id: r.claims.nonce, side: profile.words.record, receipt: r }))
-    .filter((x): x is typeof x & { ref: string } => x.ref !== null);
+    .filter((x): x is typeof x & { ref: string } => typeof x.ref === "string");
   const settlementItems = settlements.map((s) => ({
     ref: s.ref,
     id: s.ref,
@@ -1244,6 +1253,8 @@ function classifySettlementMatches(
   const dupeSettlement = pushDuplicateRefsFromGroups(settlementGroups, findings);
   const skip = new Set<string>([...dupeReceipt, ...dupeSettlement]);
 
+  const hiddenRefCount = settled.filter((r) => claimHidden(r, "x402PaymentRef")).length;
+  let hiddenRefLeft = hiddenRefCount;
   const counts: MatchCounts = {
     receipts: {
       aborted: receipts.length - settled.length,
@@ -1253,8 +1264,9 @@ function classifySettlementMatches(
       carried: 0,
       // A settled receipt naming no ref has nothing on the rail side it could
       // pair with; `settled-without-ref` and `receipt-without-settlement` name
-      // it, and the class keeps the identity whole.
-      unmatched: settled.length - receiptItems.length,
+      // it, and the class keeps the identity whole. A hidden ref is not that
+      // receipt: it is absent, not null, and is not counted unmatched.
+      unmatched: settled.length - receiptItems.length - hiddenRefCount,
       repeated: 0,
       unreconciled: 0,
     },
@@ -1364,6 +1376,11 @@ function classifySettlementMatches(
           : `${profile.words.row} ${s.ref} sits inside the closing δ (${boundary!.clockSkewMs} ms) and is unmatched; deferred rather than ${profile.codes.rowWithoutRecord}`,
         needs: { evidence: "receipts", ref },
       });
+      return;
+    }
+    if (hiddenRefLeft > 0) {
+      hiddenRefLeft -= 1;
+      findings.push(disclosureAbsent("step 8 match", ref));
       return;
     }
     counts.settlements.unmatched += 1;
@@ -1670,9 +1687,22 @@ export function findCheckpointTotalMismatches(
     // checkpoint; receiptCount and the chain head still run below.
     // A hidden amount is not zero and is not summed. The check stays open.
     let expected: Record<string, string> | undefined;
-    const moneyHidden = inWindow.some((record) => claimHidden(record, "amount") || claimHidden(record, "currency"));
+    const spendsMoney = (record: PresentedRecord): boolean =>
+      !("outcome" in record.claims && record.claims.outcome === "aborted");
+    const moneyHidden = inWindow.some(
+      (record) => spendsMoney(record) && (claimHidden(record, "amount") || claimHidden(record, "currency")),
+    );
     if (moneyHidden) {
       findings.push(disclosureAbsent("totals", `epoch-${cp.claims.epoch}`));
+      const currencyHidden = inWindow.some((record) => spendsMoney(record) && claimHidden(record, "currency"));
+      const signedTotals = cp.claims.totals;
+      if (currencyHidden && signedTotals !== null && Object.keys(signedTotals).length > 0) {
+        findings.push({
+          code: "checkpoint-total-mismatch",
+          id: `epoch-${cp.claims.epoch}`,
+          detail: `checkpoint epoch ${cp.claims.epoch} totals ${JSON.stringify(signedTotals)} name a currency a receipt has not disclosed`,
+        });
+      }
     } else {
       try {
         expected = totalsFn(inWindow);
@@ -1938,7 +1968,13 @@ function findCountersignFindings(input: {
 }): { warnings: Finding[]; findings: Finding[] } {
   const warnings: Finding[] = [];
   const findings: Finding[] = [];
-  const countersigned = input.receipts.filter((r) => r.counterCoseHex);
+  for (const r of input.receipts) {
+    if (!claimHidden(r, "payee")) continue;
+    if (!r.counterCoseHex && input.payeeTrust === undefined) continue;
+    warnings.push(disclosureAbsent("countersign", r.claims.nonce));
+    if (input.payeeTrust !== undefined) warnings.push(disclosureAbsent("payee pin", r.claims.nonce));
+  }
+  const countersigned = input.receipts.filter((r) => r.counterCoseHex && !claimHidden(r, "payee"));
   // Approval belongs to the receipt it was given for. A second receipt that
   // only shares the nonce does not inherit it (MUST-T4-14 speaks per receipt).
   const approved = new Set<SignedReceipt>();
@@ -2019,6 +2055,7 @@ function findCountersignFindings(input: {
   // the expectation stays open - otherwise appending junk would delete the
   // question the pin asked.
   for (const r of input.receipts) {
+    if (claimHidden(r, "payee")) continue;
     if (isSettled(r) && input.payeeTrust?.[r.claims.payee] !== undefined && !approved.has(r)) {
       warnings.push({
         code: "countersign-missing",
@@ -2584,7 +2621,13 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // caller's object is left as it was presented.
   const input: AuditInput = {
     ...raw,
-    receipts: raw.receipts.map((receipt) => adaptBlindedReceipt(receiptUnsignedClaims(receipt), raw.presentationAudience)),
+    receipts: raw.receipts.map((receipt) =>
+      adaptBlindedReceipt(
+        receiptUnsignedClaims(receipt),
+        raw.presentationAudience,
+        raw.issuerTrust ? pinPemsOf(raw.issuerTrust.publicKeyPem) : undefined,
+      ),
+    ),
     checkpoints: raw.checkpoints.map(checkpointUnsignedClaims),
     ...(raw.anchorCheckpoint ? { anchorCheckpoint: checkpointUnsignedClaims(raw.anchorCheckpoint) } : {}),
     ...(raw.inclusionReceipts
@@ -3214,15 +3257,24 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       // manifest. There are no signed terms to compare.
     } else {
     for (const r of issuerPinUsable ? attested : unpinnedWorkingSet) {
-      if (isDecisionRecord(r, pop) || r.claims.noManifest === true || r.claims.manifestHash !== presentedHash) continue;
-      if (claimHidden(r, "amount") || claimHidden(r, "currency") || claimHidden(r, "payee")) {
+      if (isDecisionRecord(r, pop)) continue;
+      const consistentAbsence = r.claims.noManifest === true && r.claims.manifestHash === null;
+      if (consistentAbsence || r.claims.manifestHash !== presentedHash) continue;
+      const omitAmount = claimHidden(r, "amount");
+      const omitCurrency = claimHidden(r, "currency");
+      const omitPayee = claimHidden(r, "payee");
+      if (omitAmount || omitCurrency || omitPayee) {
         const note = disclosureAbsent("step 4 manifest terms", profile.recordRef(r) ?? r.claims.nonce);
         if (issuerPinUsable) findings.push(note);
         else warnings.push(note);
-        continue;
       }
       const hideTime = timesWithheld || hiddenReceipts.has(r);
-      const broken = profile.terms(r, terms, hideTime ? { omitReceiptTime: true } : undefined);
+      const broken = profile.terms(r, terms, {
+        ...(hideTime ? { omitReceiptTime: true } : {}),
+        ...(omitAmount ? { omitAmount: true } : {}),
+        ...(omitCurrency ? { omitCurrency: true } : {}),
+        ...(omitPayee ? { omitPayee: true } : {}),
+      });
       if (broken.length > 0) {
         const charge = {
           code: "manifest-terms-mismatch" as const,

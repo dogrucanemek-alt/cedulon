@@ -402,9 +402,9 @@ describe("hybrid receipts and checkpoints", () => {
     const goSide = goPolicy();
     const nodeSide = bothRoles([{ ed: nodePins.ed25519SpkiPem, pq: nodePins.mlDsa87SpkiPem }], "node-v1");
     const cache = new Map<string, HybridVerifyResult>();
-    assert.equal(verifyPqHalf(evidence, goSide, "receipt", cache).ok, true);
-    assert.equal(verifyPqHalf(evidence, nodeSide, "receipt").ok, false);
-    assert.equal(verifyPqHalf(evidence, nodeSide, "receipt", cache).ok, false);
+    assert.equal(verifyPqHalf(evidence, goSide, "receipt", CTY_RECEIPT, cache).ok, true);
+    assert.equal(verifyPqHalf(evidence, nodeSide, "receipt", CTY_RECEIPT).ok, false);
+    assert.equal(verifyPqHalf(evidence, nodeSide, "receipt", CTY_RECEIPT, cache).ok, false);
   });
 
   it("selects one configured pair and ignores a carried key", () => {
