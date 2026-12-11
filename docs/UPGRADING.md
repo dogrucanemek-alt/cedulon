@@ -4,6 +4,12 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## 0.21.1: fixes to 0.21.0, no new API
+
+- `audit(input, undefined)`: a second argument that is present but `undefined`, `null` or not an object is `presented-object-malformed` with id `policy` and detail `hybrid-policy-invalid`. 0.21.0 ran the classic audit as if the argument were absent. The one-argument call is unchanged.
+- Time anchors: the end and epoch a proof is compared with come from the signed checkpoint bytes its digest matched, not from the presented `claims`. A proof that does not verify covers no checkpoint, so `requireTimeAnchor` still names that checkpoint `time-anchor-missing`. Coverage is computed once at the end, so the work grows with checkpoints plus proofs. A presented `otsProofHex` that is empty or not text is `presented-object-malformed` with detail `ots-proof-not-text`; 0.21.0 skipped it.
+- `verifyCheckpoint`, `verifyCheckpointIgnoringFurtherLabels`, `verifyReceiptCose` and `verifyReceiptJson` read the carried `publicKeyPem`, the `claims` and the signed bytes once. The key compared with the pin is the key the signature is verified under. A plain data object verifies as in 0.21.0.
+
 ## 0.21.0: optional checkpoint claims, and an OpenTimestamps time anchor
 
 0.21.0 adds optional checkpoint claims and optional audit inputs. It
