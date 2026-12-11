@@ -1,5 +1,5 @@
 {
-  "draft": "draft-dogru-cedulon-core-08",
+  "draft": "draft-dogru-cedulon-core-09",
   "vectors": [
     {
       "id": "V-T8-7-manifest-hash",
@@ -154,7 +154,7 @@
     {
       "id": "V-C5-T10-17-receipt-opening-edge",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "which is t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs with no far-side cap, so a timestamp an hour past `windowEndMs` is inside the closing predicate when the allowance is 1 and is also `extract-scope-mismatch` - MUST be reported as `boundary-deferred`, a warning, rather than as a completeness failure.",
       "kind": "boundary-deferred",
       "side": "record",
@@ -169,7 +169,7 @@
     {
       "id": "V-C5-T10-17-receipt-opening-at-allowance",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "An unmatched timestamp t is inside the allowance when `clockSkewMs` is positive and either t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs.",
       "kind": "boundary-deferred",
       "side": "record",
@@ -183,7 +183,7 @@
     {
       "id": "V-C5-T10-17-receipt-closing-edge",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "which is t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs with no far-side cap, so a timestamp an hour past `windowEndMs` is inside the closing predicate when the allowance is 1 and is also `extract-scope-mismatch` - MUST be reported as `boundary-deferred`, a warning, rather than as a completeness failure.",
       "kind": "boundary-deferred",
       "side": "record",
@@ -198,7 +198,7 @@
     {
       "id": "V-C5-T10-17-receipt-before-closing-allowance",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "An unmatched timestamp t is inside the allowance when `clockSkewMs` is positive and either t < windowStartMs + clockSkewMs or t >= windowEndMs - clockSkewMs.",
       "kind": "boundary-deferred",
       "side": "record",
@@ -211,7 +211,7 @@
     {
       "id": "V-C5-T10-17-row-opening-edge",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "An unmatched settled receipt, and an unmatched settlement record, within the declared `clockSkewMs` of either window edge",
       "kind": "boundary-deferred",
       "side": "row",
@@ -225,7 +225,7 @@
     {
       "id": "V-C5-T10-17-row-closing-edge",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "An unmatched settled receipt, and an unmatched settlement record, within the declared `clockSkewMs` of either window edge",
       "kind": "boundary-deferred",
       "side": "row",
@@ -240,7 +240,7 @@
     {
       "id": "V-C5-T10-17-zero-allowance",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "An allowance of zero defers nothing, so a timestamp equal to `windowEndMs` is outside the window and is not `boundary-deferred`.",
       "kind": "boundary-deferred",
       "side": "record",
@@ -253,7 +253,7 @@
     {
       "id": "V-C5-step5-row-resolved-by-any-receipt",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "A deferred settlement record resolves only against a receipt in the presented bag that names its `ref`, and no extract hardens it.",
       "kind": "row-by-receipt",
       "windowStartMs": 1700000000000,
@@ -267,7 +267,7 @@
     {
       "id": "V-C5-step5-previous-facing-band-carries",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "An adjacent extract names a deferred receipt only through a row in its band facing this window - within `clockSkewMs` of the shared edge, by this audit's allowance - whose `ref`, `amount` and `currency` equal the receipt's.",
       "kind": "facing-band",
       "adjacent": "previous",
@@ -283,7 +283,7 @@
     {
       "id": "V-C5-step5-previous-outside-band",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "Any other row with that `ref` is a settlement the adjacent window reconciles for itself, and counting it here as well would let one settlement cover two receipts across the edge.",
       "kind": "facing-band",
       "adjacent": "previous",
@@ -298,7 +298,7 @@
     {
       "id": "V-C5-step5-previous-other-amount",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "An adjacent extract names a deferred receipt only through a row in its band facing this window - within `clockSkewMs` of the shared edge, by this audit's allowance - whose `ref`, `amount` and `currency` equal the receipt's.",
       "kind": "facing-band",
       "adjacent": "previous",
@@ -313,7 +313,7 @@
     {
       "id": "V-C5-step5-silent-previous-hardens",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "A signed neighbour extract that verifies, abuts, and carries no row hardens the deferred receipt to `receipt-without-settlement`.",
       "kind": "facing-band",
       "adjacent": "previous",
@@ -328,7 +328,7 @@
     {
       "id": "V-C5-step5-next-facing-band-carries",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "An adjacent extract names a deferred receipt only through a row in its band facing this window - within `clockSkewMs` of the shared edge, by this audit's allowance - whose `ref`, `amount` and `currency` equal the receipt's.",
       "kind": "facing-band",
       "adjacent": "next",
@@ -344,7 +344,7 @@
     {
       "id": "V-C5-step5-next-at-band-end",
       "must": "MUST-T10-17",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "Any other row with that `ref` is a settlement the adjacent window reconciles for itself, and counting it here as well would let one settlement cover two receipts across the edge.",
       "kind": "facing-band",
       "adjacent": "next",
@@ -359,7 +359,7 @@
     {
       "id": "V-C5-anchor-absent-genesis",
       "must": "Audit procedure step 6 (the first prevReceiptHash)",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "Without an anchor checkpoint it is anchored at its genesis: the checkpoint with the lowest epoch in the working set, which under a usable pinned issuer key is the attested set, is the genesis checkpoint of {{CEDULON-CHECKPOINT}} and its `prevCheckpointHash` is null, and a presented checkpoint outside the working set does not change which checkpoint that is, whatever its epoch. The first receipt's `prevReceiptHash` is then null (step 6), and auditing window N means presenting every receipt and checkpoint from the stream's first.",
       "kind": "anchor",
       "anchor": "absent",
@@ -369,7 +369,7 @@
     {
       "id": "V-C5-anchor-valid",
       "must": "MUST-T11-20",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "With a valid anchor checkpoint, the checkpoint with the lowest epoch in the working set is not a genesis checkpoint and its `prevCheckpointHash` is checked against the anchor checkpoint rather than against null, and the first receipt's `prevReceiptHash` is checked against the anchor checkpoint's `chainHeadHash` (step 6).",
       "kind": "anchor",
       "anchor": "valid",
@@ -379,7 +379,7 @@
     {
       "id": "V-C5-anchor-foreign-key",
       "must": "MUST-T11-20",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "Under a usable pin, one that does not verify is `issuer-key-mismatch`, identified by `anchor`, and anchors nothing;",
       "kind": "anchor",
       "anchor": "foreign-key",
@@ -389,7 +389,7 @@
     {
       "id": "V-C5-anchor-epoch-off",
       "must": "MUST-T11-20",
-      "doc": "draft-dogru-cedulon-core-08",
+      "doc": "draft-dogru-cedulon-core-09",
       "draft": "a failure of any of these is reported as `window-coverage`, identified by `anchor`, and the anchor checkpoint anchors nothing.",
       "kind": "anchor",
       "anchor": "epoch-off",

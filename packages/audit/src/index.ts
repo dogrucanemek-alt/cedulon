@@ -85,6 +85,7 @@ import {
   type WindowsInput,
   type WindowsReport,
 } from "./windows.ts";
+import { coveredSlots } from "./coverage.ts";
 import { prepareHybridLayer, type HybridAuditInput, type HybridFinding } from "./hybrid-audit.ts";
 
 export { DEFAULT_CLOCK_SKEW_MS };
@@ -2251,17 +2252,23 @@ function runHybridAudit(input: unknown, policy: unknown): AuditReport {
 export function audit(input: HybridAuditInput, policy: HybridPolicyConfig): AuditReport;
 export function audit(input: AuditInput, policy?: { mode: "classic" }): AuditReport;
 export function audit(input: AuditInput | HybridAuditInput, policy?: unknown): AuditReport {
-  if (policy !== undefined && !isExactClassicPolicy(policy)) {
-    return withIntentionalThrowScope(() => {
-      try {
-        return runHybridAudit(input, policy);
-      } catch (err) {
-        if (isIntentionalThrow(err)) throw err;
-        return safetyNetReport();
+  // The one-argument call is the classic audit. A second argument that is
+  // present but undefined, null or not an object is a malformed policy, not a
+  // silent fall back to classic.
+  const presented = arguments.length >= 2;
+  if (!presented) return auditDetailed(input as AuditInput).report;
+  return withIntentionalThrowScope(() => {
+    try {
+      if (policy === undefined || policy === null || typeof policy !== "object") {
+        return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
       }
-    });
-  }
-  return auditDetailed(input as AuditInput).report;
+      if (isExactClassicPolicy(policy)) return auditDetailed(input as AuditInput).report;
+      return runHybridAudit(input, policy);
+    } catch (err) {
+      if (isIntentionalThrow(err)) throw err;
+      return safetyNetReport();
+    }
+  });
 }
 
 /**
@@ -3505,11 +3512,6 @@ function listTimeAnchors(raw: AuditInput["timeAnchor"]): AuditTimeAnchorInput[] 
   return [raw];
 }
 
-function proofHexOf(anchor: AuditTimeAnchorInput): string | undefined {
-  const hex = anchor.otsProofHex;
-  return typeof hex === "string" && hex.length > 0 ? hex : undefined;
-}
-
 /** Same order as `hexToBytes`: odd length, then uppercase, then a non-hex digit. */
 function otsHexRefusal(hex: string): "hex-odd" | "hex-not-lowercase" | "hex-not-hex" | null {
   if (hex.length % 2 !== 0) return "hex-odd";
@@ -3566,7 +3568,20 @@ function collectTimeAnchorNotes(
     for (const finding of warned) warnings.push({ window, finding });
   };
   assertTimeAnchorBound(raw);
-  const anchors = listTimeAnchors(raw).filter((anchor) => proofHexOf(anchor) !== undefined);
+  // An absent proof is not presented. A presented proof that is empty or not
+  // text is a malformed presentation, never silently skipped.
+  const classified = listTimeAnchors(raw).flatMap((anchor) => {
+    const value = anchor.otsProofHex as unknown;
+    if (value === undefined) return [];
+    return [{ anchor, hex: typeof value === "string" && value.length > 0 ? value : null }];
+  });
+  for (const item of classified) {
+    if (item.hex === null) {
+      place(null, [{ code: "presented-object-malformed", id: "time-anchor", detail: "ots-proof-not-text" }], []);
+    }
+  }
+  // A malformed proof is named above and binds nothing: the rest runs as if it were absent.
+  const anchors = classified.filter((item) => item.hex !== null);
   if (anchors.length === 0) {
     if (requireTimeAnchor !== true) return { findings, warnings };
     if (slots.length === 0) {
@@ -3585,13 +3600,29 @@ function collectTimeAnchorNotes(
     return { findings, warnings };
   }
 
-  const covered = new Set<SignedCheckpoint>();
-  const byDigest = new Map<string, TimeAnchorSlot>();
+  // End and epoch come from the signed bytes the digest matched, never from the
+  // presented claims object. Coverage is kept by digest and asked once at the end.
+  type SignedSlot = TimeAnchorSlot & { digest: string; signedEndMs: number; signedEpoch: number };
+  const byDigest = new Map<string, SignedSlot>();
+  const digestByCp = new WeakMap<SignedCheckpoint, string>();
+  const signedEpochByCp = new WeakMap<SignedCheckpoint, number>();
+  const boundCps: SignedCheckpoint[] = [];
   for (const slot of slots) {
     const cose = strictHexBytes(slot.cp.coseHex);
     if (!cose) continue;
+    let signedEndMs: number;
+    let signedEpoch: number;
+    try {
+      const decoded = checkpointFromCbor(decodeCoseSign1(cose).payload);
+      signedEndMs = decoded.endMs;
+      signedEpoch = decoded.epoch;
+    } catch {
+      continue;
+    }
     const key = createHash("sha256").update(cose).digest("hex");
-    if (!byDigest.has(key)) byDigest.set(key, slot);
+    digestByCp.set(slot.cp, key);
+    signedEpochByCp.set(slot.cp, signedEpoch);
+    if (!byDigest.has(key)) byDigest.set(key, { ...slot, digest: key, signedEndMs, signedEpoch });
   }
   const noPresented = (): Finding => ({
     code: "time-anchor-digest-mismatch",
@@ -3610,25 +3641,26 @@ function collectTimeAnchorNotes(
     pushTimeAnchor(result, "time-anchor", found, warned);
     place(null, found, warned);
   };
-  const bind = (slot: TimeAnchorSlot, anchor: AuditTimeAnchorInput, result: TimeAnchorResult) => {
+  const bind = (slot: SignedSlot, anchor: AuditTimeAnchorInput, result: TimeAnchorResult) => {
     const found: Finding[] = [];
     const warned: Finding[] = [];
-    if (anchor.endMs !== undefined && anchor.endMs !== slot.cp.claims.endMs) {
+    if (anchor.endMs !== undefined && anchor.endMs !== slot.signedEndMs) {
       found.push({
         code: "time-anchor-endms-mismatch",
-        id: `epoch-${slot.cp.claims.epoch}`,
-        detail: `caller endMs ${anchor.endMs} is not the signed checkpoint end ${slot.cp.claims.endMs} for epoch ${slot.cp.claims.epoch}`,
+        id: `epoch-${slot.signedEpoch}`,
+        detail: `caller endMs ${anchor.endMs} is not the signed checkpoint end ${slot.signedEndMs} for epoch ${slot.signedEpoch}`,
       });
     }
-    pushTimeAnchor(result, `epoch-${slot.cp.claims.epoch}`, found, warned);
+    pushTimeAnchor(result, `epoch-${slot.signedEpoch}`, found, warned);
     place(slot.window, found, warned);
-    for (const other of slots) {
-      if (other.cp === slot.cp || other.cp.coseHex === slot.cp.coseHex) covered.add(other.cp);
-    }
+    // A proof that does not verify covers nothing.
+    if (result.status !== "anchored") return;
+    boundCps.push(slot.cp);
   };
-  for (const anchor of anchors) {
-    const hex = proofHexOf(anchor);
-    if (!hex) continue;
+  for (const item of anchors) {
+    const anchor = item.anchor;
+    const hex = item.hex;
+    if (hex === null) continue;
     // The proof's own size bound, before any copy of those bytes.
     if (hex.length > OTS_MAX_PROOF_BYTES * 2) {
       if (slots.length === 0) {
@@ -3667,7 +3699,7 @@ function collectTimeAnchorNotes(
       checkpointCoseBytes: strictHexBytes(slot.cp.coseHex) ?? undefined,
       otsProofBytes: proof,
       pinnedBitcoinHeaders: anchor.pinnedBitcoinHeaders,
-      endMs: slot.cp.claims.endMs,
+      endMs: slot.signedEndMs,
       maxLagMs: anchor.maxLagMs,
       blockTimeToleranceMs: anchor.blockTimeToleranceMs,
       allowTestNetworkDifficulty: anchor.allowTestNetworkDifficulty,
@@ -3683,8 +3715,16 @@ function collectTimeAnchorNotes(
   }
 
   if (requireTimeAnchor === true) {
-    for (const slot of slots) {
-      if (!covered.has(slot.cp)) warnings.push({ window: slot.window, finding: missingTimeAnchor(slot.cp.claims.epoch) });
+    const covered = coveredSlots(
+      slots.map((slot) => slot.cp),
+      boundCps,
+      (cp) => digestByCp.get(cp),
+    );
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i]!;
+      if (!covered[i]) {
+        warnings.push({ window: slot.window, finding: missingTimeAnchor(signedEpochByCp.get(slot.cp) ?? slot.cp.claims.epoch) });
+      }
     }
   }
   return { findings, warnings };
