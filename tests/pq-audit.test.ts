@@ -878,6 +878,13 @@ describe("hybrid policy precedence", () => {
     assert.deepEqual(codesOf(extra), ["presented-object-malformed"]);
     assert.equal(extra.findings[0]?.detail, "hybrid-policy-invalid");
     assert.notDeepEqual(extra, one);
+    // A policy argument that is present but undefined is not the one-argument audit.
+    const explicit = auditClosed(emptyBundle(), undefined);
+    assert.equal(explicit.ok, false);
+    assert.deepEqual(codesOf(explicit), ["presented-object-malformed"]);
+    assert.equal(explicit.findings[0]?.id, "policy");
+    assert.equal(explicit.findings[0]?.detail, "hybrid-policy-invalid");
+    assert.notDeepEqual(explicit, one);
     const inheritedMode = Object.assign(Object.create({ mode: "classic" }), { extra: true });
     const inheritedExtra = Object.assign(Object.create({ extra: true }), { mode: "classic" });
     for (const policy of [inheritedMode, inheritedExtra]) {

@@ -2251,17 +2251,23 @@ function runHybridAudit(input: unknown, policy: unknown): AuditReport {
 export function audit(input: HybridAuditInput, policy: HybridPolicyConfig): AuditReport;
 export function audit(input: AuditInput, policy?: { mode: "classic" }): AuditReport;
 export function audit(input: AuditInput | HybridAuditInput, policy?: unknown): AuditReport {
-  if (policy !== undefined && !isExactClassicPolicy(policy)) {
-    return withIntentionalThrowScope(() => {
-      try {
-        return runHybridAudit(input, policy);
-      } catch (err) {
-        if (isIntentionalThrow(err)) throw err;
-        return safetyNetReport();
+  // The one-argument call is the classic audit. A second argument that is
+  // present but undefined, null or not an object is a malformed policy, not a
+  // silent fall back to classic.
+  const presented = arguments.length >= 2;
+  if (!presented) return auditDetailed(input as AuditInput).report;
+  return withIntentionalThrowScope(() => {
+    try {
+      if (policy === undefined || policy === null || typeof policy !== "object") {
+        return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
       }
-    });
-  }
-  return auditDetailed(input as AuditInput).report;
+      if (isExactClassicPolicy(policy)) return auditDetailed(input as AuditInput).report;
+      return runHybridAudit(input, policy);
+    } catch (err) {
+      if (isIntentionalThrow(err)) throw err;
+      return safetyNetReport();
+    }
+  });
 }
 
 /**
