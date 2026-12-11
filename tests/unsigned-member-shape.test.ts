@@ -3,7 +3,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
+import { livingCoreDraftPath } from "../scripts/latest-draft.ts";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -385,13 +386,16 @@ function lf(text: string): string {
   return text.replace(/\r\n/g, "\n");
 }
 
+// The core revision in preparation; posted revisions are frozen (tests/submitted-drafts.test.ts).
+const LIVING_CORE = basename(livingCoreDraftPath(root));
+
 function draft(name: string): string {
   return lf(readFileSync(join(root, "spec", name), "utf8"));
 }
 
 describe("generated draft tables", () => {
   it("the text between the markers is the table the reference cases print now", () => {
-    const core = draft("draft-dogru-cedulon-core-06.md");
+    const core = draft(LIVING_CORE);
     const checkpoint = draft("draft-dogru-cedulon-checkpoint-02.md");
     assert.equal(lf(betweenMarkers(core, MARKERS.unsigned[0], MARKERS.unsigned[1])), lf(unsignedSurfacesTable()));
     assert.equal(lf(betweenMarkers(core, MARKERS.claims[0], MARKERS.claims[1])), lf(claimsRowsTable()));
@@ -414,7 +418,7 @@ describe("generated draft tables", () => {
     const end = source.indexOf("function reportSummary", start);
     assert.ok(start > 0 && end > start, "reportGuarantee was not found");
     const codes = [...source.slice(start, end).matchAll(/f\.code === "([^"]+)"/g)].map((match) => match[1]).sort();
-    const core = draft("draft-dogru-cedulon-core-06.md");
+    const core = draft(LIVING_CORE);
     const sentence = core.match(/A finding that blocks an unconditional guarantee is([\s\S]*?)\./);
     assert.ok(sentence, "the guarantee sentence is missing");
     const listed = [...sentence[1].matchAll(/`([a-z0-9-]+)`/g)].map((match) => match[1]).sort();
@@ -446,7 +450,7 @@ describe("generated draft tables", () => {
     assert.deepEqual(codes(cs), ["countersign-key-mismatch", "countersign-missing"]);
     assert.deepEqual(codes({ ...cs, payeePublicKeyPem: other.publicKeyPem }), ["countersign-bad", "countersign-missing"]);
     assert.deepEqual(codes({ ...cs, payeePublicKeyPem: "garbage" }), ["countersign-bad", "countersign-missing"]);
-    const core = draft("draft-dogru-cedulon-core-06.md").replace(/\s+/g, " ");
+    const core = draft(LIVING_CORE).replace(/\s+/g, " ");
     assert.equal(core.includes("unread pin text"), false);
     const clause =
       /a signature that verifies under (?:it|the carried key) is `countersign-key-mismatch`, one that does not is `countersign-bad`/gi;
@@ -459,7 +463,7 @@ describe("generated draft tables", () => {
     if (!kramdown || !xml2rfc) return;
     const dir = mkdtempSync(join(tmpdir(), "cedulon-render-"));
     try {
-      for (const name of ["draft-dogru-cedulon-core-06.md", "draft-dogru-cedulon-checkpoint-02.md"]) {
+      for (const name of [LIVING_CORE, "draft-dogru-cedulon-checkpoint-02.md"]) {
         const md = join(dir, name);
         writeFileSync(md, draft(name));
         const xml = join(dir, `${name}.xml`);

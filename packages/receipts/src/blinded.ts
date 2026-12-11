@@ -380,8 +380,24 @@ export function verifyBlindedReceipt(
   }
   if (!isCborMap(kcwt[1])) return { ok: false, code: "missing-kbt" };
   const issued = encodeCbor([kcwt[0], cborMap([]), kcwt[2], kcwt[3]]);
+  // The options are the caller's object: each field is read once, and one that
+  // throws while it is read is a named refusal.
+  let aud: unknown;
+  try {
+    aud = opts.aud;
+  } catch {
+    return { ok: false, code: "kbt-aud" };
+  }
+  if (typeof aud !== "string") return { ok: false, code: "kbt-aud" };
+  let pins: unknown[];
+  try {
+    pins = Array.from(opts.pins);
+  } catch {
+    return { ok: false, code: "issuer-signature" };
+  }
   let verifyingPin: string | undefined;
-  for (const pin of opts.pins) {
+  for (const pin of pins) {
+    if (typeof pin !== "string") continue;
     try {
       if (verifyCoseSign1(issued, pin, CTY_BLINDED_RECEIPT)) {
         verifyingPin = pin;
@@ -418,7 +434,7 @@ export function verifyBlindedReceipt(
     return { ok: false, code: "issuer-signature" };
   }
   if (iss !== issuerThumb) return { ok: false, code: "issuer-signature" };
-  if (!audienceAdmits(claimValue(payload, CWT_AUD), opts.aud)) return { ok: false, code: "kbt-aud" };
+  if (!audienceAdmits(claimValue(payload, CWT_AUD), aud)) return { ok: false, code: "kbt-aud" };
 
   let kbtPayload: CborMap;
   try {
@@ -429,7 +445,7 @@ export function verifyBlindedReceipt(
   if (mapGet(kbtPayload, CWT_ISS) !== undefined || mapGet(kbtPayload, CWT_SUB) !== undefined) {
     return { ok: false, code: "kbt-claims" };
   }
-  if (mapGet(kbtPayload, CWT_AUD) !== opts.aud) return { ok: false, code: "kbt-aud" };
+  if (mapGet(kbtPayload, CWT_AUD) !== aud) return { ok: false, code: "kbt-aud" };
   const hasIat = mapGet(kbtPayload, CWT_IAT) !== undefined;
   const hasCti = mapGet(kbtPayload, CWT_CTI) !== undefined;
   if (hasIat === hasCti) return { ok: false, code: "kbt-time" };
@@ -601,13 +617,20 @@ export function verifyHybridBlindedReceipt(
   policy: HybridPolicy,
   aud?: string,
 ): HybridVerifyResult {
-  const snap = snapshotOwn(evidence);
-  if (snap === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
-  const receipt = snapshotOwn(snap.receipt);
-  if (receipt === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
+  // A presented object that throws while it is copied (a hostile Proxy) is a named refusal, not an exception.
+  let receipt: Record<string, unknown>;
   const envelope = Object.create(null) as Record<string, unknown>;
-  for (const key of Object.getOwnPropertyNames(snap)) {
-    envelope[key] = key === "receipt" ? receipt : snap[key];
+  try {
+    const snap = snapshotOwn(evidence);
+    if (snap === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
+    const inner = snapshotOwn(snap.receipt);
+    if (inner === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
+    receipt = inner;
+    for (const key of Object.getOwnPropertyNames(snap)) {
+      envelope[key] = key === "receipt" ? receipt : snap[key];
+    }
+  } catch {
+    return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
   }
   const hybrid = verifyHybridEnvelope(envelope, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
     try {

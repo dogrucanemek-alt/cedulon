@@ -302,6 +302,9 @@ export type PqHalfResult =
  * signature. The classic signature, the presented claims, `encoding` and the
  * signature copy are the classic verifier's questions and are not asked here.
  * A caller that accepts the result hands `inner` to the classic verifier.
+ * `inner` is the presented object as given: an `ok` here says nothing about
+ * its `claims`, and no amount or party is read from it before the classic
+ * verifier accepts it.
  *
  * `cache` keys the verdict by role, the expected content type, and the two
  * COSE hex strings. Those are the bytes and the API argument the verdict

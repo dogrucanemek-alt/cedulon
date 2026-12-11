@@ -1473,6 +1473,30 @@ describe("SD-CWT blinded receipt", () => {
     const proto = verifyHybridBlindedReceipt(polluted, created.policy, AUD);
     assert.equal(proto.ok, false);
     if (!proto.ok) assert.equal(proto.detail, "presented-object");
+
+    // A presented object that throws while it is read is a named refusal, not an exception.
+    const throwing = new Proxy({}, { ownKeys() { throw new Error("boom"); } });
+    const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+    revoke();
+    for (const hostile of [
+      throwing,
+      revoked,
+      { hybrid: 1, receipt: throwing, pqCoseHex: signed.pqCoseHex },
+      { hybrid: 1, receipt: revoked, pqCoseHex: signed.pqCoseHex },
+    ]) {
+      const result = verifyHybridBlindedReceipt(hostile, created.policy, AUD);
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.equal(result.detail, "presented-object");
+    }
+    // The caller's pin list is read inside the refusal path as well.
+    const pinsThatThrow = new Proxy([] as string[], { get() { throw new Error("boom"); } });
+    const pinned = verifyBlindedReceipt(honest, { aud: AUD, pins: pinsThatThrow });
+    assert.equal(pinned.ok, false);
+    if (!pinned.ok) assert.equal(pinned.code, "issuer-signature");
+    const audThatThrows = { get aud(): string { throw new Error("boom"); }, pins: [k.issuer.publicKeyPem] };
+    const audResult = verifyBlindedReceipt(honest, audThatThrows);
+    assert.equal(audResult.ok, false);
+    if (!audResult.ok) assert.equal(audResult.code, "kbt-aud");
   });
 
   it("refuses typ=KBT plus kcwt on a twelve-label receipt by name, and does not report the outer amount", () => {

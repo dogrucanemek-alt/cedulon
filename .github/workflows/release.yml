@@ -102,6 +102,9 @@ jobs:
       - run: npm run test:pre-release
       - run: npm run guard:claims
       - run: npm run guard:crlf
+      # Posted drafts are frozen in the tree; this compares their list with the
+      # IETF datatracker, which alone sees a revision removed with its list lines.
+      - run: npm run check:posted-drafts
 
       # A package that has never been published cannot go out through
       # trusted publishing: the publisher is configured on the package's own

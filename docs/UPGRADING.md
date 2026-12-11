@@ -4,6 +4,15 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## Prepared after 0.21.0: new exports
+
+Every name below is new since 0.21.0 and additive: no export was removed or renamed. The sections that follow say what each feature does.
+
+- `@cedulon/cose`: `COSE_HDR_KCWT`, `COSE_HDR_SD_ALG`, `COSE_HDR_SD_CLAIMS`, `COSE_HDR_TYP`, `CTY_BLINDED_RECEIPT`, `CTY_DISCLOSURE_RECORD`, `CTY_DISPUTE_OPENING`, `CTY_KBT`, `CTY_RECIPIENT_RETENTION`, `KBT_TYP`, `SD_ALG_SHA256`, `SD_CWT_TYP`, `cborSimple`, `classicBlindedIssuedOctets`, `classifyBlindedClassic`, `decodeCoseSign1AllowingUnprotected`, `isBlindedHybridClassic`, `isCborSimple`, `mapGetSimple`, `signCoseSign1WithHeader`.
+- `@cedulon/receipts`: `DISPUTE_CHECK_CLAIMS`, `blindedIssuedOctets`, `claimsReadByChecks`, `disclosureRecordHash`, `disputeOpeningHash`, `keyThumbprint`, `presentBlindedReceipt`, `sdCwtRedactedClaimHash`, `signBlindedReceipt`, `signDisclosureRecord`, `signDisclosureRecordUnchecked`, `signDisputeOpening`, `signDisputeOpeningUnchecked`, `signHybridBlindedReceipt`, `signRecipientRetention`, `verifyBlindedReceipt`, `verifyDisclosureRecord`, `verifyDisputeOpening`.
+- `@cedulon/checkpoint`: `IDENTIFIER_SCOPES`, `checkpointClaimsFor0210Verifier`, `isIdentifierScope`, `verifiedStructuralClaims`, `verifierOutsideTimingAudience`.
+- `@cedulon/audit`: `formatWindows`.
+
 ## Prepared after 0.21.0: dispute opening, disclosure record, retention statement
 
 This section is not a published release. The packages on npm at 0.21.0
