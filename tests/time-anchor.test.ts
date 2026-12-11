@@ -1095,4 +1095,88 @@ describe("FAZ-A time anchor fixes", () => {
     const copy = fn.indexOf("hexToBytes(");
     assert.ok(bound !== -1 && copy !== -1 && bound < copy, "digest lookup must bound the proof before hexToBytes copies it");
   });
+  it("treats an empty or non-text otsProofHex as a malformed presentation", () => {
+    const { keys, receipts } = chain();
+    const checkpoint = signCheckpoint(
+      buildCheckpointClaims(1, receipts, END_MS, END_MS + 10, null),
+      keys.privateKeyPem,
+      keys.publicKeyPem,
+    );
+    const input = {
+      receipts,
+      checkpoints: [checkpoint],
+      issuerTrust: { publicKeyPem: keys.publicKeyPem },
+    };
+    for (const proof of ["", 1, { hex: "aa" }] as const) {
+      const optional = audit({ ...input, timeAnchor: { otsProofHex: proof as never } });
+      const required = audit({ ...input, timeAnchor: { otsProofHex: proof as never }, requireTimeAnchor: true });
+      for (const report of [optional, required]) {
+        const hit = report.findings.find((finding) => finding.id === "time-anchor" && finding.detail === "ots-proof-not-text");
+        assert.ok(hit, JSON.stringify(report.findings));
+        assert.equal(hit.code, "presented-object-malformed");
+      }
+      assert.equal(
+        required.warnings.some((finding) => finding.code === "time-anchor-missing"),
+        true,
+      );
+    }
+    const absent = audit({ ...input, timeAnchor: {} });
+    assert.equal(absent.findings.some((finding) => finding.detail === "ots-proof-not-text"), false);
+    const spent = spendWindow();
+    const windows = auditWindows({
+      windows: [
+        {
+          receipts: spent.input.receipts ?? [],
+          checkpoints: [spent.checkpoint],
+          extract: spent.input.extract!,
+        },
+      ],
+      trust: spent.input.trust,
+      issuerTrust: spent.input.issuerTrust,
+      timeAnchor: { otsProofHex: "" },
+    });
+    assert.equal(
+      windows.findings.some((finding) => finding.id === "time-anchor" && finding.detail === "ots-proof-not-text"),
+      true,
+    );
+  });
+
+  it("does not cover a checkpoint whose time proof failed", () => {
+    const { input, checkpoint } = spendWindow();
+    const good = anchorOf(checkpoint);
+    const broken = Buffer.from(good.otsProofHex, "hex");
+    broken[broken.length - 1] ^= 0xff;
+    const report = audit({
+      ...input,
+      timeAnchor: { ...good, otsProofHex: broken.toString("hex") },
+      requireTimeAnchor: true,
+    });
+    assert.equal(report.findings.some((finding) => finding.code.startsWith("time-anchor-") && finding.code !== "time-anchor-missing"), true);
+    assert.equal(report.warnings.some((finding) => finding.code === "time-anchor-missing"), true);
+    assert.notEqual(report.guarantee, "unconditional");
+  });
+
+  it("compares the signed checkpoint end and epoch, not the first unsigned copy", () => {
+    const { input, checkpoint } = spendWindow();
+    const honest = anchorOf(checkpoint);
+    const tampered = {
+      ...checkpoint,
+      claims: { ...checkpoint.claims, endMs: 99, epoch: 99 },
+    };
+    const matchedToSigned = audit({
+      ...input,
+      checkpoints: [tampered, checkpoint],
+      timeAnchor: honest,
+    });
+    assert.equal(matchedToSigned.findings.some((finding) => finding.code === "time-anchor-endms-mismatch"), false);
+    const matchedToCaller = audit({
+      ...input,
+      checkpoints: [tampered, checkpoint],
+      timeAnchor: { ...honest, endMs: 99 },
+    });
+    const mismatch = matchedToCaller.findings.find((finding) => finding.code === "time-anchor-endms-mismatch");
+    assert.ok(mismatch, JSON.stringify(matchedToCaller.findings));
+    assert.equal(mismatch.id, `epoch-${checkpoint.claims.epoch}`);
+    assert.notEqual(mismatch.id, "epoch-99");
+  });
 });
