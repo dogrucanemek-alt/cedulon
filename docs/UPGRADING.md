@@ -14,9 +14,13 @@ record, and an optional recipient retention statement that a sender
 hands over. It does not query a store. The finding list here is 99.
 `recipient-retention-unstated` and `recipient-claims-exceed-check` are
 appended after `disclosure-absent`. The first is a warning and leaves
-the guarantee conditional. The second is a finding. The sign and verify
-refusals of these records are not finding codes. `findingObjectVersion`
-stays 1.
+the guarantee conditional. The second is a finding: the statement lists
+a claim the opening's checks do not read. A check the opening does not
+name is `retention-check-not-opened`. A later `retentionUntilMs` is
+`retention-until-exceeded`. A claim the disclosure did not disclose is
+`retention-claim-undisclosed`. Those three are refusals, not finding
+codes. The other sign and verify refusals of these records are not
+finding codes either. `findingObjectVersion` stays 1.
 
 ## Prepared after 0.21.0: an OpenTimestamps anchor for a signed extract
 

@@ -179,12 +179,14 @@ After `disclosure-absent` this tree appends `recipient-retention-unstated`
 and `recipient-claims-exceed-check`. The first is a warning: a dispute
 was handed over without the recipient's retention statement, and the
 guarantee is conditional. The second is a finding: the statement lists
-a claim that none of its named checks reads. The refusal names of the
+a claim that none of the opening's checks reads. The refusal names of the
 dispute records (`missing-dispute-id`, `unpinned-signer`,
 `receipt-unheld`, `opener-mismatch`, `recipient-not-party`,
 `claim-not-requested`, `claim-outside-check`, `structural-claim`,
 `opening-unverified`, `retention-dispute-mismatch`,
-`retention-thumbprint-mismatch`, `retention-record-hash`) are sign and
+`retention-thumbprint-mismatch`, `retention-record-hash`,
+`retention-check-not-opened`, `retention-until-exceeded`,
+`retention-claim-undisclosed`) are sign and
 verify names, not finding codes. `findingObjectVersion` stays 1. This
 tree's `FINDING_CODES` is 99. The published 0.21.0 packages still
 report 93.

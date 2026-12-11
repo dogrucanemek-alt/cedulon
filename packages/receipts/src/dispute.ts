@@ -194,7 +194,7 @@ export type OpeningVerifyResult =
   | { ok: false; code: string };
 
 export type DisclosureVerifyResult =
-  | { ok: true; claims: DisclosureClaims }
+  | { ok: true; claims: DisclosureClaims; opening: DisputeOpeningClaims }
   | { ok: false; code: string };
 
 export type RetentionVerifyResult =
@@ -215,8 +215,8 @@ export function keyThumbprint(publicKeyPem: string): string {
 export function claimsReadByChecks(checks: readonly string[]): ReadonlySet<string> {
   const out = new Set<string>();
   for (const check of checks) {
+    if (!Object.hasOwn(DISPUTE_CHECK_CLAIMS, check)) continue;
     const row = DISPUTE_CHECK_CLAIMS[check];
-    if (row === undefined) continue;
     for (const name of row) out.add(name);
   }
   return out;
@@ -302,7 +302,7 @@ function checksOf(values: readonly string[]): Norm<string[]> {
   if (!Array.isArray(values)) return fail("dispute-shape");
   for (const value of values) {
     if (typeof value !== "string" || !textOk(value, 64)) return fail("dispute-shape");
-    if (DISPUTE_CHECK_CLAIMS[value] === undefined) return fail("unknown-check");
+    if (!Object.hasOwn(DISPUTE_CHECK_CLAIMS, value)) return fail("unknown-check");
   }
   const sorted = sortedCopy(values);
   return sorted === null ? fail("dispute-shape") : { ok: true, value: sorted };
@@ -902,7 +902,7 @@ export function verifyDisclosureRecord(
       if (refusal !== null) return { ok: false, code: refusal };
     }
   }
-  return { ok: true, claims: decoded.value };
+  return { ok: true, claims: decoded.value, opening: verifiedOpening.claims };
 }
 
 export function signRecipientRetention(
@@ -957,6 +957,16 @@ export function verifyRecipientRetention(
   }
   if (!sameHash(decoded.value.disclosureHash, sha256Hex(disclosed.value.bytes))) {
     return { ok: false, code: "retention-record-hash" };
+  }
+  if (decoded.value.retentionUntilMs > disclosedClaims.value.retentionUntilMs) {
+    return { ok: false, code: "retention-until-exceeded" };
+  }
+  const disclosedNames = new Set<string>();
+  for (const row of disclosedClaims.value.claims) {
+    for (const name of row.claims) disclosedNames.add(name);
+  }
+  for (const name of decoded.value.claims) {
+    if (!disclosedNames.has(name)) return { ok: false, code: "retention-claim-undisclosed" };
   }
   return { ok: true, claims: decoded.value };
 }

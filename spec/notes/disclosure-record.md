@@ -46,6 +46,9 @@ A receipt hash the verifier does not hold MUST be refused as
 `receipt-unheld`. An `opener` that is not the pinned signer's
 thumbprint MUST be refused as `opener-mismatch`. A check name that is
 not in the control-field table MUST be refused as `unknown-check`.
+A check name is an own row of that table. `__proto__`, `constructor`
+and `toString` are not rows. They MUST be refused as `unknown-check`
+and MUST NOT be read from the object's prototype.
 
 ## Disclosure record
 
@@ -117,11 +120,20 @@ that does not verify MUST be refused as `retention-signature`.
 
 When the dispute is handed over without a statement, the verifier MUST
 report `recipient-retention-unstated`. That is a warning. The guarantee
-MUST be conditional. It is not a pass. When the statement lists a claim
-that none of its named checks reads, the verifier MUST report
-`recipient-claims-exceed-check`. That is a finding. The guarantee for
-that finding is unconditional. These two names are finding codes. The
-refusal names above are not.
+MUST be conditional. It is not a pass. The claims a statement may list
+are the claims the opening's checks read, not the checks the statement
+names. When the statement lists a claim that none of the opening's
+checks reads, the verifier MUST report `recipient-claims-exceed-check`.
+That is a finding. The guarantee for that finding is unconditional.
+A check the opening does not name MUST be refused as
+`retention-check-not-opened`. A `retentionUntilMs` later than the
+disclosure record's MUST be refused as `retention-until-exceeded`.
+An earlier instant is not that refusal. A claim the disclosure record
+did not disclose MUST be refused as `retention-claim-undisclosed`.
+When a claim is both undisclosed and unread by the opening's checks,
+the finding is the result. If verification throws, the verifier MUST
+return `dispute-shape` and MUST NOT propagate the exception. These two
+finding names are finding codes. The refusal names above are not.
 
 ## What the list asked for
 
@@ -136,8 +148,11 @@ Item 5, the same message: "Stated retention. Every record, and every
 auditor, states how long it keeps what it holds. An auditor keeps only
 what its check needs." The disclosure carries `retentionUntilMs`. The
 recipient states the same for the claims it received, and names the
-checks. A claim no named check reads is `recipient-claims-exceed-check`.
-A missing statement is `recipient-retention-unstated`.
+checks. A claim the opening's checks do not read is
+`recipient-claims-exceed-check`. A later retention instant is
+`retention-until-exceeded`. A claim the disclosure did not disclose is
+`retention-claim-undisclosed`. A missing statement is
+`recipient-retention-unstated`.
 
 Item 9, Mark Atwood, 3 December 2026,
 <https://mailarchive.ietf.org/arch/msg/audit/uNg4l3vigRpgSlnOjicwHM2NhUk/>:

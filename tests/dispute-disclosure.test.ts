@@ -13,6 +13,7 @@ import { FINDING_CODES, verifyDispute } from "@cedulon/audit";
 import { createHybridPolicy, pemPqSigner, pemSigner, type HybridPolicy } from "@cedulon/cose";
 import {
   DISPUTE_CHECK_CLAIMS,
+  claimsReadByChecks,
   disclosureRecordHash,
   disputeOpeningHash,
   keyThumbprint,
@@ -423,6 +424,276 @@ describe("disclosure record and recipient retention", () => {
     assert.equal(exceeded.findings.some((item) => item.detail.includes("payer")), true);
     assert.equal(exceeded.warnings.length, 0);
   });
+
+  it("returns the verified opening's claims with the disclosure", () => {
+    if (!armPq()) return;
+    const opening = signedOpening();
+    const policy = policyFor();
+    const disclosed = verifyDisclosureRecord(
+      signDisclosure(disclosureBody(opening)),
+      opening,
+      policy,
+      roots,
+      [HASH_A],
+    );
+    assert.equal(disclosed.ok, true);
+    const openingClaims = (disclosed as { opening?: { disputeId: string; checks: readonly string[] } }).opening;
+    assert.equal(openingClaims?.disputeId, "dispute-1");
+    assert.deepEqual(openingClaims?.checks, ["step-8-match"]);
+  });
+
+  it("refuses a retention check the opening does not name", () => {
+    if (!armPq()) return;
+    const opening = signedOpening();
+    const policy = policyFor();
+    const disclosure = signDisclosure(disclosureBody(opening));
+    const input = {
+      opening,
+      disclosure,
+      pins: roots,
+      heldReceiptHashes: [HASH_A],
+      policy,
+    };
+    const extraCheck = signRecipientRetention(
+      retentionBody(disclosure, { checks: ["step-8-match", "window"] }),
+      payee.privateKeyPem,
+      payee.publicKeyPem,
+    );
+    assert.equal(verifyRecipientRetention(extraCheck, disclosure).ok, true);
+    const report = verifyDispute({ ...input, retention: extraCheck });
+    assert.equal(report.ok, false);
+    assert.equal(report.refused, "retention-check-not-opened");
+    assert.equal(report.findings.length, 0);
+  });
+
+  it("judges a retention claim against the opening's checks, not the statement's", () => {
+    if (!armPq()) return;
+    const policy = policyFor();
+    const wide = signedOpening({
+      claims: [{ receiptHash: HASH_A, claims: ["amount", "payer"] }],
+      checks: ["receipt-payload", "step-8-match"],
+    });
+    const wideDisclosure = signDisclosure(
+      disclosureBody(wide, { claims: [{ receiptHash: HASH_A, claims: ["payer"] }] }),
+    );
+    const narrowed = signRecipientRetention(
+      retentionBody(wideDisclosure, { claims: ["payer"], checks: ["step-8-match"] }),
+      payee.privateKeyPem,
+      payee.publicKeyPem,
+    );
+    const accepted = verifyDispute({
+      opening: wide,
+      disclosure: wideDisclosure,
+      retention: narrowed,
+      pins: roots,
+      heldReceiptHashes: [HASH_A],
+      policy,
+    });
+    assert.equal(accepted.ok, true);
+    assert.equal(accepted.guarantee, "unconditional");
+    assert.equal(accepted.findings.length, 0);
+    assert.equal(accepted.refused, undefined);
+
+    const narrow = signedOpening();
+    const narrowDisclosure = signDisclosure(disclosureBody(narrow));
+    const widened = signRecipientRetention(
+      retentionBody(narrowDisclosure, { claims: ["payer"], checks: ["receipt-payload"] }),
+      payee.privateKeyPem,
+      payee.publicKeyPem,
+    );
+    const exceeded = verifyDispute({
+      opening: narrow,
+      disclosure: narrowDisclosure,
+      retention: widened,
+      pins: roots,
+      heldReceiptHashes: [HASH_A],
+      policy,
+    });
+    assert.equal(exceeded.ok, false);
+    assert.equal(exceeded.refused, undefined);
+    assert.equal(exceeded.guarantee, "unconditional");
+    assert.equal(
+      exceeded.findings.some((item) => item.code === "recipient-claims-exceed-check" && item.detail.includes("payer")),
+      true,
+    );
+  });
+
+  it("refuses a retention that outlasts the disclosure or lists a claim the disclosure did not disclose", () => {
+    if (!armPq()) return;
+    const policy = policyFor();
+    const opening = signedOpening({ checks: ["receipt-payload"] });
+    const disclosure = signDisclosure(disclosureBody(opening));
+    const until = disclosure.receipt.claims.retentionUntilMs;
+    const input = {
+      opening,
+      disclosure,
+      pins: roots,
+      heldReceiptHashes: [HASH_A],
+      policy,
+    };
+    const later = signRecipientRetention(
+      retentionBody(disclosure, { retentionUntilMs: until + 1, checks: ["receipt-payload"] }),
+      payee.privateKeyPem,
+      payee.publicKeyPem,
+    );
+    const laterStatement = verifyRecipientRetention(later, disclosure);
+    assert.equal(laterStatement.ok, false);
+    if (!laterStatement.ok) assert.equal(laterStatement.code, "retention-until-exceeded");
+    assert.equal(verifyDispute({ ...input, retention: later }).refused, "retention-until-exceeded");
+
+    const earlier = signRecipientRetention(
+      retentionBody(disclosure, { retentionUntilMs: until - 1, checks: ["receipt-payload"] }),
+      payee.privateKeyPem,
+      payee.publicKeyPem,
+    );
+    const keptShorter = verifyDispute({ ...input, retention: earlier });
+    assert.equal(keptShorter.ok, true);
+    assert.equal(keptShorter.guarantee, "unconditional");
+
+    const undisclosed = signRecipientRetention(
+      retentionBody(disclosure, { claims: ["amount", "payer"], checks: ["receipt-payload"] }),
+      payee.privateKeyPem,
+      payee.publicKeyPem,
+    );
+    const undisclosedStatement = verifyRecipientRetention(undisclosed, disclosure);
+    assert.equal(undisclosedStatement.ok, false);
+    if (!undisclosedStatement.ok) assert.equal(undisclosedStatement.code, "retention-claim-undisclosed");
+    const undisclosedReport = verifyDispute({ ...input, retention: undisclosed });
+    assert.equal(undisclosedReport.refused, "retention-claim-undisclosed");
+    assert.equal(undisclosedReport.findings.length, 0);
+  });
+
+  it("refuses __proto__, constructor and toString on a retention statement", () => {
+    if (!armPq()) return;
+    const opening = signedOpening();
+    const policy = policyFor();
+    const disclosure = signDisclosure(disclosureBody(opening));
+    const input = {
+      opening,
+      disclosure,
+      pins: roots,
+      heldReceiptHashes: [HASH_A],
+      policy,
+    };
+    const failures: string[] = [];
+    for (const name of PROTO_CHECK_NAMES) {
+      try {
+        const signed = signRecipientRetention(
+          retentionBody(disclosure, { checks: [name] }),
+          payee.privateKeyPem,
+          payee.publicKeyPem,
+        );
+        const verified = verifyRecipientRetention(signed, disclosure);
+        if (verified.ok) failures.push(`${name} passed`);
+        else failures.push(`${name} ${verified.code}`);
+        try {
+          verifyDispute({ ...input, retention: signed });
+          failures.push(`${name} dispute returned`);
+        } catch (err) {
+          const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+          failures.push(`${name} crashed ${message}`);
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (message !== "unknown-check") failures.push(`${name} threw ${message}`);
+      }
+    }
+    for (const [from, to] of PROTO_STAND_INS) {
+      const signed = signRecipientRetention(
+        retentionBody(disclosure, { checks: [from] }),
+        payee.privateKeyPem,
+        payee.publicKeyPem,
+      );
+      const verified = verifyRecipientRetention(
+        { ...signed, coseHex: replaceCheckName(signed.coseHex, from, to) },
+        disclosure,
+      );
+      if (verified.ok || verified.code !== "unknown-check") {
+        failures.push(`tamper ${to} ${verified.ok ? "passed" : verified.code}`);
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+});
+
+const PROTO_CHECK_NAMES = ["__proto__", "constructor", "toString"] as const;
+
+/** Same-length stand-ins so a COSE payload can be rewritten without moving the CBOR length. */
+const PROTO_STAND_INS = [
+  ["ref-sieve", "__proto__"],
+  ["beneficiary", "constructor"],
+  ["boundary", "toString"],
+] as const;
+
+function replaceCheckName(hex: string, from: string, to: string): string {
+  assert.equal(Buffer.byteLength(from), Buffer.byteLength(to), `${from} -> ${to}`);
+  const fromHex = Buffer.from(from, "utf8").toString("hex");
+  const toHex = Buffer.from(to, "utf8").toString("hex");
+  assert.equal(hex.split(fromHex).length - 1, 1, from);
+  return hex.replace(fromHex, toHex);
+}
+
+describe("prototype check names", () => {
+  it("refuses __proto__, constructor and toString on an opening", () => {
+    const failures: string[] = [];
+    for (const name of PROTO_CHECK_NAMES) {
+      try {
+        const signed = signDisputeOpening(
+          openingBody(issuer, { checks: [name] }),
+          issuer.privateKeyPem,
+          issuer.publicKeyPem,
+        );
+        const verified = verifyDisputeOpening(signed, roots, [HASH_A]);
+        failures.push(verified.ok ? `${name} passed` : `${name} ${verified.code}`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (message !== "unknown-check") failures.push(`${name} threw ${message}`);
+      }
+    }
+    for (const [from, to] of PROTO_STAND_INS) {
+      const signed = signDisputeOpening(
+        openingBody(issuer, { checks: [from] }),
+        issuer.privateKeyPem,
+        issuer.publicKeyPem,
+      );
+      const verified = verifyDisputeOpening(
+        { ...signed, coseHex: replaceCheckName(signed.coseHex, from, to) },
+        roots,
+        [HASH_A],
+      );
+      if (verified.ok || verified.code !== "unknown-check") {
+        failures.push(`tamper ${to} ${verified.ok ? "passed" : verified.code}`);
+      }
+    }
+    assert.deepEqual(failures, []);
+  });
+
+  it("does not read or throw on __proto__, constructor or toString", () => {
+    for (const name of PROTO_CHECK_NAMES) {
+      assert.equal(claimsReadByChecks([name]).size, 0, name);
+    }
+    const mixed = claimsReadByChecks(["step-8-match", "beneficiary"]);
+    assert.equal(mixed.has("amount"), true);
+    assert.equal(mixed.has("payee"), true);
+    assert.equal(mixed.has("toString"), false);
+  });
+
+  it("returns the fixed refusal when dispute verification throws", () => {
+    assert.deepEqual(
+      verifyDispute({
+        get disclosure() {
+          throw new Error("not-a-code");
+        },
+      } as never),
+      {
+        ok: false,
+        guarantee: "conditional",
+        refused: "dispute-shape",
+        findings: [],
+        warnings: [],
+      },
+    );
+  });
 });
 
 describe("names registered with the finding list and the note", () => {
@@ -454,9 +725,13 @@ describe("names registered with the finding list and the note", () => {
       "retention-dispute-mismatch",
       "retention-thumbprint-mismatch",
       "retention-record-hash",
+      "retention-check-not-opened",
+      "retention-until-exceeded",
+      "retention-claim-undisclosed",
       "recipient-retention-unstated",
       "recipient-claims-exceed-check",
       "unknown-check",
+      "dispute-shape",
       "pq-signature-missing",
     ]) {
       assert.equal(note.includes(name), true, name);
