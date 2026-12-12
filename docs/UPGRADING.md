@@ -21,7 +21,7 @@ New types: `@cedulon/audit`: `CheckNotRun`, `DisputeReport`. `@cedulon/checkpoin
 
 Two behaviours a 0.21.1 caller can see:
 
-- A field a verifier needs must be a plain data property. A getter on it, even one that returns the same value every time, makes the object refused; 0.21.0 and 0.21.1 accepted it. Pass plain data: copy the fields into ordinary object properties before verifying. The fields each verifier needs:
+- A field a verifier needs must be a plain data property. A getter on it, even one that returns the same value every time, makes the object refused; 0.21.0 and 0.21.1 accepted it. A known checkpoint claim held as own data that is not enumerable is read, as 0.21.0 read it. Pass plain data: copy the fields into ordinary object properties before verifying. The fields each verifier needs:
 
   | Verifier | Fields that must be plain data |
   |---|---|
@@ -121,7 +121,9 @@ callback in that position, still verifies. The default content type is the
 0.21.0 role default. `verifyHybridBlindedReceipt` takes an optional `aud`.
 Without `aud`, an issued SD-CWT is checked and a presentation is refused.
 With `aud`, only a presentation for that audience is accepted; an issued
-SD-CWT is `missing-kbt`.
+SD-CWT is `missing-kbt`. On both paths `iss` must name the classic pin that
+verified the issued octets (`issuer-signature`) and `sub` must name the
+`cnf` key (`kbt-cnf`).
 
 ## 0.21.1: fixes to 0.21.0, no new API
 

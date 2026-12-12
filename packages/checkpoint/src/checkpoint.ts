@@ -563,6 +563,15 @@ function snapshotCheckpoint(signed: unknown): SignedCheckpoint | null {
   if (typeof coseHex !== "string") return null;
   if (claims === null || typeof claims !== "object" || Array.isArray(claims)) return null;
   const copied = { ...(claims as CheckpointClaims) };
+  // A known claim held as own data that is not enumerable is still that claim:
+  // 0.21.0 read it by name. Each is read once, as data. A field that is not a
+  // claim stays out, as before.
+  for (const key of CLAIM_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(copied, key)) continue;
+    const desc = Object.getOwnPropertyDescriptor(claims, key);
+    if (desc === undefined || !("value" in desc)) continue;
+    Object.defineProperty(copied, key, { value: desc.value, enumerable: true, writable: true, configurable: true });
+  }
   if (copied.totals !== null && typeof copied.totals === "object") copied.totals = { ...copied.totals };
   // A missing or non-text carried key differs from a pin. It is not a reason
   // to skip the signature. A getter is not called; the captured value is absent.

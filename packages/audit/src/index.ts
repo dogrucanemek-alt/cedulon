@@ -353,11 +353,15 @@ function blindedPresentation(r: { encoding?: string; coseHex?: string }): boolea
 }
 
 function adaptBlindedReceipt(
-  r: PresentedRecord,
+  presented: PresentedRecord,
   audience: string | undefined,
   trustedPins?: readonly string[],
 ): PresentedRecord {
-  if (!blindedPresentation(r) || typeof r.coseHex !== "string") return receiptUnsignedClaims(r);
+  if (!blindedPresentation(presented) || typeof presented.coseHex !== "string") return receiptUnsignedClaims(presented);
+  // One copy of the presented object: the bytes verified, the claims kept, the
+  // pin check and the chain hash all come from it, never from another read of
+  // the caller's object. A copy that no longer reads as a presentation is refused.
+  const r = { ...presented } as PresentedRecord;
   const pins =
     trustedPins !== undefined && trustedPins.length > 0
       ? [...trustedPins]
@@ -371,7 +375,7 @@ function adaptBlindedReceipt(
     blindedGaps.set(copy, new Set(BLINDED_REDACTABLE));
     return copy;
   };
-  if (audience === undefined) return refused();
+  if (audience === undefined || !blindedPresentation(r) || typeof r.coseHex !== "string") return refused();
   let verified: ReturnType<typeof verifyBlindedReceipt>;
   try {
     verified = verifyBlindedReceipt(hexToBytes(r.coseHex), { aud: audience, pins });
@@ -1300,12 +1304,23 @@ function classifySettlementMatches(
     const rowGroup = (settlementGroups.get(ref) ?? []).filter((item) => item.ref === ref);
     if (recordGroup.length > 0 && rowGroup.length > 0) {
       countedRepeated.add(ref);
-      if (recordGroup.some((item) => claimHidden(item.receipt, "amount") || claimHidden(item.receipt, "currency"))) {
-        findings.push(disclosureAbsent("step 9 aggregate", ref));
-      } else for (const f of profile.aggregate(
+      // A hidden currency could belong to any currency, so the whole group stays
+      // open. A hidden amount whose currency is in the clear leaves only that
+      // currency open: the others are still totalled and compared.
+      const hiddenCurrency = recordGroup.some((item) => claimHidden(item.receipt, "currency"));
+      const openCurrencies = new Set<unknown>(
+        recordGroup
+          .filter((item) => claimHidden(item.receipt, "amount"))
+          .map((item) => (item.receipt.claims as { currency?: unknown }).currency),
+      );
+      if (hiddenCurrency || openCurrencies.size > 0) findings.push(disclosureAbsent("step 9 aggregate", ref));
+      const closed = (currency: unknown): boolean => !hiddenCurrency && !openCurrencies.has(currency);
+      const comparedRecords = recordGroup.filter((item) => closed((item.receipt.claims as { currency?: unknown }).currency));
+      const comparedRows = rowGroup.filter((item) => closed((item.settlement as { currency?: unknown }).currency));
+      if (!hiddenCurrency && (comparedRecords.length > 0 || comparedRows.length > 0)) for (const f of profile.aggregate(
         ref,
-        recordGroup.map((item) => item.receipt),
-        rowGroup.map((item) => item.settlement),
+        comparedRecords.map((item) => item.receipt),
+        comparedRows.map((item) => item.settlement),
       )) {
         findings.push({
           code: f.code as FindingCode,

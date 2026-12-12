@@ -247,6 +247,53 @@ function pemFromCoseKey(key: CborVal): string | null {
   }
 }
 
+/**
+ * The credential names its issuer: `iss` is the identity of the key that
+ * verified the issued octets. One rule for an issued credential and for a
+ * presentation.
+ */
+function issuerBound(payload: CborMap, verifyingPin: string): boolean {
+  const iss = claimValue(payload, CWT_ISS);
+  if (typeof iss !== "string") return false;
+  try {
+    return iss === identity("cedulon:issuer:", verifyingPin);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The credential's holder: `cnf` carries an Ed25519 COSE_Key and `sub` is that
+ * key's identity. Returns the holder key, or null when the two do not agree.
+ */
+function boundHolder(payload: CborMap): string | null {
+  const sub = claimValue(payload, CWT_SUB);
+  if (typeof sub !== "string") return null;
+  const confirmation = mapGet(payload, CWT_CNF);
+  if (confirmation === undefined || !isCborMap(confirmation)) return null;
+  const coseKey = mapGet(confirmation, 1);
+  const holderPem = coseKey === undefined ? null : pemFromCoseKey(coseKey);
+  if (holderPem === null) return null;
+  try {
+    return sub === identity("cedulon:holder:", holderPem) ? holderPem : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The first pin under which these issued octets verify, or undefined. */
+function verifyingPinOf(issued: Uint8Array, pins: readonly unknown[]): string | undefined {
+  for (const pin of pins) {
+    if (typeof pin !== "string") continue;
+    try {
+      if (verifyCoseSign1(issued, pin, CTY_BLINDED_RECEIPT)) return pin;
+    } catch {
+      // A pin that cannot verify is not the issuer of these octets.
+    }
+  }
+  return undefined;
+}
+
 function digestListed(list: CborVal, hash: Uint8Array): boolean {
   if (!Array.isArray(list)) return false;
   const want = Buffer.from(hash);
@@ -407,18 +454,7 @@ export function verifyBlindedReceipt(
   } catch {
     return { ok: false, code: "issuer-signature" };
   }
-  let verifyingPin: string | undefined;
-  for (const pin of pins) {
-    if (typeof pin !== "string") continue;
-    try {
-      if (verifyCoseSign1(issued, pin, CTY_BLINDED_RECEIPT)) {
-        verifyingPin = pin;
-        break;
-      }
-    } catch {
-      // A pin that cannot verify is not the issuer of these octets.
-    }
-  }
+  const verifyingPin = verifyingPinOf(issued, pins);
   if (verifyingPin === undefined) return { ok: false, code: "issuer-signature" };
 
   let payload: CborMap;
@@ -436,16 +472,8 @@ export function verifyBlindedReceipt(
   ) {
     return { ok: false, code: "issuer-signature" };
   }
-  const iss = claimValue(payload, CWT_ISS);
-  const sub = claimValue(payload, CWT_SUB);
-  if (typeof iss !== "string" || typeof sub !== "string") return { ok: false, code: "issuer-signature" };
-  let issuerThumb: string;
-  try {
-    issuerThumb = identity("cedulon:issuer:", verifyingPin);
-  } catch {
-    return { ok: false, code: "issuer-signature" };
-  }
-  if (iss !== issuerThumb) return { ok: false, code: "issuer-signature" };
+  if (typeof claimValue(payload, CWT_SUB) !== "string") return { ok: false, code: "issuer-signature" };
+  if (!issuerBound(payload, verifyingPin)) return { ok: false, code: "issuer-signature" };
   if (!audienceAdmits(claimValue(payload, CWT_AUD), aud)) return { ok: false, code: "kbt-aud" };
 
   let kbtPayload: CborMap;
@@ -464,20 +492,10 @@ export function verifyBlindedReceipt(
   if (hasIat && !isUintClaim(mapGet(kbtPayload, CWT_IAT))) return { ok: false, code: "kbt-time" };
   if (hasCti && !(mapGet(kbtPayload, CWT_CTI) instanceof Uint8Array)) return { ok: false, code: "kbt-time" };
 
-  const confirmation = mapGet(payload, CWT_CNF);
-  if (confirmation === undefined || !isCborMap(confirmation)) return { ok: false, code: "kbt-cnf" };
-  const coseKey = mapGet(confirmation, 1);
-  const holderPem = coseKey === undefined ? null : pemFromCoseKey(coseKey);
+  const holderPem = boundHolder(payload);
   if (holderPem === null || !verifyCoseSign1(presentation, holderPem, CTY_KBT)) {
     return { ok: false, code: "kbt-cnf" };
   }
-  let holderThumb: string;
-  try {
-    holderThumb = identity("cedulon:holder:", holderPem);
-  } catch {
-    return { ok: false, code: "kbt-cnf" };
-  }
-  if (sub !== holderThumb) return { ok: false, code: "kbt-cnf" };
 
   const digests = mapGetSimple(payload, REDACTED_CLAIM_KEYS);
   if (!Array.isArray(digests)) return { ok: false, code: "issuer-signature" };
@@ -679,5 +697,21 @@ export function verifyHybridBlindedReceipt(
     return hybrid;
   }
   if (kind === "presentation") return { ok: false, code: "pq-suite-mismatch", detail: "kbt-aud" };
+  // An issued credential is held to the presentation's identity rule: iss names
+  // the classic key that verified these octets, and sub is the cnf key.
+  let issuedPayload: CborMap;
+  let pin: string | undefined;
+  try {
+    const msg = decodeCoseSign1AllowingUnprotected(bytes);
+    const issuedOctets = encodeCbor([msg.protectedHeader, cborMap([]), msg.payload, msg.signature]);
+    pin = verifyingPinOf(issuedOctets, policy.classicIssuerKeys());
+    issuedPayload = asMap(decodeCbor(msg.payload));
+  } catch {
+    return { ok: false, code: "pq-suite-mismatch", detail: "issuer-signature" };
+  }
+  if (pin === undefined || !issuerBound(issuedPayload, pin)) {
+    return { ok: false, code: "pq-suite-mismatch", detail: "issuer-signature" };
+  }
+  if (boundHolder(issuedPayload) === null) return { ok: false, code: "pq-suite-mismatch", detail: "kbt-cnf" };
   return hybrid;
 }

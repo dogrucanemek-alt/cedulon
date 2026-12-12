@@ -3538,7 +3538,7 @@ The codes of Appendix B are the core algorithm's.
 
 # Changes since -08 {#changes-08}
 
-- The local Windows measurement in Implementation Status is 1675 cases, 4 skipped. The nine workspace packages are prepared at 0.21.1 as this revision is written and are not a published npm release; npm serves those nine at 0.21.0. The 0.21.1 section of the companion repository's `docs/UPGRADING.md` lists the changes.
+- The local Windows measurement in Implementation Status is 1679 cases, 4 skipped. The nine workspace packages are prepared at 0.21.1 as this revision is written and are not a published npm release; npm serves those nine at 0.21.0. The 0.21.1 section of the companion repository's `docs/UPGRADING.md` lists the changes.
 - Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
 - In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
 
@@ -3689,7 +3689,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1675 cases, 4 skipped with a stated reason rather than passing
+  1679 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to

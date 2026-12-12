@@ -358,8 +358,11 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
         findings: windowFindings,
         warnings: windowWarnings,
         guarantee: deps.guarantee(windowWarnings, windowFindings),
+        // A time note that is only a warning does not change the window's line:
+        // `time-anchor-*` stays off it, and every reason the window already named
+        // (checks not run, a missing disclosure) stays. A new finding makes it fail.
         summary:
-          windowFindings.length === 0 && (d.report.checksNotRun?.length ?? 0) > 0
+          windowFindings.length === 0
             ? d.report.summary
             : deps.summary(windowFindings, profile.words, profile.codes.rowWithoutRecord),
       };

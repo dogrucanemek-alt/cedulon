@@ -16,6 +16,7 @@ import {
   signCheckpoint,
   verifiedStructuralClaims,
   verifyCheckpoint,
+  verifyCheckpointUnderPin,
 } from "@cedulon/checkpoint";
 
 function sampleClaims(nonce: string, amount = "1"): SpendReceiptClaims {
@@ -188,6 +189,25 @@ describe("mock transparency service", () => {
     const attacked = verifiedStructuralClaims(wrapped as typeof cp);
     assert.notEqual(attacked?.endMs, 42);
     assert.notEqual(attacked?.totals, callerTotals);
+  });
+
+  it("reads a known claim held as a non-enumerable data property, as 0.21.0 did", () => {
+    const issuer = generateReceiptKeys();
+    const receipt = signReceipt(sampleClaims("n-enum"), issuer.privateKeyPem, issuer.publicKeyPem);
+    const signed = signCheckpoint(buildCheckpointClaims(3, [receipt], 1, 2, null), issuer.privateKeyPem, issuer.publicKeyPem);
+    const hiddenEpoch = { ...signed.claims } as Record<string, unknown>;
+    Object.defineProperty(hiddenEpoch, "epoch", { value: signed.claims.epoch, enumerable: false });
+    const presented = { ...signed, claims: hiddenEpoch as typeof signed.claims };
+    assert.equal(verifyCheckpoint(presented, issuer.publicKeyPem), true);
+    assert.equal(verifyCheckpointUnderPin(presented, issuer.publicKeyPem), true);
+    // The same value moved off by one is still refused: the signed bytes decide.
+    const wrongEpoch = { ...signed.claims } as Record<string, unknown>;
+    Object.defineProperty(wrongEpoch, "epoch", { value: signed.claims.epoch + 1, enumerable: false });
+    assert.equal(verifyCheckpoint({ ...signed, claims: wrongEpoch as typeof signed.claims }, issuer.publicKeyPem), false);
+    // A non-enumerable field that is not a claim is not read, as in 0.21.0.
+    const extra = { ...signed.claims } as Record<string, unknown>;
+    Object.defineProperty(extra, "note", { value: "beside", enumerable: false });
+    assert.equal(verifyCheckpoint({ ...signed, claims: extra as typeof signed.claims }, issuer.publicKeyPem), true);
   });
 
   it("does not verify an attacker signature under the issuer pin when the carried PEM changes", () => {

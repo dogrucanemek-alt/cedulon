@@ -113,7 +113,9 @@ holder's Ed25519 key (kty 1, crv 6, x the 32-byte key). `iss` is
 `cedulon:holder:` plus the SHA-256 hex of the holder SPKI. `iss` MUST
 be the thumbprint of the pin that verified the issuer signature, not of
 some other pin in the list. `sub` MUST be the thumbprint of the `cnf`
-key that verified the KBT. An issued `aud`, when present, MUST be the
+key, which in a presentation is the key that verified the KBT. Both
+rules hold for an issued credential verified without a KBT as well as
+for a presentation. An issued `aud`, when present, MUST be the
 expected recipient or a list of strings that contains it. An absent
 issued `aud` is allowed.
 
@@ -215,7 +217,11 @@ when a countersignature or a payee pin is in play, is
 for the payee pin. It is not `countersign-missing`. A hidden amount
 MUST NOT be treated as zero and MUST NOT be added into a total. An
 aborted receipt is already outside the total, so hiding its amount does
-not skip the window total. An independent finding on the same receipt,
+not skip the window total. On a ref that repeats on both sides (step 9),
+a hidden amount whose currency is disclosed leaves that currency's
+total open as `disclosure-absent`, and every other currency on that ref
+is still totalled and compared. A hidden currency could be any currency,
+so it leaves every currency on that ref open. An independent finding on the same receipt,
 such as `beneficiary-mismatch` when `payee` is disclosed, MUST still be
 reported. A manifest comparison skips only a consistent absence
 (`noManifest` true and `manifestHash` null). A hidden amount, currency,

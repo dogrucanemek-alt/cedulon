@@ -530,6 +530,29 @@ describe("SD-CWT blinded receipt", () => {
     assert.equal(resultLine.includes("disclosure-absent"), true);
     assert.equal(resultLine.startsWith("result\tbalanced"), false);
     assert.equal(resultLine.includes("counterparty-unbound"), false);
+    assert.equal(run.windows[0]?.summary, "audit: conditional disclosure-absent");
+
+    // Asking for more evidence cannot make the window read stronger: a missing
+    // time proof adds a warning, and the open disclosure reason stays named.
+    const timed = auditWindows({
+      trust: {
+        publicKeyPem: rail.publicKeyPem,
+        accountId: "acct-1",
+        railId: "mock-rail",
+        windowStartMs: T0,
+        windowEndMs: T0 + 10_000,
+      },
+      issuerTrust: { publicKeyPem: k.issuer.publicKeyPem },
+      presentationAudience: AUD,
+      requireTimeAnchor: true,
+      windows: [hiddenWindow],
+    });
+    const timedWindow = timed.windows[0]!;
+    assert.equal(timedWindow.warnings.some((item) => item.code === "time-anchor-missing"), true, JSON.stringify(timedWindow.warnings));
+    assert.equal(timedWindow.warnings.some((item) => item.code === "disclosure-absent"), true);
+    assert.equal(timedWindow.guarantee, "conditional");
+    assert.equal(timedWindow.summary, "audit: conditional disclosure-absent");
+    assert.equal(timed.summary.includes("disclosure-absent"), true);
 
     const merchant = generateManifestKeys();
     const manifest = signManifest(
@@ -623,6 +646,116 @@ describe("SD-CWT blinded receipt", () => {
     );
     assert.equal(removed.ok, false);
     if (!removed.ok) assert.equal(removed.code, "pq-signature-missing");
+  });
+
+  it("takes a blinded receipt's claims and chain bytes from one copy of the presented object", () => {
+    const k = keys();
+    // An hour-long window, so a reference that does not match is a finding and
+    // not a deferral at the window's edge.
+    const HOUR = 3_600_000;
+    const MID = T0 + HOUR / 2;
+    const bodyA = claims({ x402PaymentRef: "ref-blind-A", nonce: "nA--------------", timestampMs: MID });
+    const bodyB = claims({ x402PaymentRef: "ref-blind-B", nonce: "nB--------------", timestampMs: MID });
+    const signedA = signBlindedReceipt(bodyA, k.issuerSigner, k.holder.publicKeyPem);
+    const signedB = signBlindedReceipt(bodyB, k.issuerSigner, k.holder.publicKeyPem);
+    const presentedA = asSigned(
+      presentBlindedReceipt(signedA.issued, signedA.disclosures, k.holderSigner, { aud: AUD }),
+      k.issuer.publicKeyPem,
+      bodyA,
+    );
+    const presentedB = asSigned(
+      presentBlindedReceipt(signedB.issued, signedB.disclosures, k.holderSigner, { aud: AUD }),
+      k.issuer.publicKeyPem,
+      bodyB,
+    );
+    // An ordinary read shows A; once the object is copied (its keys listed), every read shows B.
+    let listed = false;
+    const twoFaced = new Proxy(presentedB, {
+      ownKeys(target) {
+        listed = true;
+        return Reflect.ownKeys(target);
+      },
+      get(target, key, receiver) {
+        if (key === "coseHex" && !listed) return presentedA.coseHex;
+        return Reflect.get(target, key, receiver);
+      },
+    }) as SignedReceipt;
+    const rail = generateExtractKeys();
+    // The checkpoint commits to B; the rail settled A's reference.
+    const checkpoint = signCheckpoint(
+      buildCheckpointClaims(1, [asSigned(signedB.issued, k.issuer.publicKeyPem, bodyB)], T0, T0 + HOUR, null),
+      k.issuer.privateKeyPem,
+      k.issuer.publicKeyPem,
+    );
+    const run = (receipt: SignedReceipt, settledRef: string) =>
+      audit({
+        receipts: [receipt],
+        checkpoints: [checkpoint],
+        extract: signRailExtract(
+          {
+            accountId: "acct-1",
+            railId: "mock-rail",
+            windowStartMs: T0,
+            windowEndMs: T0 + HOUR,
+            settlements: [row(settledRef, { timestampMs: MID })],
+          },
+          rail.privateKeyPem,
+          rail.publicKeyPem,
+        ),
+        trust: { publicKeyPem: rail.publicKeyPem, accountId: "acct-1", railId: "mock-rail", windowStartMs: T0, windowEndMs: T0 + HOUR },
+        issuerTrust: { publicKeyPem: k.issuer.publicKeyPem },
+        presentationAudience: AUD,
+      });
+    // A's verified claims must not be audited against B's place in the chain:
+    // the receipt in the chain is B, and the rail settled A.
+    const report = run(twoFaced, "ref-blind-A");
+    assert.equal(report.ok, false, JSON.stringify(report.findings));
+    assert.deepEqual(
+      report.findings.map((item) => item.code).sort(),
+      ["receipt-without-settlement", "settlement-without-receipt"],
+    );
+    const honest = run(presentedB, "ref-blind-B");
+    assert.equal(honest.ok, true, JSON.stringify(honest.findings));
+    assert.equal(honest.warnings.length, 0, JSON.stringify(honest.warnings));
+  });
+
+  it("binds iss and sub on the issued path too, with both hybrid halves valid", () => {
+    if (!requirePositiveRuntime()) return;
+    const k = keys();
+    const other = ed25519Pair();
+    const pq = mlDsa87Pair();
+    const pqSigner = pemPqSigner(pq.privateKeyPem, pq.publicKeyPem);
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "b1-blinded",
+      receiptPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+      checkpointPairs: [{ ed25519Spki: k.issuer.publicKeyPem, mlDsa87Spki: pq.publicKeyPem }],
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const signed = signBlindedReceipt(claims(), k.issuerSigner, k.holder.publicKeyPem);
+    const header = decodeCoseSign1(signed.issued).protectedHeader;
+    // Re-sign the issued credential under the pinned pair with one identity claim swapped.
+    const resigned = (label: CborVal, value: CborVal) => {
+      const issued = signCoseSign1WithHeader(
+        encodeCbor(cborMap(replaceEntry(payloadEntries(signed.issued), label, value))),
+        k.issuerSigner,
+        header,
+      );
+      return {
+        hybrid: 1 as const,
+        receipt: { coseHex: bytesToHex(issued) },
+        pqCoseHex: bytesToHex(signPqCoseSign1(issued, pqSigner, CTY_BLINDED_RECEIPT)),
+      };
+    };
+    const swappedIss = verifyHybridBlindedReceipt(resigned(CWT_ISS, thumb("cedulon:issuer:", other.publicKeyPem)), created.policy);
+    assert.equal(swappedIss.ok, false, "an issued credential whose iss names another key");
+    if (!swappedIss.ok) assert.equal(swappedIss.detail, "issuer-signature");
+    const swappedSub = verifyHybridBlindedReceipt(resigned(CWT_SUB, thumb("cedulon:holder:", other.publicKeyPem)), created.policy);
+    assert.equal(swappedSub.ok, false, "an issued credential whose sub is not its cnf key");
+    if (!swappedSub.ok) assert.equal(swappedSub.detail, "kbt-cnf");
+    const honest = verifyHybridBlindedReceipt(resigned(CWT_SUB, thumb("cedulon:holder:", k.holder.publicKeyPem)), created.policy);
+    assert.equal(honest.ok, true);
   });
 
   it("leaves a classic twelve-label receipt hash equal to the hash of its COSE bytes", () => {
@@ -1146,6 +1279,76 @@ describe("SD-CWT blinded receipt", () => {
       report.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("step 8 match")),
       true,
     );
+  });
+
+  it("step 9 leaves open only the currency a hidden amount belongs to", () => {
+    const k = keys();
+    const first = claims({ x402PaymentRef: "rep", currency: "USD", amount: "3", nonce: "nUSD------------" });
+    const signedFirst = signBlindedReceipt(first, k.issuerSigner, k.holder.publicKeyPem);
+    const second = claims({
+      x402PaymentRef: "rep",
+      currency: "EUR",
+      amount: "5",
+      nonce: "nEUR------------",
+      prevReceiptHash: signedFirst.receiptHash,
+    });
+    const signedSecond = signBlindedReceipt(second, k.issuerSigner, k.holder.publicKeyPem);
+    const hiddenAmount = signedFirst.disclosures.filter((item) => disclosureKey(item) !== RECEIPT_CLAIM.amount);
+    const receipts = [
+      asSigned(presentBlindedReceipt(signedFirst.issued, hiddenAmount, k.holderSigner, { aud: AUD }), k.issuer.publicKeyPem, first),
+      asSigned(presentBlindedReceipt(signedSecond.issued, signedSecond.disclosures, k.holderSigner, { aud: AUD }), k.issuer.publicKeyPem, second),
+    ];
+    const rail = generateExtractKeys();
+    const run = (eurSettled: string) =>
+      audit({
+        receipts,
+        checkpoints: [
+          signCheckpoint(
+            buildCheckpointClaims(
+              1,
+              [asSigned(signedFirst.issued, k.issuer.publicKeyPem, first), asSigned(signedSecond.issued, k.issuer.publicKeyPem, second)],
+              T0,
+              T0 + 10_000,
+              null,
+            ),
+            k.issuer.privateKeyPem,
+            k.issuer.publicKeyPem,
+          ),
+        ],
+        extract: signRailExtract(
+          {
+            accountId: "acct-1",
+            railId: "mock-rail",
+            windowStartMs: T0,
+            windowEndMs: T0 + 10_000,
+            settlements: [row("rep", { amount: "3", currency: "USD" }), row("rep", { amount: eurSettled, currency: "EUR" })],
+            clockSkewMs: 0,
+          },
+          rail.privateKeyPem,
+          rail.publicKeyPem,
+        ),
+        trust: { publicKeyPem: rail.publicKeyPem, accountId: "acct-1", railId: "mock-rail", windowStartMs: T0, windowEndMs: T0 + 10_000 },
+        issuerTrust: { publicKeyPem: k.issuer.publicKeyPem },
+        presentationAudience: AUD,
+      });
+    // EUR is all in the clear: 9 settled against 5 receipted is a finding,
+    // whatever the hidden USD amount is.
+    const short = run("9");
+    assert.equal(
+      short.findings.some((item) => item.code === "settlement-without-receipt" && item.detail.includes("EUR")),
+      true,
+      JSON.stringify(short.findings),
+    );
+    assert.equal(short.findings.some((item) => item.detail.includes("USD")), false, JSON.stringify(short.findings));
+    assert.equal(
+      short.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("step 9")),
+      true,
+      JSON.stringify(short.warnings),
+    );
+    // EUR balanced: the hidden USD amount still leaves the group open, with no finding.
+    const even = run("5");
+    assert.equal(even.findings.some((item) => item.id === "rep" && item.code !== "duplicate-ref"), false, JSON.stringify(even.findings));
+    assert.equal(even.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("step 9")), true);
   });
 
   it("two extract rows with one ref are counted apart when a hidden-ref receipt takes one", () => {
