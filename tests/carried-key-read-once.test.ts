@@ -80,4 +80,23 @@ describe("a pinned verifier reads the carried key once", () => {
     assert.equal(verifyReceiptJson(probe, issuer.publicKeyPem), false);
     assert.equal(reads, 0);
   });
+
+  it("reads the carried key only as the object's own data: an inherited one is refused, and a spread copy verifies", () => {
+    const issuer = generateReceiptKeys();
+    const receipt = signReceipt(claims(), issuer.privateKeyPem, issuer.publicKeyPem);
+    const checkpoint = signCheckpoint(buildCheckpointClaims(1, [receipt], T0, T0 + 10, null), issuer.privateKeyPem, issuer.publicKeyPem);
+    const inherit = <T extends { publicKeyPem: string }>(signed: T): T => {
+      const { publicKeyPem, ...rest } = signed;
+      return Object.assign(Object.create({ publicKeyPem }), rest) as T;
+    };
+    const receiptChild = inherit(receipt);
+    const checkpointChild = inherit(checkpoint);
+    assert.equal(receiptChild.publicKeyPem, issuer.publicKeyPem);
+    assert.equal(verifyReceiptCose(receiptChild, issuer.publicKeyPem), false);
+    assert.equal(verifyCheckpoint(checkpointChild, issuer.publicKeyPem), false);
+    assert.equal(verifyCheckpointIgnoringFurtherLabels(checkpointChild, issuer.publicKeyPem), false);
+    // The migration UPGRADING names: a spread copy holds the key as its own data.
+    assert.equal(verifyReceiptCose({ ...receiptChild, publicKeyPem: receiptChild.publicKeyPem }, issuer.publicKeyPem), true);
+    assert.equal(verifyCheckpoint({ ...checkpointChild, publicKeyPem: checkpointChild.publicKeyPem }, issuer.publicKeyPem), true);
+  });
 });

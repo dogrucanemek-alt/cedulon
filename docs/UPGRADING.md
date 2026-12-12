@@ -6,7 +6,7 @@ kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
 ## Prepared after 0.21.1: the result line of a conditional report
 
-`formatAudit` prints `result	conditional findings=0` for a passing report whose `guarantee` is `conditional`, and so does `formatWindows`, new in this release. 0.21.1's `formatAudit`, like 0.21.0's, printed `result	balanced findings=0` there, beside a `guarantee	conditional` line, so a reader of the result line alone lost the condition. A passing report with an unconditional guarantee still prints `result	balanced findings=0`. A caller that matched the balanced line to mean "passed" matches `ok` instead.
+`formatAudit` prints `result	conditional findings=0` for a passing report whose `guarantee` is `conditional`, and so does `formatWindows`, new in this release. 0.21.1's `formatAudit`, like 0.21.0's, printed `result	balanced findings=0` there, beside a `guarantee	conditional` line, so a reader of the result line alone lost the condition. The `summary` string of a report, and of each entry of `windows`, is unchanged: it counts findings and says `audit: balanced` when there are none, naming only a time reason or `disclosure-absent`, so a conditional report can still read `audit: balanced` there (an unpinned rail extract is one case). Read the condition from `guarantee` or from the result line, not from `summary`. A passing report with an unconditional guarantee still prints `result	balanced findings=0`. A caller that matched the balanced line to mean "passed" matches `ok` instead.
 
 ## Prepared after 0.21.1: new exports
 
@@ -21,7 +21,7 @@ New types: `@cedulon/audit`: `CheckNotRun`, `DisputeReport`. `@cedulon/checkpoin
 
 Two behaviours a 0.21.1 caller can see:
 
-- A field a verifier needs must be a plain data property. A getter on it, even one that returns the same value every time, makes the object refused; 0.21.0 and 0.21.1 accepted it. A known checkpoint claim held as own data that is not enumerable is read, as 0.21.0 read it. Pass plain data: copy the fields into ordinary object properties before verifying. The fields each verifier needs:
+- A field a verifier needs must be a plain data property of the object itself. A getter on it, even one that returns the same value every time, makes the object refused, and so does a value the object only inherits from its prototype, such as a `publicKeyPem` set on a class prototype; 0.21.0 and 0.21.1 accepted both. Copy each field by name, for example `{ ...signed, publicKeyPem: signed.publicKeyPem }`: a spread or `JSON.stringify` alone leaves an inherited field behind. A known checkpoint claim held as own data that is not enumerable is read, as 0.21.0 read it. Pass plain data: copy the fields into ordinary object properties before verifying. The fields each verifier needs:
 
   | Verifier | Fields that must be plain data |
   |---|---|
@@ -42,7 +42,7 @@ do not include it. Encryption of a disclosure is not in this change.
 
 `verifyDispute` in `@cedulon/audit` takes an opening, a disclosure
 record, and an optional recipient retention statement that a sender
-hands over. It does not query a store. The finding list here is 99.
+hands over. It does not query a store. With this section's codes the finding list is 99, the length of `FINDING_CODES` in this release.
 `recipient-retention-unstated` and `recipient-claims-exceed-check` are
 appended after `disclosure-absent`. The first is a warning and leaves
 the guarantee conditional. The second is a finding: the statement lists
@@ -91,7 +91,7 @@ This section is not a published release. The packages on npm at 0.21.1
 do not include it, and `FINDING_CODES` in those published packages stays 93.
 
 This tree adds `identifierScope` (-70111) and `timingAudience` (-70112).
-The finding list here is 96. `identifier-scope-unstated`,
+With this section's codes, and before the blinded receipt's, the finding list is 96. `identifier-scope-unstated`,
 `identifier-scope-global`, and `timing-audience-exceeded` are appended
 after `count-audience-exceeded`. The refusals `identifier-scope-invalid`
 and `timing-audience-invalid` are sign and decode names, not finding codes.
@@ -106,7 +106,7 @@ do not include it.
 
 A blinded receipt is an SD-CWT. The chain identity is the issued octets.
 `disclosure-absent` is appended after `timing-audience-exceeded`. The
-finding list here is 97. It is a warning, not a sign or decode refusal.
+finding list is 97 with this section's code and before the dispute records'. It is a warning, not a sign or decode refusal.
 A check that needs a claim with no disclosure stays open. The result is
 conditional. `findingObjectVersion` stays 1.
 
