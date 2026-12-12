@@ -4,11 +4,18 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
-## Prepared after 0.21.1: the result line of a conditional report
+## 0.22.0: blinded receipts, dispute records, scoped identifiers, and extract time anchors
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.9.0 and depend on
+`^0.22.0`. `release.yml` publishes the nine `@cedulon/*` packages and does
+not publish the launchers; 1.9.0 is a separate publish. The 1.8.0
+launchers depend on `^0.21.0`, which does not accept 0.22.0.
+
+### The result line of a conditional report
 
 `formatAudit` prints `result	conditional findings=0` for a passing report whose `guarantee` is `conditional`, and so does `formatWindows`, new in this release. 0.21.1's `formatAudit`, like 0.21.0's, printed `result	balanced findings=0` there, beside a `guarantee	conditional` line, so a reader of the result line alone lost the condition. The `summary` string of a report, and of each entry of `windows`, is unchanged: it counts findings and says `audit: balanced` when there are none, naming only a time reason or `disclosure-absent`, so a conditional report can still read `audit: balanced` there (an unpinned rail extract is one case). Read the condition from `guarantee` or from the result line, not from `summary`. A passing report with an unconditional guarantee still prints `result	balanced findings=0`. A caller that matched the balanced line to mean "passed" matches `ok` instead.
 
-## Prepared after 0.21.1: new exports
+### New exports
 
 Every name below is new since 0.21.1, which added none, and additive: no export was removed or renamed. The sections that follow say what each feature does.
 
@@ -35,10 +42,9 @@ Two behaviours a 0.21.1 caller can see:
   `verifyReceiptCose` does not read a COSE receipt's `signature`, so a getter there is not called.
 - The CBOR decoder reads a two-byte simple value in 32..255 (for example `simple(59)`, SD-CWT `redacted_claim_keys`) as `{ $simple: 59 }` instead of refusing it as `cbor-unsupported`. Other simple values (0..19, and `undefined`) are still refused. The encoder writes only the values the decoder reads back.
 
-## Prepared after 0.21.1: dispute opening, disclosure record, retention statement
+### Dispute opening, disclosure record, retention statement
 
-This section is not a published release. The packages on npm at 0.21.1
-do not include it. Encryption of a disclosure is not in this change.
+Encryption of a disclosure is not in this change.
 
 `verifyDispute` in `@cedulon/audit` takes an opening, a disclosure
 record, and an optional recipient retention statement that a sender
@@ -53,10 +59,7 @@ name is `retention-check-not-opened`. A later `retentionUntilMs` is
 codes. The other sign and verify refusals of these records are not
 finding codes either. `findingObjectVersion` stays 1. An opening or retention hex longer than the CBOR cap is `cbor-too-large` before the string is scanned. `verifyRecipientRetentionBound` judges a retention statement against disclosure bytes already read once. `anchoredExtractPrepared`, `verifyAnchoredExtractTimeAnchor`, and `timeAnchorCheckpointScanCount` are public and are named here so a caller can find them.
 
-## Prepared after 0.21.1: an OpenTimestamps anchor for a signed extract
-
-This section is not a published release. The packages on npm at 0.21.1
-do not include it.
+### An OpenTimestamps anchor for a signed extract
 
 `anchoredExtractOctets` and `verifyExtractTimeAnchor`, in
 `@cedulon/checkpoint`, build and check an OpenTimestamps proof for a
@@ -85,10 +88,9 @@ named once. These checks reuse the existing `time-anchor-*` codes.
 That feature adds no finding code. An audit that passes neither new option
 produces the same report as before.
 
-## Prepared after 0.21.1: scoped identifiers and a timing audience
+### Scoped identifiers and a timing audience
 
-This section is not a published release. The packages on npm at 0.21.1
-do not include it, and `FINDING_CODES` in those published packages stays 93.
+`FINDING_CODES` in the 0.21.1 packages is 93.
 
 This tree adds `identifierScope` (-70111) and `timingAudience` (-70112).
 With this section's codes, and before the blinded receipt's, the finding list is 96. `identifier-scope-unstated`,
@@ -99,10 +101,7 @@ A verifier outside `timingAudience` does not receive a pass for the checks
 that read a receipt timestamp. `scopedIdentifier` is HMAC-SHA-256 of a
 fixed encoding of role and interaction id.
 
-## Prepared after 0.21.1: blinded spend receipt
-
-This section is not a published release. The packages on npm at 0.21.1
-do not include it.
+### Blinded spend receipt
 
 A blinded receipt is an SD-CWT. The chain identity is the issued octets.
 `disclosure-absent` is appended after `timing-audience-exceeded`. The
@@ -110,10 +109,7 @@ finding list is 97 with this section's code and before the dispute records'. It 
 A check that needs a claim with no disclosure stays open. The result is
 conditional. `findingObjectVersion` stays 1.
 
-## Prepared after 0.21.1: hybrid content type and a blinded audience
-
-This section is not a published release. The packages on npm at 0.21.1
-do not include it.
+### Hybrid content type and a blinded audience
 
 `verifyPqHalf` and `verifyHybridEnvelope` take an optional content type.
 A caller from 0.21.0 that omits it, or that passes the cache or the claims

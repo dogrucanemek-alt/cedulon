@@ -52,6 +52,29 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.22.0` is prepared in this tree and is not a published npm release;
+the tag publishes it, and this paragraph is brought up to what was
+published once the registry answers. It adds the blinded spend receipt
+(SD-CWT), the dispute opening, disclosure record and retention statement,
+scoped identifiers and a timing audience, and an OpenTimestamps anchor
+for a signed extract; the 0.22.0 section of `docs/UPGRADING.md` lists the
+changes. Not in the 0.21.1 npm packages: an OpenTimestamps proof may be supplied for a
+presented extract as `extractAnchors`, with `otsProofHex` and
+`requireExtractAnchor`. The proof commits to SHA-256 of the RFC 8785
+encoding of the body, the signature and the carried key's
+SubjectPublicKeyInfo, not to the body alone. The window end is the
+signed `windowEndMs`. The same `time-anchor-*` codes are reused. A finding bound to a
+presented extract is `extract:` plus account, rail and window. A
+malformed hex proof, an unreadable proof header, and an unmatched
+digest use `id: "time-anchor"`. More than 256 such anchors is
+`audit-too-large` on `extractAnchors`. An audit that does not pass
+these options is unchanged. Extract anchors add no finding code. This
+tree's `FINDING_CODES` is 99 after `identifierScope`, `timingAudience`,
+the blinded receipt, and the dispute records: `identifier-scope-unstated`,
+`identifier-scope-global`, `timing-audience-exceeded`,
+`disclosure-absent`, `recipient-retention-unstated`, and
+`recipient-claims-exceed-check`. The published 0.21.1 packages still have 93.
+
 `0.21.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `0b74ade`, and it is what an
 installed package now answers. Measured from the published packages rather
@@ -110,24 +133,6 @@ SHA-1 for each tarball and marks 1.8.0 as `latest`. 1.6.0 and 1.7.0, named in
 the 0.19.0 and 0.20.0 paragraphs below, were prepared and never published, so
 until 1.8.0 the `latest` launchers on npm were 1.5.0, which depend on
 `^0.18.0`.
-
-Prepared in this tree after the published 0.21.1 packages, and not in
-those npm packages: an OpenTimestamps proof may be supplied for a
-presented extract as `extractAnchors`, with `otsProofHex` and
-`requireExtractAnchor`. The proof commits to SHA-256 of the RFC 8785
-encoding of the body, the signature and the carried key's
-SubjectPublicKeyInfo, not to the body alone. The window end is the
-signed `windowEndMs`. The same `time-anchor-*` codes are reused. A finding bound to a
-presented extract is `extract:` plus account, rail and window. A
-malformed hex proof, an unreadable proof header, and an unmatched
-digest use `id: "time-anchor"`. More than 256 such anchors is
-`audit-too-large` on `extractAnchors`. An audit that does not pass
-these options is unchanged. Extract anchors add no finding code. This
-tree's `FINDING_CODES` is 99 after `identifierScope`, `timingAudience`,
-the blinded receipt, and the dispute records: `identifier-scope-unstated`,
-`identifier-scope-global`, `timing-audience-exceeded`,
-`disclosure-absent`, `recipient-retention-unstated`, and
-`recipient-claims-exceed-check`. The published 0.21.1 packages still have 93.
 
 `0.20.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `76dffd5`, and it is what an
