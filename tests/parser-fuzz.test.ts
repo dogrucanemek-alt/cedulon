@@ -137,6 +137,9 @@ function oursToPlain(value: CborVal): unknown {
     return value;
   }
   if (value instanceof Uint8Array) return Buffer.from(value).toString("hex");
+  if (typeof value === "object" && value !== null && "$simple" in value && !("$map" in value)) {
+    return { simple: (value as { $simple: number }).$simple };
+  }
   if (Array.isArray(value)) return value.map(oursToPlain);
   if (isCborMap(value)) {
     return sortPairs(value.$map.map(([k, v]) => [oursToPlain(k), oursToPlain(v)]));

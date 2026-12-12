@@ -360,7 +360,7 @@ describe("core-06 c10 reviewer inputs", () => {
     assert.equal(missing.warnings.some((w) => w.code === "unstated-audit-window"), true);
   });
 
-  it("B4 and M16: a malformed acceptance digest is not a delivery mismatch, and noManifest is not compared", () => {
+  it("B4 and M16: a malformed acceptance digest is not a delivery mismatch, and an inconsistent noManifest is still compared for terms", () => {
     const issuer = generateReceiptKeys();
     const payee = generateReceiptKeys();
     const body: TradeManifestBody = {
@@ -413,7 +413,7 @@ describe("core-06 c10 reviewer inputs", () => {
     });
     assert.equal(report.findings.some((f) => f.code === "delivery-mismatch"), false);
     assert.equal(report.findings.some((f) => f.code === "manifest-terms-mismatch"), false);
-    assert.equal(report.warnings.some((w) => w.code === "manifest-terms-mismatch"), false);
+    assert.equal(report.warnings.some((w) => w.code === "manifest-terms-mismatch"), true);
     assert.equal(
       report.findings.some((f) => f.code === "malformed-acceptance-criteria-hash"),
       true,

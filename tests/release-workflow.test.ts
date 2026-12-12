@@ -417,4 +417,11 @@ describe("pre-release and post-release split", () => {
     }
     assert.ok(count >= 3, "expected at least three live-latest checks inside published-as claims");
   });
+
+  it("runs blinded receipts and dispute disclosure inside test:pq", () => {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
+    const script = pkg.scripts["test:pq"] ?? "";
+    assert.equal(script.includes("tests/blinded-receipt.test.ts"), true);
+    assert.equal(script.includes("tests/dispute-disclosure.test.ts"), true);
+  });
 });

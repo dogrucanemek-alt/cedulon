@@ -4,6 +4,123 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## 0.22.0: blinded receipts, dispute records, scoped identifiers, and extract time anchors
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.9.0 and depend on
+`^0.22.0`. `release.yml` publishes the nine `@cedulon/*` packages and does
+not publish the launchers; 1.9.0 is a separate publish. The 1.8.0
+launchers depend on `^0.21.0`, which does not accept 0.22.0.
+
+### The result line of a conditional report
+
+`formatAudit` prints `result	conditional findings=0` for a passing report whose `guarantee` is `conditional`, and so does `formatWindows`, new in this release. 0.21.1's `formatAudit`, like 0.21.0's, printed `result	balanced findings=0` there, beside a `guarantee	conditional` line, so a reader of the result line alone lost the condition. The `summary` string of a report, and of each entry of `windows`, is unchanged: it counts findings and says `audit: balanced` when there are none, naming only a time reason or `disclosure-absent`, so a conditional report can still read `audit: balanced` there (an unpinned rail extract is one case). Read the condition from `guarantee` or from the result line, not from `summary`. A passing report with an unconditional guarantee still prints `result	balanced findings=0`. A caller that matched the balanced line to mean "passed" matches `ok` instead.
+
+### New exports
+
+Every name below is new since 0.21.1, which added none, and additive: no export was removed or renamed. The sections that follow say what each feature does.
+
+- `@cedulon/cose`: `COSE_HDR_KCWT`, `COSE_HDR_SD_ALG`, `COSE_HDR_SD_CLAIMS`, `COSE_HDR_TYP`, `CTY_BLINDED_RECEIPT`, `CTY_DISCLOSURE_RECORD`, `CTY_DISPUTE_OPENING`, `CTY_KBT`, `CTY_RECIPIENT_RETENTION`, `KBT_TYP`, `SD_ALG_SHA256`, `SD_CWT_TYP`, `cborSimple`, `classicBlindedIssuedOctets`, `classifyBlindedClassic`, `decodeCoseSign1AllowingUnprotected`, `isBlindedHybridClassic`, `isCborSimple`, `mapGetSimple`, `signCoseSign1WithHeader`.
+- `@cedulon/receipts`: `DISPUTE_CHECK_CLAIMS`, `blindedIssuedOctets`, `claimsReadByChecks`, `disclosureRecordHash`, `disputeOpeningHash`, `keyThumbprint`, `presentBlindedReceipt`, `sdCwtRedactedClaimHash`, `signBlindedReceipt`, `signDisclosureRecord`, `signDisclosureRecordUnchecked`, `signDisputeOpening`, `signDisputeOpeningUnchecked`, `signHybridBlindedReceipt`, `signRecipientRetention`, `verifyBlindedReceipt`, `verifyDisclosureRecord`, `verifyDisputeOpening`, `verifyRecipientRetention`.
+- `@cedulon/checkpoint`: `IDENTIFIER_SCOPES`, `checkpointClaimsFor0210Verifier`, `isIdentifierScope`, `verifiedStructuralClaims`, `verifierOutsideTimingAudience`.
+- `@cedulon/audit`: `formatWindows`.
+
+New types: `@cedulon/audit`: `CheckNotRun`, `DisputeReport`. `@cedulon/checkpoint`: `ExtractAnchorSource`, `IdentifierScope`, `VerifyExtractTimeAnchorOptions`. `@cedulon/cose`: `BlindedClassicParse`, `CborSimple`, `CoseSign1Loose`. `@cedulon/receipts`: `BlindedReceipt`, `BlindedSignOptions`, `BlindedSpendClaims`, `BlindedVerifiedClaims`, `BlindedVerifyResult`, `DisclosureBinding`, `DisclosureClaims`, `DisclosureRecord`, `DisclosureVerifyResult`, `DisputeOpening`, `DisputeOpeningClaims`, `DisputeRoots`, `OpeningVerifyResult`, `RecipientRetention`, `RetentionClaims`, `RetentionVerifyResult`.
+
+Two behaviours a 0.21.1 caller can see:
+
+- A field a verifier needs must be a plain data property of the object itself. A getter on it, even one that returns the same value every time, makes the object refused, and so does a value the object only inherits from its prototype, such as a `publicKeyPem` set on a class prototype; 0.21.0 and 0.21.1 accepted both. Copy each field by name, for example `{ ...signed, publicKeyPem: signed.publicKeyPem }`: a spread or `JSON.stringify` alone leaves an inherited field behind. A known checkpoint claim held as own data that is not enumerable is read, as 0.21.0 read it. Pass plain data: copy the fields into ordinary object properties before verifying. The fields each verifier needs:
+
+  | Verifier | Fields that must be plain data |
+  |---|---|
+  | `verifyCheckpoint`, `verifyCheckpointIgnoringFurtherLabels` | `claims`, `coseHex`, `publicKeyPem` |
+  | `verifyCheckpointUnderPin` | `claims`, `coseHex` (the key is the pin) |
+  | `verifyReceiptCose` | `claims`, `coseHex`, `publicKeyPem` |
+  | `verifyReceiptJson` | `claims`, `signature`, `publicKeyPem` |
+  | `verifyReceipt` | `claims`, `coseHex`, `publicKeyPem` for a COSE receipt, checked as `verifyReceiptCose`. `encoding` is read once with an ordinary read to choose the path, so a getter there is called, not refused. A JSON receipt returns false, as in 0.21.0 (use `verifyReceiptJson`) |
+  | `verifyReceiptUnderPin` | `claims`, `coseHex`, `encoding` (a JSON receipt is refused, as in 0.21.0) |
+
+  `verifyReceiptCose` does not read a COSE receipt's `signature`, so a getter there is not called.
+- The CBOR decoder reads a two-byte simple value in 32..255 (for example `simple(59)`, SD-CWT `redacted_claim_keys`) as `{ $simple: 59 }` instead of refusing it as `cbor-unsupported`. Other simple values (0..19, and `undefined`) are still refused. The encoder writes only the values the decoder reads back.
+
+### Dispute opening, disclosure record, retention statement
+
+Encryption of a disclosure is not in this change.
+
+`verifyDispute` in `@cedulon/audit` takes an opening, a disclosure
+record, and an optional recipient retention statement that a sender
+hands over. It does not query a store. With this section's codes the finding list is 99, the length of `FINDING_CODES` in this release.
+`recipient-retention-unstated` and `recipient-claims-exceed-check` are
+appended after `disclosure-absent`. The first is a warning and leaves
+the guarantee conditional. The second is a finding: the statement lists
+a claim the opening's checks do not read. A check the opening does not
+name is `retention-check-not-opened`. A later `retentionUntilMs` is
+`retention-until-exceeded`. A claim the disclosure did not disclose is
+`retention-claim-undisclosed`. Those three are refusals, not finding
+codes. The other sign and verify refusals of these records are not
+finding codes either. `findingObjectVersion` stays 1. An opening or retention hex longer than the CBOR cap is `cbor-too-large` before the string is scanned. `verifyRecipientRetentionBound` judges a retention statement against disclosure bytes already read once. `anchoredExtractPrepared`, `verifyAnchoredExtractTimeAnchor`, and `timeAnchorCheckpointScanCount` are public and are named here so a caller can find them.
+
+### An OpenTimestamps anchor for a signed extract
+
+`anchoredExtractOctets` and `verifyExtractTimeAnchor`, in
+`@cedulon/checkpoint`, build and check an OpenTimestamps proof for a
+presented extract. The anchored octets are the UTF-8 of the RFC 8785
+encoding of `{ "body", "signature", "spki" }`: an I-JSON copy of the
+scoped body, the signature decoded with the rail verifier's base64
+rule and re-encoded as standard padded base64, and the base64 of the
+carried key's SubjectPublicKeyInfo DER. A private-key PEM is refused. The proof commits to SHA-256 of
+those octets. A proof over the body alone does not match.
+
+`audit` and `auditWindows` take `extractAnchors` as one object or a
+list. The proof is `otsProofHex`, lowercase hex with the same grammar
+as `timeAnchor`. `hex-odd`, `hex-not-lowercase` and `hex-not-hex` are
+`presented-object-malformed` on `time-anchor`. More than 256 anchors
+throws `audit-too-large` on `extractAnchors`. The window end compared
+with the block time is the signed `windowEndMs` of the extract the
+proof digest matches. `endMs` on the anchor object does not replace
+that claim; a different value is `time-anchor-endms-mismatch`. An
+anchor whose digest matches no presented extract is
+`time-anchor-digest-mismatch`. `requireExtractAnchor` true warns
+`time-anchor-missing` for each presented extract that has no proof, and
+that warning names the extract's account, rail and window. One anchor
+does not cover another extract. A neighbour extract used for a boundary
+decision is in that set. On `auditWindows` each window's extract is
+named once. These checks reuse the existing `time-anchor-*` codes.
+That feature adds no finding code. An audit that passes neither new option
+produces the same report as before.
+
+### Scoped identifiers and a timing audience
+
+`FINDING_CODES` in the 0.21.1 packages is 93.
+
+This tree adds `identifierScope` (-70111) and `timingAudience` (-70112).
+With this section's codes, and before the blinded receipt's, the finding list is 96. `identifier-scope-unstated`,
+`identifier-scope-global`, and `timing-audience-exceeded` are appended
+after `count-audience-exceeded`. The refusals `identifier-scope-invalid`
+and `timing-audience-invalid` are sign and decode names, not finding codes.
+A verifier outside `timingAudience` does not receive a pass for the checks
+that read a receipt timestamp. `scopedIdentifier` is HMAC-SHA-256 of a
+fixed encoding of role and interaction id.
+
+### Blinded spend receipt
+
+A blinded receipt is an SD-CWT. The chain identity is the issued octets.
+`disclosure-absent` is appended after `timing-audience-exceeded`. The
+finding list is 97 with this section's code and before the dispute records'. It is a warning, not a sign or decode refusal.
+A check that needs a claim with no disclosure stays open. The result is
+conditional. `findingObjectVersion` stays 1.
+
+### Hybrid content type and a blinded audience
+
+`verifyPqHalf` and `verifyHybridEnvelope` take an optional content type.
+A caller from 0.21.0 that omits it, or that passes the cache or the claims
+callback in that position, still verifies. The default content type is the
+0.21.0 role default. `verifyHybridBlindedReceipt` takes an optional `aud`.
+Without `aud`, an issued SD-CWT is checked and a presentation is refused.
+With `aud`, only a presentation for that audience is accepted; an issued
+SD-CWT is `missing-kbt`. On both paths `iss` must name the classic pin that
+verified the issued octets (`issuer-signature`) and `sub` must name the
+`cnf` key (`kbt-cnf`).
+
 ## 0.21.1: fixes to 0.21.0, no new API
 
 - `audit(input, undefined)`: a second argument that is present but `undefined` is `presented-object-malformed` with id `policy` and detail `hybrid-policy-invalid`, as `null` or a number already was. 0.21.0 ran the classic audit for an explicit `undefined`, as if the argument were absent. The one-argument call is unchanged. A policy object that throws when read (a revoked Proxy) is now the fixed failing report instead of an exception.
@@ -30,7 +147,10 @@ value of them. Signing and decoding refuse `retention-until-invalid`,
 instant below `endMs` can still be signed; the audit reports it.
 Changing a signed claim breaks the signature.
 `verifyCheckpointIgnoringFurtherLabels` still accepts a checkpoint that
-carries the new labels and still checks the structural ones.
+carries the new labels and still checks the structural ones. A true
+result attests only those seven fields. 0.21.0 reads a 0.20.1
+seven-field checkpoint. 0.20.1 does not accept a later label on the
+presented object.
 
 `audit` and `auditWindows` report the claims as follows.
 `retention-before-window-end` is a finding when `retentionUntilMs` is
@@ -55,9 +175,10 @@ raised. Each note names the checkpoint's epoch.
 `otsProofHex`, lowercase hex with the same grammar as `coseHex`. The
 audit does not accept the proof as bytes. `hex-odd`,
 `hex-not-lowercase` and `hex-not-hex` are `presented-object-malformed`
-on `time-anchor`. `requireTimeAnchor` true warns `time-anchor-missing`
+on `time-anchor`. An empty string or a non-text `otsProofHex` is
+`presented-object-malformed` with detail `ots-proof-not-text`. `requireTimeAnchor` true warns `time-anchor-missing`
 for each presented checkpoint that has no proof, names that
-checkpoint's epoch, and leaves the guarantee conditional. The window
+checkpoint's epoch from the signed bytes, and leaves the guarantee conditional. A proof whose verification status is not a full success does not cover the checkpoint. `pending` does not cover. A hard `time-anchor-*` finding leaves the guarantee conditional. The window
 end compared with the block time is the signed `endMs` of the
 checkpoint the proof digest matches. `endMs` on the anchor object does
 not replace that claim. The verifier does not fetch a block header.
@@ -197,7 +318,7 @@ hybrid policy configuration (`HybridPolicyConfig`) as its second argument
 and prepares the policy itself; the prepared `HybridPolicy` is for
 `verifyHybridEnvelope` and the hybrid verify functions. `checkHybridPresentedForm` walks the wrapper. `audit`
 with no policy argument, or with `{ mode: "classic" }`, is the classic
-audit of this tree, including `duplicate-nonce`. `auditWindows` takes no
+audit of this tree, including `duplicate-nonce`. `audit(input, undefined)`, and a wrapper that forwards an explicit `undefined` policy, are `hybrid-policy-invalid`. `auditWindows` takes no
 hybrid policy. The MCP server and the demo CLI call `audit` with one
 argument. The x402 adapter does not call `audit`. The four codes appended after
 `presented-object-malformed`, in that order, are `pq-signature-missing`,

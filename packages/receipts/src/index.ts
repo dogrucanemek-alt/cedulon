@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, verify } from "node:crypto";
 import { AMOUNT_RE, canonical, hashClaimRefusal, isUintClaim, isValidHashText, jcsEncodeRefusal } from "@cedulon/core";
 import {
   CTY_COUNTERSIGN,
@@ -23,6 +23,9 @@ import {
   type PqSigner,
   type Signer,
 } from "@cedulon/cose";
+import { blindedIssuedOctets } from "./blinded.ts";
+
+export { blindedIssuedOctets };
 
 export { pemSigner, type Signer } from "@cedulon/cose";
 
@@ -101,6 +104,35 @@ function assertTextClaim(value: unknown, name: string): void {
 
 export function isValidNonce(nonce: string): boolean {
   return Buffer.byteLength(nonce, "utf8") >= NONCE_MIN_BYTES;
+}
+
+/**
+ * HMAC-SHA-256 of a fixed encoding of role and interaction id, lowercase hex.
+ * A string key is UTF-8. A byte key is the raw HMAC key. Only the domain
+ * that holds the key can resolve the text.
+ */
+export function scopedIdentifier(
+  domainKey: string | Uint8Array,
+  role: "payer" | "payee",
+  interactionId: string,
+): string {
+  const keyBytes = typeof domainKey === "string" ? Buffer.from(domainKey, "utf8") : Buffer.from(domainKey);
+  if (keyBytes.length === 0) throw new Error("scoped-identifier-key-empty");
+  if (role !== "payer" && role !== "payee") throw new Error("scoped-identifier-role-invalid");
+  if (interactionId === "") throw new Error("scoped-identifier-interaction-empty");
+  // Refuse before UTF-8 encoding. Buffer.from maps an unpaired surrogate to U+FFFD,
+  // so two different ids would otherwise share one HMAC message.
+  if (!(interactionId as unknown as { isWellFormed(): boolean }).isWellFormed()) {
+    throw new Error("scoped-identifier-interaction-malformed");
+  }
+  const id = Buffer.from(interactionId, "utf8");
+  const message = Buffer.concat([
+    Buffer.from("cedulon-scoped-identifier-v1", "ascii"),
+    Buffer.from([0x00, role === "payer" ? 0x01 : 0x02, 0x00]),
+    Buffer.from([(id.length >>> 24) & 0xff, (id.length >>> 16) & 0xff, (id.length >>> 8) & 0xff, id.length & 0xff]),
+    id,
+  ]);
+  return createHmac("sha256", keyBytes).update(message).digest("hex");
 }
 
 export function generateReceiptKeys(): { publicKeyPem: string; privateKeyPem: string } {
@@ -234,6 +266,17 @@ function presentedClaimsAreObject(claims: unknown): boolean {
   return claims !== null && typeof claims === "object";
 }
 
+/** Own data, one read. An accessor is absent, so a later check cannot see a different value. */
+function ownPresented(signed: object, key: string): unknown {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(signed, key);
+    if (desc === undefined || desc.get !== undefined || !("value" in desc)) return undefined;
+    return desc.value;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * @deprecated The JSON encoding is outside the core profile (MUST-T4-1);
  * the profile's verifiers refuse it as receipt-not-cose. Only the padded
@@ -241,31 +284,25 @@ function presentedClaimsAreObject(claims: unknown): boolean {
  * signature text, so a second spelling would be a second identity.
  */
 export function verifyReceiptJson(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
-  // Each field is read once: the value compared with the pin is the value verified.
-  const pem = signed.publicKeyPem;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
-  // before the signature question is asked.
-  if (typeof pem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
-    return false;
-  }
-  // Read once, after the key check, as 0.21.0 read them after it.
-  const claims = signed.claims;
-  const sig0 = signed.signature;
+  // before the signature question is asked. The pin and the PEM are each read once.
+  if (signed === null || typeof signed !== "object") return false;
+  const pin = expectedIssuerKeyPem === undefined ? undefined : String(expectedIssuerKeyPem);
+  const publicKeyPem = ownPresented(signed, "publicKeyPem");
+  const claims = ownPresented(signed, "claims");
+  const sig = ownPresented(signed, "signature");
+  if (typeof publicKeyPem !== "string") return false;
+  if (pin !== undefined && !sameSpkiKey(publicKeyPem, pin)) return false;
   if (!presentedClaimsAreObject(claims)) return false;
-  if (claims.noManifest !== (claims.manifestHash === null)) {
-    return false;
-  }
-  const sig = sig0;
-  if (sig === "" || Buffer.from(sig, "base64").toString("base64") !== sig) {
-    return false;
-  }
+  const presented = claims as SpendReceiptClaims;
+  if (presented.noManifest !== (presented.manifestHash === null)) return false;
+  if (typeof sig !== "string" || sig === "" || Buffer.from(sig, "base64").toString("base64") !== sig) return false;
   try {
     // Same reason the COSE sibling encodes inside its try: a claim set
     // carrying a value RFC 8785 cannot encode is unverifiable, and this
     // function's contract is to say so rather than to throw.
-    const payload = Buffer.from(canonical(claims), "utf8");
-    return verify(null, payload, pem, Buffer.from(sig, "base64"));
+    const payload = Buffer.from(canonical(presented), "utf8");
+    return verify(null, payload, publicKeyPem, Buffer.from(sig, "base64"));
   } catch {
     return false;
   }
@@ -312,35 +349,28 @@ export function signReceiptCose(
 }
 
 export function verifyReceiptCose(signed: SignedReceipt, expectedIssuerKeyPem?: string): boolean {
-  // Each field is read once: the value compared with the pin is the value verified.
-  const pem = signed.publicKeyPem;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
-  // before the signature question is asked.
-  if (typeof pem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
-    return false;
-  }
-  // Read once, after the key check, as 0.21.0 read them after it.
-  const claims = signed.claims;
-  const coseHex = signed.coseHex;
-  if (!coseHex) {
-    return false;
-  }
+  // before the signature question is asked. The pin and the PEM are each read once.
+  if (signed === null || typeof signed !== "object") return false;
+  const pin = expectedIssuerKeyPem === undefined ? undefined : String(expectedIssuerKeyPem);
+  const publicKeyPem = ownPresented(signed, "publicKeyPem");
+  const coseHex = ownPresented(signed, "coseHex");
+  const claims = ownPresented(signed, "claims");
+  if (typeof publicKeyPem !== "string") return false;
+  if (pin !== undefined && !sameSpkiKey(publicKeyPem, pin)) return false;
+  if (typeof coseHex !== "string" || coseHex.length === 0) return false;
   if (!presentedClaimsAreObject(claims)) return false;
-  if (claims.noManifest !== (claims.manifestHash === null)) {
-    return false;
-  }
+  const presented = claims as SpendReceiptClaims;
+  if (presented.noManifest !== (presented.manifestHash === null)) return false;
   try {
     const bytes = hexToBytes(coseHex);
-    if (!verifyCoseSign1(bytes, pem, CTY_RECEIPT)) {
-      return false;
-    }
+    if (!verifyCoseSign1(bytes, publicKeyPem, CTY_RECEIPT)) return false;
     const msg = decodeCoseSign1(bytes);
     const decoded = claimsFromCbor(msg.payload);
     // The signer refuses a nonce under 16 UTF-8 bytes. The same shape is a
     // verification rule: a COSE object that already carries a short nonce
     // does not verify. Eight U+00E9 characters are 16 UTF-8 bytes and pass.
-    return canonical(decoded) === canonical(claims) && isValidNonce(decoded.nonce);
+    return canonical(decoded) === canonical(presented) && isValidNonce(decoded.nonce);
   } catch {
     // Anything unreadable is unverified, which is fail-closed on its own.
     // A caller that wants to say why asks coseDecodeRefusalHex; see the note
@@ -426,24 +456,22 @@ export function verifyReceipt(signed: SignedReceipt, expectedIssuerKeyPem?: stri
  * Attestation follows this question, not the unsigned `publicKeyPem` field.
  */
 export function verifyReceiptUnderPin(signed: SignedReceipt, pinPem: string): boolean {
-  if (signed.encoding !== "cose") {
-    return false;
-  }
-  if (!presentedClaimsAreObject(signed.claims)) return false;
-  if (signed.claims.noManifest !== (signed.claims.manifestHash === null)) {
-    return false;
-  }
-  if (!signed.coseHex) {
-    return false;
-  }
+  if (signed === null || typeof signed !== "object") return false;
+  const pin = String(pinPem);
+  const encoding = ownPresented(signed, "encoding");
+  const claims = ownPresented(signed, "claims");
+  const coseHex = ownPresented(signed, "coseHex");
+  if (encoding !== "cose") return false;
+  if (!presentedClaimsAreObject(claims)) return false;
+  const presented = claims as SpendReceiptClaims;
+  if (presented.noManifest !== (presented.manifestHash === null)) return false;
+  if (typeof coseHex !== "string" || coseHex.length === 0) return false;
   try {
-    const bytes = hexToBytes(signed.coseHex);
-    if (!verifyCoseSign1(bytes, pinPem, CTY_RECEIPT)) {
-      return false;
-    }
+    const bytes = hexToBytes(coseHex);
+    if (!verifyCoseSign1(bytes, pin, CTY_RECEIPT)) return false;
     const msg = decodeCoseSign1(bytes);
     const decoded = claimsFromCbor(msg.payload);
-    return canonical(decoded) === canonical(signed.claims) && isValidNonce(decoded.nonce);
+    return canonical(decoded) === canonical(presented) && isValidNonce(decoded.nonce);
   } catch {
     return false;
   }
@@ -559,7 +587,11 @@ export function verifyCounterSignature(signed: SignedReceipt, payeePublicKeyPem?
  */
 export function receiptHash(signed: SignedReceipt): string {
   if (signed.encoding === "cose" && signed.coseHex) {
-    return sha256Hex(Buffer.from(hexToBytes(signed.coseHex)));
+    const bytes = hexToBytes(signed.coseHex);
+    // A blinded presentation hashes to the issued SD-CWT. A classic receipt
+    // hashes its own bytes; blindedIssuedOctets returns null for that profile.
+    const issued = blindedIssuedOctets(bytes);
+    return sha256Hex(Buffer.from(issued ?? bytes));
   }
   return sha256Hex(canonical({ claims: signed.claims, signature: signed.signature }));
 }
@@ -684,7 +716,9 @@ export function signHybridReceipt(
  * `readPresentedJson` before calling this function.
  */
 export function verifyHybridReceipt(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
-  return verifyHybridEnvelope(evidence, policy, "receipt", (payload, nested) => receiptClaimsOk(payload, nested));
+  return verifyHybridEnvelope(evidence, policy, "receipt", CTY_RECEIPT, (payload, nested) =>
+    receiptClaimsOk(payload, nested),
+  );
 }
 
 function receiptClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {
@@ -734,3 +768,44 @@ export function verifyDisputeBundle(bundle: DisputeEvidenceBundle): boolean {
     bundle.receiptCanonical.length > 0
   );
 }
+
+export {
+  presentBlindedReceipt,
+  sdCwtRedactedClaimHash,
+  signBlindedReceipt,
+  signHybridBlindedReceipt,
+  verifyBlindedReceipt,
+  verifyHybridBlindedReceipt,
+  type BlindedReceipt,
+  type BlindedSignOptions,
+  type BlindedSpendClaims,
+  type BlindedVerifiedClaims,
+  type BlindedVerifyResult,
+} from "./blinded.ts";
+export {
+  DISPUTE_CHECK_CLAIMS,
+  claimsReadByChecks,
+  disclosureRecordHash,
+  disputeOpeningHash,
+  keyThumbprint,
+  signDisclosureRecord,
+  signDisclosureRecordUnchecked,
+  signDisputeOpening,
+  signDisputeOpeningUnchecked,
+  signRecipientRetention,
+  verifyDisclosureRecord,
+  verifyDisputeOpening,
+  verifyRecipientRetention,
+  verifyRecipientRetentionBound,
+  type DisclosureBinding,
+  type DisclosureClaims,
+  type DisclosureRecord,
+  type DisclosureVerifyResult,
+  type DisputeOpening,
+  type DisputeOpeningClaims,
+  type DisputeRoots,
+  type OpeningVerifyResult,
+  type RetentionClaims,
+  type RetentionVerifyResult,
+  type RecipientRetention,
+} from "./dispute.ts";

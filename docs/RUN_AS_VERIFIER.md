@@ -89,7 +89,7 @@ Expected stdout:
 
 ```
 summary	audit: balanced
-result	balanced findings=0
+result	conditional findings=0
 guarantee	conditional
 counts	receipts	submitted=2 attested=0 covering=2 in-scope=2 aborted=0 settled=2 matched=2 deferred=0 carried=0 unmatched=0 repeated=0 unreconciled=0
 counts	settlements	rows=2 matched=2 deferred=0 unmatched=0 repeated=0 unreconciled=0

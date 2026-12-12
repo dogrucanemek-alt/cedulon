@@ -102,6 +102,9 @@ jobs:
       - run: npm run test:pre-release
       - run: npm run guard:claims
       - run: npm run guard:crlf
+      # Posted drafts are frozen in the tree; this compares their list with the
+      # IETF datatracker, which alone sees a revision removed with its list lines.
+      - run: npm run check:posted-drafts
 
       # A package that has never been published cannot go out through
       # trusted publishing: the publisher is configured on the package's own
@@ -126,6 +129,12 @@ jobs:
 
       # Dependency order. Reversed, npm cannot resolve what it is asked to
       # install. base-extract and mcp-guard are private and stay unshipped.
+      # When the workspace version moves, every internal @cedulon/* range
+      # moves to the new version in the same change (tests/release-manifest
+      # checks it). Phase B code in audit, receipts and checkpoint uses names
+      # 0.21.0 of cose, receipts and checkpoint do not export, among them
+      # anchoredExtractOctets and verifyExtractTimeAnchor; a caret that still
+      # admits 0.21.0 would install those packages.
       - name: send them in dependency order
         run: |
           set -e

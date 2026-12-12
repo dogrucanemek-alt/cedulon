@@ -146,12 +146,50 @@ diagnostics, in this order: `time-anchor-missing`,
 `time-anchor-header-malformed`, `time-anchor-bad-window`,
 `time-anchor-endms-mismatch`, `retention-before-window-end`,
 `retention-unstated`, `retention-short`, `count-audience-unstated`,
-`count-audience-exceeded`. The refusals `retention-until-invalid`,
-`dispute-period-invalid` and `count-audience-invalid` are sign and
-decode names, not finding codes. Adding these codes does not change
-`findingObjectVersion`, which stays 1. The published `0.20.1` packages
-still report 62 finding codes. This tree prepares the longer list at
-0.21.0 and is not a published npm release.
+`count-audience-exceeded`. An extract time anchor reuses these codes
+and does not add one. The finding `id` names a checkpoint as `epoch-`
+plus the epoch. A finding bound to a presented extract is `extract:`
+plus its account, rail and window. A malformed hex proof, an unreadable
+proof header, and an unmatched digest use `id: "time-anchor"`. The
+refusals `retention-until-invalid`, `dispute-period-invalid` and
+`count-audience-invalid` are sign and decode names, not finding codes.
+Adding these codes does not change `findingObjectVersion`, which stays
+1. The published `0.20.1` packages still report 62 finding codes.
+0.21.0 is a published release and its packages report 93 codes,
+including this time-anchor and retention list.
+
+After `count-audience-exceeded` this tree appends
+`identifier-scope-unstated`, `identifier-scope-global`, and
+`timing-audience-exceeded`. The refusals `identifier-scope-invalid` and
+`timing-audience-invalid` are sign and decode names, not finding codes.
+`findingObjectVersion` stays 1. An optional `checksNotRun` array on the
+finding object lists checks that were not run; it is omitted when empty.
+The published 0.21.0 packages still report 93 finding codes.
+
+After `timing-audience-exceeded` this tree appends `disclosure-absent`.
+It is a warning. A blinded receipt did not disclose a claim that one
+check reads, so that check was not run. The guarantee is conditional.
+It is not a pass and it is not a balanced result. The refusal names of
+the blinded profile (`missing-kbt`, `kbt-aud`, `kbt-cnf`,
+`disclosure-digest-mismatch`, `disclosure-structural`,
+`duplicate-disclosure`) are sign and verify names, not finding codes.
+`findingObjectVersion` stays 1. That brought this tree's `FINDING_CODES` to 97.
+
+After `disclosure-absent` this tree appends `recipient-retention-unstated`
+and `recipient-claims-exceed-check`. The first is a warning: a dispute
+was handed over without the recipient's retention statement, and the
+guarantee is conditional. The second is a finding: the statement lists
+a claim that none of the opening's checks reads. The refusal names of the
+dispute records (`missing-dispute-id`, `unpinned-signer`,
+`receipt-unheld`, `opener-mismatch`, `recipient-not-party`,
+`claim-not-requested`, `claim-outside-check`, `structural-claim`,
+`opening-unverified`, `retention-dispute-mismatch`,
+`retention-thumbprint-mismatch`, `retention-record-hash`,
+`retention-check-not-opened`, `retention-until-exceeded`,
+`retention-claim-undisclosed`) are sign and
+verify names, not finding codes. `findingObjectVersion` stays 1. This
+tree's `FINDING_CODES` is 99. The published 0.21.0 packages still
+report 93.
 
 ## Unknown codes
 

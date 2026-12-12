@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { AUDIT_MAX_CHECKPOINTS, audit, auditWindows, timeAnchorVerificationCount, type AuditReport } from "@cedulon/audit";
+import { AUDIT_MAX_CHECKPOINTS, audit, auditWindows, formatWindows, timeAnchorVerificationCount, type AuditReport } from "@cedulon/audit";
 import {
   DEFAULT_BLOCK_TIME_TOLERANCE_MS,
   DEFAULT_TIME_ANCHOR_LAG_MS,
@@ -939,6 +939,19 @@ describe("auditWindows time anchor", () => {
     assert.equal(plain.guarantee, "unconditional");
   });
 
+  it("a conditional run with no time reason ends with result conditional, not balanced", () => {
+    const { input } = twoWindows();
+    // The extracts are signed, but the verifier holds no rail pin: the guarantee is conditional.
+    const { trust: _trust, ...unpinned } = input;
+    const report = auditWindows(unpinned as typeof input);
+    assert.equal(report.ok, true, JSON.stringify(report.findings));
+    assert.equal(report.guarantee, "conditional");
+    const lines = formatWindows(report).split("\n");
+    assert.match(lines[0] ?? "", /^summary\taudit: conditional/);
+    assert.equal(lines.includes("result\tbalanced findings=0"), false, lines.join("\n"));
+    assert.match(lines[1] ?? "", /^result\tconditional findings=0/);
+  });
+
   it("two consecutive windows with one anchor give exactly one time-anchor-missing warning", () => {
     const { input, cp0, cp1 } = twoWindows();
     const report = auditWindows({
@@ -953,6 +966,12 @@ describe("auditWindows time anchor", () => {
     assert.equal(missing.some((item) => item.id === `epoch-${cp0.claims.epoch}`), false);
     const findings = [...report.findings, ...report.windows.flatMap((w) => w.findings)];
     assert.equal(findings.some((item) => item.code === "time-anchor-digest-mismatch"), false);
+    const printed = formatWindows(report);
+    assert.equal(printed.includes("balanced findings=0"), false);
+    assert.equal(printed.includes("time-anchor-missing"), true);
+    assert.equal(printed.split("\n")[0]?.startsWith("summary\taudit: balanced"), false);
+    assert.match(printed.split("\n")[0] ?? "", /^summary\taudit: conditional/);
+    assert.equal(report.guarantee, "conditional");
   });
 
   it("an early anchor in window 2 is a finding against the signed endMs", () => {
@@ -1095,6 +1114,7 @@ describe("FAZ-A time anchor fixes", () => {
     const copy = fn.indexOf("hexToBytes(");
     assert.ok(bound !== -1 && copy !== -1 && bound < copy, "digest lookup must bound the proof before hexToBytes copies it");
   });
+
   it("treats an empty or non-text otsProofHex as a malformed presentation", () => {
     const { keys, receipts } = chain();
     const checkpoint = signCheckpoint(
@@ -1179,6 +1199,64 @@ describe("FAZ-A time anchor fixes", () => {
     assert.equal(mismatch.id, `epoch-${checkpoint.claims.epoch}`);
     assert.notEqual(mismatch.id, "epoch-99");
   });
+
+  it("scans each checkpoint digest once for the whole anchor list", async () => {
+    const keys = generateReceiptKeys();
+    const made = [0, 1, 2, 3].map((i) => {
+      const receipt = signReceipt(
+        {
+          payer: "p",
+          payee: "q",
+          amount: "1",
+          currency: "USD",
+          policyHash: TEST_HASH,
+          manifestHash: null,
+          noManifest: true,
+          x402PaymentRef: `x402-n${i}`,
+          timestampMs: END_MS + i,
+          nonce: `n${i}`.padEnd(16, "-"),
+          prevReceiptHash: null,
+          outcome: "settled" as const,
+        },
+        keys.privateKeyPem,
+        keys.publicKeyPem,
+      );
+      const checkpoint = signCheckpoint(
+        buildCheckpointClaims(i + 1, [receipt], END_MS + i, END_MS + i + 1, null),
+        keys.privateKeyPem,
+        keys.publicKeyPem,
+      );
+      return { receipt, checkpoint, anchor: anchorOf(checkpoint) };
+    });
+    const mod = (await import("@cedulon/audit")) as { timeAnchorCheckpointScanCount?: () => number };
+    assert.equal(typeof mod.timeAnchorCheckpointScanCount, "function");
+    const before = mod.timeAnchorCheckpointScanCount!();
+    audit({
+      receipts: made.map((item) => item.receipt),
+      checkpoints: made.map((item) => item.checkpoint),
+      issuerTrust: { publicKeyPem: keys.publicKeyPem },
+      timeAnchor: made.map((item) => item.anchor),
+    });
+    // One scan per checkpoint and one bind per proof: linear in slots plus anchors.
+    assert.ok(mod.timeAnchorCheckpointScanCount!() - before <= 3 * made.length);
+  });
+
+  it("many copies of one checkpoint with one proof each stay linear in the coverage pass", async () => {
+    const { input, checkpoint } = spendWindow();
+    const copies = 40;
+    const mod = (await import("@cedulon/audit")) as { timeAnchorCheckpointScanCount?: () => number };
+    const before = mod.timeAnchorCheckpointScanCount!();
+    const report = audit({
+      ...input,
+      checkpoints: Array.from({ length: copies }, () => checkpoint),
+      timeAnchor: Array.from({ length: copies }, () => anchorOf(checkpoint)),
+      requireTimeAnchor: true,
+    });
+    const work = mod.timeAnchorCheckpointScanCount!() - before;
+    assert.equal(report.warnings.some((w) => w.code === "time-anchor-missing"), false, JSON.stringify(report.warnings));
+    assert.ok(work <= 4 * copies, `work ${work} for ${copies} copies and ${copies} proofs`);
+  });
+
   it("a pinned header that is not text is time-anchor-header-malformed, not an exception", () => {
     const { input, checkpoint } = spendWindow();
     const good = anchorOf(checkpoint);

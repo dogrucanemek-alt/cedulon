@@ -1,5 +1,27 @@
 node_modules/
 dist/
+
+# Vendored 0.21.0 verifier used by tests/scope-timing.test.ts. A clone must
+# load this tree, not a developer worktree. The two ignores above would
+# hide it; the directories have to be re-included one level at a time.
+!tests/fixtures/verifier-0.21.0/node_modules/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/checkpoint/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/checkpoint/package.json
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/checkpoint/dist/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/checkpoint/dist/**
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/cose/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/cose/package.json
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/cose/dist/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/cose/dist/**
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/core/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/core/package.json
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/core/dist/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/core/dist/**
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/receipts/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/receipts/package.json
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/receipts/dist/
+!tests/fixtures/verifier-0.21.0/node_modules/@cedulon/receipts/dist/**
 *.tgz
 
 # npm run mcpb staging and the .mcpb it produces (a release artifact, not source)

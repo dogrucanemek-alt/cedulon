@@ -162,8 +162,10 @@ describe("cedulon-audit detections", () => {
     });
     assert.equal(report.ok, true);
     assert.equal(report.findings.length, 0);
+    // No issuer pin and no signed extract: the guarantee is conditional, and the result line says so.
+    assert.equal(report.guarantee, "conditional");
     assert.equal(
-      formatAudit(report, receipts.length).split("\n").includes("result\tbalanced findings=0"),
+      formatAudit(report, receipts.length).split("\n").includes("result\tconditional findings=0"),
       true,
     );
     const ledger = new RailLedger();

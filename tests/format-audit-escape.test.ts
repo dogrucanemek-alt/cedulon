@@ -56,11 +56,19 @@ function reportWith(partial: Partial<AuditReport> & { scopeAccountId?: string; s
     scopeAccountId?: string;
     scopeRailId?: string;
   };
+  // A hand-built passing report is unconditional unless the test says otherwise:
+  // a conditional guarantee prints `result conditional`, never `balanced`.
+  let passing = false;
+  try {
+    passing = partial.ok === true && Array.isArray(partial.findings) && partial.findings.length === 0;
+  } catch {
+    // A revoked Proxy stands for an unreadable report; it stays conditional.
+  }
   return {
     ok: false,
     findings: [REAL_FINDING],
     warnings: [],
-    guarantee: "conditional",
+    guarantee: passing ? "unconditional" : "conditional",
     summary: "audit: 1 finding(s) → FAIL",
     scope: {
       accountId,
@@ -495,7 +503,7 @@ describe("formatAudit tagged lines close the three remaining spoofs", () => {
     assert.deepEqual(lineTags(poisoned), lineTags(clean));
   });
 
-  it("golden balanced report matches the hand-written tagged text", () => {
+  it("golden conditional report matches the hand-written tagged text", () => {
     const report: AuditReport = {
       ok: true,
       findings: [],
@@ -520,7 +528,7 @@ describe("formatAudit tagged lines close the three remaining spoofs", () => {
       formatAudit(report),
       [
         "summary\taudit: balanced",
-        "result\tbalanced findings=0",
+        "result\tconditional findings=0",
         "guarantee\tconditional",
         "scope\taccountId=acct\trailId=rail\twindowStartMs=1700000000000\twindowEndMs=1700003600000",
         COUNTS_RECEIPTS,
@@ -981,6 +989,37 @@ describe("formatAudit inconsistent ok and findings", () => {
     assert.equal(printed.split("\n")[1], "result\tbalanced findings=0", printed);
   });
 
+  it("a conditional guarantee prints result conditional, not balanced", () => {
+    const printed = formatAudit(
+      reportWith({
+        ok: true,
+        findings: [],
+        guarantee: "conditional",
+        summary: "audit: balanced",
+        warnings: [{ code: "unauthenticated-extract", id: "extract", detail: "no extract" }],
+      }),
+    );
+    assert.equal(printed.split("\n")[1], "result\tconditional findings=0", printed);
+  });
+
+  it("a time reason and a missing disclosure are both named on the result line", () => {
+    const printed = formatAudit(
+      reportWith({
+        ok: true,
+        findings: [],
+        guarantee: "conditional",
+        summary: "audit: conditional per-receipt timestamps were not available to this verifier",
+        warnings: [{ code: "disclosure-absent", id: "ref-1", severity: "warn", detail: "step 8 match was not run" }],
+        checksNotRun: [{ check: "window", reason: "per-receipt timestamps were not available to this verifier" }],
+      }),
+    );
+    assert.equal(
+      printed.split("\n")[1],
+      "result\tconditional findings=0\tper-receipt timestamps were not available to this verifier; disclosure-absent",
+      printed,
+    );
+  });
+
   it("non-boolean ok never prints balanced and never throws", () => {
     const badOk: unknown[] = ["false", "true", 1, 0, null, undefined, { ok: true }];
     for (const ok of badOk) {
@@ -1030,7 +1069,7 @@ describe("formatAudit inconsistent ok and findings", () => {
 describe("formatAudit prints from a plain one-read snapshot", () => {
   function resultFindingCount(printed: string): number | null {
     const line = printed.split("\n")[1] ?? "";
-    if (line === "result\tbalanced findings=0") return 0;
+    if (line === "result\tbalanced findings=0" || line === "result\tconditional findings=0") return 0;
     const m = /^result\t(?:fail|inconsistent ok=true) findings=(\d+)$/.exec(line);
     return m ? Number(m[1]) : null;
   }
@@ -1166,7 +1205,7 @@ describe("formatAudit prints from a plain one-read snapshot", () => {
   it("each listed report field is read exactly once", () => {
     // Explicit list: if formatAudit starts reading another top-level key, the
     // Proxy records it and this equality fails without exporting snapshot keys.
-    const expectedKeys = ["ok", "findings", "warnings", "guarantee", "summary", "scope", "counts"];
+    const expectedKeys = ["ok", "findings", "warnings", "guarantee", "summary", "scope", "counts", "checksNotRun"];
     const accessCounts: Record<string, number> = {};
     const base = reportWith({});
     const report = new Proxy(base, {

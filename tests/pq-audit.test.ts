@@ -877,14 +877,37 @@ describe("hybrid policy precedence", () => {
     assert.equal(extra.ok, false);
     assert.deepEqual(codesOf(extra), ["presented-object-malformed"]);
     assert.equal(extra.findings[0]?.detail, "hybrid-policy-invalid");
-    assert.notDeepEqual(extra, one);
-    // A policy argument that is present but undefined is not the one-argument audit.
     const explicit = auditClosed(emptyBundle(), undefined);
     assert.equal(explicit.ok, false);
     assert.deepEqual(codesOf(explicit), ["presented-object-malformed"]);
     assert.equal(explicit.findings[0]?.id, "policy");
     assert.equal(explicit.findings[0]?.detail, "hybrid-policy-invalid");
     assert.notDeepEqual(explicit, one);
+    const throwing = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("policy-get");
+        },
+        getOwnPropertyDescriptor() {
+          throw new Error("policy-descriptor");
+        },
+        ownKeys() {
+          throw new Error("policy-keys");
+        },
+      },
+    );
+    let threw = false;
+    let trapped: ReturnType<typeof auditClosed> | undefined;
+    try {
+      trapped = audit(emptyBundle(), throwing as never);
+    } catch {
+      threw = true;
+    }
+    assert.equal(threw, false);
+    assert.equal(trapped?.ok, false);
+    assert.equal(trapped?.findings[0]?.code, "presented-object-malformed");
+    assert.notDeepEqual(extra, one);
     const inheritedMode = Object.assign(Object.create({ mode: "classic" }), { extra: true });
     const inheritedExtra = Object.assign(Object.create({ extra: true }), { mode: "classic" });
     for (const policy of [inheritedMode, inheritedExtra]) {
@@ -2252,7 +2275,7 @@ describe("finding object version 1", () => {
       $defs: { finding: { properties: { code: { enum: string[] } } } };
     };
     assert.equal(schema.properties.findingObjectVersion.const, 1);
-    assert.equal(FINDING_CODES.length, 93);
+    assert.equal(FINDING_CODES.length, 99);
     assert.equal(FINDING_CODES[57], "presented-object-malformed");
     assert.deepEqual(FINDING_CODES.slice(0, 58), [...CLASSIC_FINDING_CODES]);
     assert.deepEqual(schema.$defs.finding.properties.code.enum.slice(0, 58), [...CLASSIC_FINDING_CODES]);
@@ -2294,6 +2317,12 @@ describe("finding object version 1", () => {
       "retention-short",
       "count-audience-unstated",
       "count-audience-exceeded",
+      "identifier-scope-unstated",
+      "identifier-scope-global",
+      "timing-audience-exceeded",
+      "disclosure-absent",
+      "recipient-retention-unstated",
+      "recipient-claims-exceed-check",
     ]);
     assert.deepEqual(schema.$defs.finding.properties.code.enum, [...FINDING_CODES]);
   });

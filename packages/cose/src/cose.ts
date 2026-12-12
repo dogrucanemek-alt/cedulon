@@ -1,6 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, verify } from "node:crypto";
 import { asSigner, type Signer } from "./signer.ts";
-import { asArray, asMap, cborMap, decodeCbor, encodeCbor, hexToBytes, isCborMap, mapGet, namedDecodeRefusal } from "./cbor.ts";
+import { asArray, asMap, cborMap, decodeCbor, encodeCbor, hexToBytes, isCborMap, mapGet, namedDecodeRefusal, type CborMap } from "./cbor.ts";
 
 /** RFC 9052 EdDSA. Deprecated for this profile; use Ed25519 (-19). */
 export const COSE_ALG_EDDSA = -8;
@@ -14,6 +14,28 @@ export const COSE_HDR_CONTENT_TYPE = 3;
 export const COSE_HDR_KID = 4;
 
 export const CTY_RECEIPT = "application/cedulon-receipt+cbor";
+/**
+ * Blinded spend receipt. The structured suffix is `+sd-cwt`
+ * (draft-ietf-spice-sd-cwt-09 §4 and §5.6). This profile's COSE is untagged,
+ * so the existing pq-hybrid wrapper can read the issued bytes.
+ */
+export const CTY_BLINDED_RECEIPT = "application/cedulon-receipt+sd-cwt";
+/** Key binding token. `typ` 294 is set as well (draft §8.1). */
+export const CTY_KBT = "application/kb+cwt";
+/** COSE header label kcwt (draft-ietf-spice-sd-cwt-09 §8.1). */
+export const COSE_HDR_KCWT = 13;
+/** COSE header label typ (RFC 9596). */
+export const COSE_HDR_TYP = 16;
+/** Unprotected header label sd_claims (draft §3.2). */
+export const COSE_HDR_SD_CLAIMS = 17;
+/** Protected header label sd_alg (draft §6). */
+export const COSE_HDR_SD_ALG = 170;
+/** SD-CWT type (draft §4). */
+export const SD_CWT_TYP = 293;
+/** Key binding token type (draft §8.1). */
+export const KBT_TYP = 294;
+/** SHA-256, the COSE hash algorithm identifier used as sd_alg (draft §6). */
+export const SD_ALG_SHA256 = -16;
 export const CTY_CHECKPOINT = "application/cedulon-checkpoint+cbor";
 export const CTY_MANIFEST = "application/cedulon-manifest+cbor";
 export const CTY_INCLUSION = "application/cedulon-inclusion+cbor";
@@ -21,6 +43,12 @@ export const CTY_DECISION = "application/cedulon-decision+cbor";
 /** Decision Record, not the token. Token keeps CTY_DECISION. */
 export const CTY_DECISION_RECORD = "application/cedulon-decision-record+cbor";
 export const CTY_COUNTERSIGN = "application/cedulon-countersign+cbor";
+/** Dispute opening. Not an IANA `+cbor` registration; the posted drafts are unchanged. */
+export const CTY_DISPUTE_OPENING = "application/cedulon-dispute-opening";
+/** Disclosure record carried in the pq-hybrid receipt slot. */
+export const CTY_DISCLOSURE_RECORD = "application/cedulon-disclosure-record";
+/** Recipient retention statement. */
+export const CTY_RECIPIENT_RETENTION = "application/cedulon-recipient-retention";
 
 export type CoseSign1 = {
   protectedHeader: Uint8Array;
@@ -303,4 +331,49 @@ export function fixtureEd25519Pems(): { publicKeyPem: string; privateKeyPem: str
     privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
     publicKeyPem: publicKey.export({ type: "spki", format: "pem" }).toString(),
   };
+}
+
+export type CoseSign1Loose = {
+  protectedHeader: Uint8Array;
+  unprotected: CborMap;
+  payload: Uint8Array;
+  signature: Uint8Array;
+};
+
+/**
+ * COSE_Sign1 whose unprotected header may be non-empty. The classic decoder
+ * still refuses that header: a blinded presentation carries disclosures there,
+ * and the issued bytes used as the receipt identity do not.
+ */
+export function decodeCoseSign1AllowingUnprotected(bytes: Uint8Array): CoseSign1Loose {
+  const arr = asArray(decodeCbor(bytes));
+  if (arr.length !== 4) {
+    throw new Error("cose-sign1-length");
+  }
+  if (!(arr[0] instanceof Uint8Array) || !(arr[2] instanceof Uint8Array) || !(arr[3] instanceof Uint8Array)) {
+    throw new Error("cose-sign1-types");
+  }
+  if (!isCborMap(arr[1])) {
+    throw new Error("cose-sign1-unprotected");
+  }
+  return {
+    protectedHeader: arr[0],
+    unprotected: arr[1],
+    payload: arr[2],
+    signature: arr[3],
+  };
+}
+
+/** Sign a payload under a protected header this caller built. Unprotected is not signed. */
+export function signCoseSign1WithHeader(
+  payload: Uint8Array,
+  signer: Signer,
+  protectedHeader: Uint8Array,
+  unprotected: CborMap = cborMap([]),
+): Uint8Array {
+  if (createPublicKey(signer.publicKeyPem).asymmetricKeyType !== "ed25519") {
+    throw new Error("cose-key-type");
+  }
+  const signature = signer.sign(sigStructure(protectedHeader, payload));
+  return encodeCbor([protectedHeader, unprotected, payload, new Uint8Array(signature)]);
 }

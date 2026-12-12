@@ -1361,6 +1361,7 @@ list after the table, are the same shape as {{unsigned-surfaces}}.
 | 60 | Spend Receipt | false | conditional |
 | 61 | Spend Receipt | false | conditional |
 | 62 | Spend Receipt | false | conditional |
+| 63 | Spend Receipt | false | conditional |
 
 1
 : Member: `amount`. Pin: issuer usable. Value: 2, number, leading zero, empty, null, other text, absent.
@@ -1523,7 +1524,7 @@ list after the table, are the same shape as {{unsigned-surfaces}}.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
 33
-: Member: `x402PaymentRef`. Pin: issuer none. Value: other ref, empty, number, absent.
+: Member: `x402PaymentRef`. Pin: issuer none. Value: other ref, empty.
 : Findings: `receipt-chain-break`, `receipt-without-settlement`, `settlement-without-receipt`.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
@@ -1533,141 +1534,146 @@ list after the table, are the same shape as {{unsigned-surfaces}}.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
 35
+: Member: `x402PaymentRef`. Pin: issuer none. Value: number, absent.
+: Findings: `receipt-chain-break`, `settlement-without-receipt`.
+: Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
+
+36
 : Member: `outcome`. Pin: issuer none. Value: aborted.
 : Findings: `checkpoint-total-mismatch` (epoch-0), `receipt-chain-break`, `settlement-without-receipt`.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
-36
+37
 : Member: `outcome`. Pin: issuer none. Value: other text, null, absent.
 : Findings: `receipt-chain-break`, `settlement-without-receipt`.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
-37
+38
 : Member: `prevReceiptHash`. Pin: issuer none. Value: another hash.
 : Findings: `checkpoint-head-mismatch` (epoch-0-head), `receipt-chain-break`.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
-38
+39
 : Member: `prevReceiptHash`. Pin: issuer none. Value: other text, uppercase, absent.
 : Findings: `checkpoint-head-mismatch` (epoch-0-head), `malformed-prev-receipt-hash`, `receipt-chain-break`.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
-39
+40
 : Member: `claims`. Pin: issuer none. Value: absent, null, number, empty, text, true, array.
 : Findings: `receipt-chain-break`.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
-40
+41
 : Member: `claims`. Pin: issuer none. Value: empty object.
 : Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `receipt-chain-break`, `settlement-without-receipt`, `window-coverage`.
 : Warnings: `counterparty-unbound`, `unauthenticated-issuer`.
 
-41
+42
 : Member: `amount`. Pin: issuer unreadable. Value: 2.
 : Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-42
+43
 : Member: `amount`. Pin: issuer unreadable. Value: number, leading zero, empty, null, other text, absent.
 : Findings: `malformed-amount` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-43
+44
 : Member: `currency`. Pin: issuer unreadable. Value: EUR, usd, null, absent.
 : Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-44
+45
 : Member: `payer`. Pin: issuer unreadable. Value: other, null, absent.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-45
+46
 : Member: `payee`. Pin: issuer unreadable. Value: other, absent.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-46
+47
 : Member: `nonce`. Pin: issuer unreadable. Value: other, short, absent.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-47
+48
 : Member: `timestampMs`. Pin: issuer unreadable. Value: inside the window, string.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-48
+49
 : Member: `timestampMs`. Pin: issuer unreadable. Value: null, absent.
 : Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage`.
 : Warnings: `counterparty-unbound`.
 
-49
+50
 : Member: `policyHash`. Pin: issuer unreadable. Value: another hash.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-50
+51
 : Member: `policyHash`. Pin: issuer unreadable. Value: uppercase, abcd, null, absent.
 : Findings: `malformed-policy-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-51
+52
 : Member: `manifestHash`. Pin: issuer unreadable. Value: hash and noManifest stays true, hash and noManifest false.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-52
+53
 : Member: `manifestHash`. Pin: issuer unreadable. Value: other text, absent.
 : Findings: `malformed-manifest-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-53
+54
 : Member: `noManifest`. Pin: issuer unreadable. Value: false, text, absent.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-54
+55
 : Member: `extra`. Pin: issuer unreadable. Value: added.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-55
+56
 : Member: `x402PaymentRef`. Pin: issuer unreadable. Value: other ref, empty, number, absent.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-56
+57
 : Member: `x402PaymentRef`. Pin: issuer unreadable. Value: null.
 : Findings: `settled-without-ref`, `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-57
+58
 : Member: `outcome`. Pin: issuer unreadable. Value: aborted.
 : Findings: `checkpoint-total-mismatch` (epoch-0), `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-58
+59
 : Member: `outcome`. Pin: issuer unreadable. Value: other text, null, absent.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-59
+60
 : Member: `prevReceiptHash`. Pin: issuer unreadable. Value: another hash.
 : Findings: `checkpoint-head-mismatch` (epoch-0-head), `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-60
+61
 : Member: `prevReceiptHash`. Pin: issuer unreadable. Value: other text, uppercase, absent.
 : Findings: `checkpoint-head-mismatch` (epoch-0-head), `malformed-prev-receipt-hash`, `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-61
+62
 : Member: `claims`. Pin: issuer unreadable. Value: absent, null, number, empty, text, true, array.
 : Findings: `settlement-without-receipt`, `trust-key-unreadable`.
 : Warnings: `counterparty-unbound`.
 
-62
+63
 : Member: `claims`. Pin: issuer unreadable. Value: empty object.
 : Findings: `checkpoint-head-mismatch` (epoch-0-head), `checkpoint-total-mismatch` (epoch-0, epoch-0-count), `malformed-manifest-hash`, `malformed-policy-hash`, `malformed-prev-receipt-hash`, `settlement-without-receipt`, `trust-key-unreadable`, `window-coverage`.
 : Warnings: `counterparty-unbound`.
@@ -2570,9 +2576,12 @@ identifiers are not an interoperability surface.
    pinned the comparison runs over the attested receipts and the
    departure fails the audit, and with no usable issuer key it is a
    warning over the presented receipts and does not by itself fail
-   the audit (`MUST-T8-9`). A receipt with `noManifest` true is not
-   compared for terms or for delivery, even when `manifestHash` is
-   filled and no issuer pin is held. An audit
+   the audit (`MUST-T8-9`). Terms are compared when `manifestHash`
+   names the presented manifest, including when `noManifest` is also
+   true. They are not compared when `noManifest` is true and
+   `manifestHash` is null. Delivery is not compared when
+   `noManifest` is true, even when `manifestHash` is filled and no
+   issuer pin is held. An audit
    presented with no Trade Manifest is not made conditional by this
    step.
 5. Scope the receipts. Membership follows the ref binding first: a
@@ -3529,7 +3538,9 @@ The codes of Appendix B are the core algorithm's.
 
 # Changes since -08 {#changes-08}
 
-- The local Windows measurement in Implementation Status is 1485 cases, 4 skipped. The nine workspace packages are prepared at 0.21.1 as this revision is written and are not a published npm release; npm serves those nine at 0.21.0. The 0.21.1 section of the companion repository's `docs/UPGRADING.md` lists the changes.
+- The local Windows measurement in Implementation Status is 1680 cases, 4 skipped. The nine workspace packages are prepared at 0.22.0 as this revision is written and are not a published npm release; npm serves those nine at 0.21.1. The 0.22.0 section of the companion repository's `docs/UPGRADING.md` lists the changes.
+- Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
+- In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
 
 # Changes since -07 {#changes-07}
 
@@ -3678,7 +3689,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  1485 cases, 4 skipped with a stated reason rather than passing
+  1680 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -3706,13 +3717,13 @@ ought to announce.
 Note on distribution: the posted series {{CEDULON-DT}} is not all in
 the packages at version 0.9.0. That series itself places the extended
 `MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
-and the nine workspace packages are prepared at 0.21.1 as this
+and the nine workspace packages are prepared at 0.22.0 as this
 revision is written and are not a published npm release; npm serves
-those nine at 0.21.0. Private packages
+those nine at 0.21.1. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those nine
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: every change the 0.21.1 section of
+working tree, with one limit: every change the 0.22.0 section of
 the companion repository's `docs/UPGRADING.md` lists as new is in this
 working tree and in no published version yet. That section is the
 list. This sentence does not repeat it.

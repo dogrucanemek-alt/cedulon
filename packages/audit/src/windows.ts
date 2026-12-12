@@ -47,7 +47,7 @@ export type WindowTimeAnchorNotes = {
 export type WindowsDeps = {
   auditDetailed: (input: AuditInput) => WindowDetail;
   guarantee: (warnings: Finding[], hard: Finding[]) => AuditReport["guarantee"];
-  summary: (hard: Finding[], words: ProfileWords, rowWithoutRecord: string) => string;
+  summary: (hard: Finding[], words: ProfileWords, rowWithoutRecord: string, timeReason?: string) => string;
   defaultProfile: { words: ProfileWords; codes: { rowWithoutRecord: string } };
   /** Same grouping as one window's audit, including the shared-ref skip. */
   nonceClashes: (receipts: SignedReceipt[]) => Finding[];
@@ -60,8 +60,8 @@ export type WindowsDeps = {
   issuerPinUsable: (issuerTrust: AuditInput["issuerTrust"]) => boolean;
   /**
    * The same anchor rules as a single-window audit, over every checkpoint
-   * in the run. Empty when the caller passed no anchor input and did not
-   * set requireTimeAnchor.
+   * in the run, and over each window's extract when an extract anchor was
+   * asked for. Empty when the caller passed none of those inputs.
    */
   timeAnchors: (input: WindowsInput) => WindowTimeAnchorNotes;
 };
@@ -231,8 +231,10 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
       trust: trustForWindow(input.trust, extract, tilingOk),
       disputePeriodMs: input.disputePeriodMs,
       verifierRole: input.verifierRole,
+      ...(input.presentationAudience !== undefined ? { presentationAudience: input.presentationAudience } : {}),
       requireRetention: input.requireRetention,
       requireCountAudience: input.requireCountAudience,
+      requireIdentifierScope: input.requireIdentifierScope,
     };
     // Window i > 0 anchors on the last coverage-set checkpoint of window i-1,
     // never on a refused or merely diagnostic one.
@@ -323,8 +325,9 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
     }
   });
 
-  // Same time-anchor rules as one window, over every checkpoint in the run.
-  // Absent input leaves each report object untouched.
+  // Same time-anchor rules as one window, over every checkpoint in the run
+  // and, when asked, over each window's extract. Absent input leaves each
+  // report object untouched.
   const anchorNotes = deps.timeAnchors(input);
   if (anchorNotes.findings.length > 0 || anchorNotes.warnings.length > 0) {
     const profile = input.profile ?? deps.defaultProfile;
@@ -336,6 +339,10 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
     }
     for (const note of anchorNotes.warnings) {
       const index = note.window === null ? 0 : note.window;
+      if (details.length === 0) {
+        runWarnings.push(note.finding);
+        continue;
+      }
       if (index >= 0 && index < details.length) extraWarnings[index]!.push(note.finding);
       else findings.push(note.finding);
     }
@@ -351,7 +358,13 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
         findings: windowFindings,
         warnings: windowWarnings,
         guarantee: deps.guarantee(windowWarnings, windowFindings),
-        summary: deps.summary(windowFindings, profile.words, profile.codes.rowWithoutRecord),
+        // A time note that is only a warning does not change the window's line:
+        // `time-anchor-*` stays off it, and every reason the window already named
+        // (checks not run, a missing disclosure) stays. A new finding makes it fail.
+        summary:
+          windowFindings.length === 0
+            ? d.report.summary
+            : deps.summary(windowFindings, profile.words, profile.codes.rowWithoutRecord),
       };
     });
   }
@@ -373,10 +386,31 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
   return {
     ok: windows.every((r) => r.ok) && findings.length === 0,
     guarantee: deps.guarantee(warnings, hard),
-    summary: deps.summary(hard, profile.words, profile.codes.rowWithoutRecord),
+    summary: deps.summary(hard, profile.words, profile.codes.rowWithoutRecord, windowsConditionReason(windows)),
     windows,
     findings,
     warnings: runWarnings,
     resolved,
   };
+}
+
+/**
+ * Every checks-not-run reason in the run, plus `disclosure-absent` when a
+ * window warned it. `time-anchor-*` stays off this string so the locked
+ * windows JSON stays byte-for-byte. `formatWindows` does not print
+ * `audit: balanced` when the run's guarantee is conditional.
+ */
+export function windowsConditionReason(windows: AuditReport[]): string | undefined {
+  const reasons: string[] = [];
+  const seen = new Set<string>();
+  const add = (reason: string | undefined) => {
+    if (reason === undefined || reason.length === 0 || seen.has(reason)) return;
+    seen.add(reason);
+    reasons.push(reason);
+  };
+  for (const report of windows) {
+    for (const item of report.checksNotRun ?? []) add(item.reason);
+    if ((report.warnings ?? []).some((warning) => warning.code === "disclosure-absent")) add("disclosure-absent");
+  }
+  return reasons.length === 0 ? undefined : reasons.join("; ");
 }

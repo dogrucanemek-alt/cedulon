@@ -38,6 +38,8 @@ export const CHECKPOINT_CLAIM = {
   retentionUntilMs: -70108,
   disputePeriodMs: -70109,
   countAudience: -70110,
+  identifierScope: -70111,
+  timingAudience: -70112,
 } as const;
 
 /** Who may see receiptCount and the totals. Order is public, then parties, then auditor. */
@@ -61,6 +63,8 @@ const CLAIM_FIELDS = new Set([
   "retentionUntilMs",
   "disputePeriodMs",
   "countAudience",
+  "identifierScope",
+  "timingAudience",
 ]);
 
 export type CheckpointClaims = {
@@ -85,10 +89,36 @@ export type CheckpointClaims = {
   disputePeriodMs?: number;
   /** Who may see receiptCount and the totals. Omitted when unstated. */
   countAudience?: CountAudience;
+  /**
+   * How far an identifier is scoped: one interaction, the domain, or global.
+   * Omitted when unstated. Never null: null is not a redaction of this claim.
+   */
+  identifierScope?: IdentifierScope;
+  /** Who may see per-receipt timestamps. Omitted when unstated. Never null. */
+  timingAudience?: CountAudience;
 };
+
+/** How far a scoped identifier reaches. Order is interaction, then domain, then global. */
+export const IDENTIFIER_SCOPES = ["interaction", "domain", "global"] as const;
+export type IdentifierScope = (typeof IDENTIFIER_SCOPES)[number];
 
 export function isCountAudience(value: unknown): value is CountAudience {
   return value === "public" || value === "parties" || value === "auditor";
+}
+
+export function isIdentifierScope(value: unknown): value is IdentifierScope {
+  return value === "interaction" || value === "domain" || value === "global";
+}
+
+/**
+ * True when a stated role may not see per-receipt timestamps.
+ * An absent audience, or no role, is not an exclusion. A role outside the
+ * three is outside a stated audience.
+ */
+export function verifierOutsideTimingAudience(claims: CheckpointClaims, role: unknown): boolean {
+  if (!isCountAudience(claims.timingAudience) || role === undefined) return false;
+  if (!isCountAudience(role)) return true;
+  return AUDIENCE_RANK[role] < AUDIENCE_RANK[claims.timingAudience];
 }
 
 function isSafeInt(value: unknown): value is number {
@@ -113,6 +143,12 @@ export function checkpointClaimRefusal(claims: CheckpointClaims): string | null 
   if (claims.countAudience !== undefined && !isCountAudience(claims.countAudience)) {
     return "count-audience-invalid";
   }
+  if (claims.identifierScope !== undefined && !isIdentifierScope(claims.identifierScope)) {
+    return "identifier-scope-invalid";
+  }
+  if (claims.timingAudience !== undefined && !isCountAudience(claims.timingAudience)) {
+    return "timing-audience-invalid";
+  }
   return null;
 }
 
@@ -122,7 +158,10 @@ export type CheckpointReview = {
     | "retention-short"
     | "retention-unstated"
     | "count-audience-unstated"
-    | "count-audience-exceeded";
+    | "count-audience-exceeded"
+    | "identifier-scope-unstated"
+    | "identifier-scope-global"
+    | "timing-audience-exceeded";
   severity: "fail" | "warn";
   detail: string;
 };
@@ -133,6 +172,7 @@ export type CheckpointReviewOptions = {
   verifierRole?: CountAudience;
   requireRetention?: boolean;
   requireCountAudience?: boolean;
+  requireIdentifierScope?: boolean;
 };
 
 function knownDisputePeriod(value: unknown): number | undefined {
@@ -199,6 +239,27 @@ export function reviewCheckpointRetention(
         detail: `checkpoint epoch ${epoch} states countAudience ${claims.countAudience}, and verifier role ${role} is outside that audience`,
       });
     }
+  }
+  if (options.requireIdentifierScope === true && claims.identifierScope === undefined) {
+    notes.push({
+      code: "identifier-scope-unstated",
+      severity: "warn",
+      detail: `checkpoint epoch ${epoch} does not state identifierScope, so the identifier scope is unstated and the completeness guarantee is conditional`,
+    });
+  }
+  if (options.requireIdentifierScope === true && claims.identifierScope === "global") {
+    notes.push({
+      code: "identifier-scope-global",
+      severity: "warn",
+      detail: `checkpoint epoch ${epoch} states identifierScope global, so AUDIT item 2 is not met and the completeness guarantee is conditional`,
+    });
+  }
+  if (verifierOutsideTimingAudience(claims, options.verifierRole)) {
+    notes.push({
+      code: "timing-audience-exceeded",
+      severity: "warn",
+      detail: `checkpoint epoch ${epoch} states timingAudience ${claims.timingAudience}, and verifier role ${options.verifierRole} is outside that audience`,
+    });
   }
   return notes;
 }
@@ -335,10 +396,12 @@ export function checkpointToCbor(claims: CheckpointClaims): Uint8Array {
     [CHECKPOINT_CLAIM.totals, claims.totals === null ? null : totalsToCbor(claims.totals)],
     [CHECKPOINT_CLAIM.prevCheckpointHash, claims.prevCheckpointHash],
   ];
-  // Absent claims are omitted. Null is not a redaction of these three.
+  // Absent claims are omitted. Null is not a redaction of an optional claim.
   if (claims.retentionUntilMs !== undefined) entries.push([CHECKPOINT_CLAIM.retentionUntilMs, claims.retentionUntilMs]);
   if (claims.disputePeriodMs !== undefined) entries.push([CHECKPOINT_CLAIM.disputePeriodMs, claims.disputePeriodMs]);
   if (claims.countAudience !== undefined) entries.push([CHECKPOINT_CLAIM.countAudience, claims.countAudience]);
+  if (claims.identifierScope !== undefined) entries.push([CHECKPOINT_CLAIM.identifierScope, claims.identifierScope]);
+  if (claims.timingAudience !== undefined) entries.push([CHECKPOINT_CLAIM.timingAudience, claims.timingAudience]);
   return encodeCbor(cborMap(entries));
 }
 
@@ -382,6 +445,16 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
     if (!isCountAudience(audienceVal)) throw new Error("count-audience-invalid");
     claims.countAudience = audienceVal;
   }
+  const scopeVal = mapGet(map, CHECKPOINT_CLAIM.identifierScope);
+  if (scopeVal !== undefined) {
+    if (!isIdentifierScope(scopeVal)) throw new Error("identifier-scope-invalid");
+    claims.identifierScope = scopeVal;
+  }
+  const timingVal = mapGet(map, CHECKPOINT_CLAIM.timingAudience);
+  if (timingVal !== undefined) {
+    if (!isCountAudience(timingVal)) throw new Error("timing-audience-invalid");
+    claims.timingAudience = timingVal;
+  }
   return claims;
 }
 
@@ -408,6 +481,8 @@ function claimsForVerify(claims: CheckpointClaims, ignoreFurtherLabels: boolean)
   if (claims.retentionUntilMs !== undefined) out.retentionUntilMs = claims.retentionUntilMs;
   if (claims.disputePeriodMs !== undefined) out.disputePeriodMs = claims.disputePeriodMs;
   if (claims.countAudience !== undefined) out.countAudience = claims.countAudience;
+  if (claims.identifierScope !== undefined) out.identifierScope = claims.identifierScope;
+  if (claims.timingAudience !== undefined) out.timingAudience = claims.timingAudience;
   return out;
 }
 
@@ -464,6 +539,50 @@ function isPresentedCheckpoint(value: unknown): value is SignedCheckpoint {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Own data, read once. An accessor is refused rather than sampled again. */
+function ownCheckpointField(signed: object, key: string): unknown {
+  try {
+    const desc = Object.getOwnPropertyDescriptor(signed, key);
+    if (desc === undefined || desc.get !== undefined || !("value" in desc)) return undefined;
+    return desc.value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One copy of the fields verification reads. The pin is snapshotted by the
+ * caller. Claims are copied so a later read of the caller's object is not
+ * the value this function returns.
+ */
+function snapshotCheckpoint(signed: unknown): SignedCheckpoint | null {
+  if (!isPresentedCheckpoint(signed)) return null;
+  const coseHex = ownCheckpointField(signed, "coseHex");
+  const publicKeyPem = ownCheckpointField(signed, "publicKeyPem");
+  const claims = ownCheckpointField(signed, "claims");
+  if (typeof coseHex !== "string") return null;
+  if (claims === null || typeof claims !== "object" || Array.isArray(claims)) return null;
+  const copied = { ...(claims as CheckpointClaims) };
+  // A known claim held as own data that is not enumerable is still that claim:
+  // 0.21.0 read it by name. Each is read once, as data. A field that is not a
+  // claim stays out, as before.
+  for (const key of CLAIM_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(copied, key)) continue;
+    const desc = Object.getOwnPropertyDescriptor(claims, key);
+    if (desc === undefined || !("value" in desc)) continue;
+    Object.defineProperty(copied, key, { value: desc.value, enumerable: true, writable: true, configurable: true });
+  }
+  if (copied.totals !== null && typeof copied.totals === "object") copied.totals = { ...copied.totals };
+  // A missing or non-text carried key differs from a pin. It is not a reason
+  // to skip the signature. A getter is not called; the captured value is absent.
+  const pem = typeof publicKeyPem === "string" ? publicKeyPem : "";
+  return { coseHex, publicKeyPem: pem, claims: copied, encoding: "cose" };
+}
+
+function pinText(expectedIssuerKeyPem: string | undefined): string | undefined {
+  return expectedIssuerKeyPem === undefined ? undefined : String(expectedIssuerKeyPem);
+}
+
 /**
  * Hash claims are part of verifying, the same grammar the signer refuses.
  * A body that is not a claim object does not verify. It must not throw:
@@ -505,23 +624,41 @@ function payloadClaimsMatch(bytes: Uint8Array, claims: CheckpointClaims, ignoreF
  * consistency and nothing about who published the epoch.
  */
 export function verifyCheckpoint(signed: SignedCheckpoint, expectedIssuerKeyPem?: string): boolean {
-  if (!isPresentedCheckpoint(signed)) return false;
-  // Each field is read once: the value compared with the pin is the value verified.
-  const pem = signed.publicKeyPem;
-  const claims = signed.claims;
-  const coseHex = signed.coseHex;
-  if (!checkpointHashGrammarOk(claims)) return false;
+  const snap = snapshotCheckpoint(signed);
+  if (snap === null) return false;
+  if (!checkpointHashGrammarOk(snap.claims)) return false;
   // The carried PEM is unsigned. A non-string value differs; it must not throw
-  // before the signature question is asked. The pin path does not read it.
-  if (typeof pem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
-    return false;
+  // before the signature question is asked. The pin and the PEM are each read once.
+  const pin = pinText(expectedIssuerKeyPem);
+  if (pin !== undefined && !sameSpkiKey(snap.publicKeyPem, pin)) return false;
+  const bytes = strictHexBytes(snap.coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, snap.publicKeyPem, CTY_CHECKPOINT)) return false;
+  return payloadClaimsMatch(bytes, snap.claims, false);
+}
+
+/**
+ * The seven structural claims decoded from the verified payload, and null
+ * otherwise. The returned object is not the caller's claims: retention,
+ * dispute period, audiences and later labels are absent, and `totals` is
+ * the map from the COSE bytes.
+ */
+export function verifiedStructuralClaims(
+  signed: SignedCheckpoint,
+  expectedIssuerKeyPem?: string,
+): CheckpointClaims | null {
+  const snap = snapshotCheckpoint(signed);
+  if (snap === null) return null;
+  const pin = pinText(expectedIssuerKeyPem);
+  if (!verifyCheckpointIgnoringFurtherLabels(snap, pin)) return null;
+  const bytes = strictHexBytes(snap.coseHex);
+  if (!bytes) return null;
+  try {
+    const decoded = structuralClaims(checkpoint02FromCbor(decodeCoseSign1(bytes).payload));
+    if (decoded.totals !== null && typeof decoded.totals === "object") decoded.totals = { ...decoded.totals };
+    return decoded;
+  } catch {
+    return null;
   }
-  const bytes = strictHexBytes(coseHex);
-  if (!bytes || !verifyCoseSign1(bytes, pem, CTY_CHECKPOINT)) {
-    return false;
-  }
-  return payloadClaimsMatch(bytes, claims, false);
 }
 
 /**
@@ -533,32 +670,40 @@ export function verifyCheckpointIgnoringFurtherLabels(
   signed: SignedCheckpoint,
   expectedIssuerKeyPem?: string,
 ): boolean {
-  if (!isPresentedCheckpoint(signed)) return false;
-  // Each field is read once: the value compared with the pin is the value verified.
-  const pem = signed.publicKeyPem;
-  const claims = signed.claims;
-  const coseHex = signed.coseHex;
-  if (!checkpointHashGrammarOk(claims)) return false;
-  if (typeof pem !== "string") return false;
-  if (expectedIssuerKeyPem !== undefined && !sameSpkiKey(pem, expectedIssuerKeyPem)) {
-    return false;
-  }
-  const bytes = strictHexBytes(coseHex);
-  if (!bytes || !verifyCoseSign1(bytes, pem, CTY_CHECKPOINT)) {
-    return false;
-  }
-  return payloadClaimsMatch(bytes, claims, true);
+  const snap = snapshotCheckpoint(signed);
+  if (snap === null) return false;
+  if (!checkpointHashGrammarOk(snap.claims)) return false;
+  const pin = pinText(expectedIssuerKeyPem);
+  if (pin !== undefined && !sameSpkiKey(snap.publicKeyPem, pin)) return false;
+  const bytes = strictHexBytes(snap.coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, snap.publicKeyPem, CTY_CHECKPOINT)) return false;
+  return payloadClaimsMatch(bytes, snap.claims, true);
 }
 
 /** Signature under this pin, ignoring the carried PEM. Same question as receipts. */
 export function verifyCheckpointUnderPin(signed: SignedCheckpoint, pinPem: string): boolean {
-  if (!isPresentedCheckpoint(signed)) return false;
-  if (!checkpointHashGrammarOk(signed.claims)) return false;
-  const bytes = strictHexBytes(signed.coseHex);
-  if (!bytes || !verifyCoseSign1(bytes, pinPem, CTY_CHECKPOINT)) {
-    return false;
-  }
-  return payloadClaimsMatch(bytes, signed.claims, false);
+  const snap = snapshotCheckpoint(signed);
+  if (snap === null) return false;
+  if (!checkpointHashGrammarOk(snap.claims)) return false;
+  const pin = String(pinPem);
+  const bytes = strictHexBytes(snap.coseHex);
+  if (!bytes || !verifyCoseSign1(bytes, pin, CTY_CHECKPOINT)) return false;
+  return payloadClaimsMatch(bytes, snap.claims, false);
+}
+
+/**
+ * Claims a released 0.21.0 verifier can be shown. `identifierScope` and
+ * `timingAudience` are omitted. The signed bytes are unchanged.
+ * 0.21.0 `verifyCheckpoint`, `verifyCheckpointUnderPin` and `verifyHybridCheckpoint`
+ * refuse a checkpoint object that still carries either field.
+ * `verifyCheckpointIgnoringFurtherLabels` accepts the object as presented.
+ */
+export function checkpointClaimsFor0210Verifier(claims: CheckpointClaims): CheckpointClaims {
+  const out = structuralClaims(claims);
+  if (claims.retentionUntilMs !== undefined) out.retentionUntilMs = claims.retentionUntilMs;
+  if (claims.disputePeriodMs !== undefined) out.disputePeriodMs = claims.disputePeriodMs;
+  if (claims.countAudience !== undefined) out.countAudience = claims.countAudience;
+  return out;
 }
 
 export function checkpointHash(signed: SignedCheckpoint): string {
@@ -677,7 +822,9 @@ export function signHybridCheckpoint(
  * `readPresentedJson` before calling this function.
  */
 export function verifyHybridCheckpoint(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
-  return verifyHybridEnvelope(evidence, policy, "checkpoint", (payload, nested) => checkpointClaimsOk(payload, nested));
+  return verifyHybridEnvelope(evidence, policy, "checkpoint", CTY_CHECKPOINT, (payload, nested) =>
+    checkpointClaimsOk(payload, nested),
+  );
 }
 
 function checkpointClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {

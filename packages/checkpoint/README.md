@@ -99,12 +99,37 @@ short. One millisecond under the sum is short.
 `requireRetention: false` and `requireCountAudience: false` ask for nothing.
 A checkpoint without these claims, audited without the new options, produces
 the same report as before. A single audit and a run of consecutive windows
-both apply the rules to every checkpoint in the run. An older verifier ignores
-a further signed label: `verifyCheckpointIgnoringFurtherLabels` checks the
-structural claims and does not read these three.
+both apply the rules to every checkpoint in the run. `verifyCheckpointIgnoringFurtherLabels` checks the seven structural
+claims and does not read these three. A true result attests only
+`epoch`, `startMs`, `endMs`, `receiptCount`, `chainHeadHash`, `totals`,
+and `prevCheckpointHash`. 0.21.0 reads a 0.20.1 seven-field checkpoint.
+0.20.1 compares those seven decoded fields with the entire presented
+JSON, so a later label fails there.
 
 Encoding is deterministic CBOR. The optional labels are omitted when absent,
 and the map is bytewise key order.
+
+## Identifier scope and timing audience
+
+Two further optional signed claims may sit beside the retention claims.
+They are omitted when absent, they are not encoded as null, and they are
+not redactable. The issuer signature covers them, and so does the pq-hybrid
+half. `verifyCheckpointIgnoringFurtherLabels` does not read them. A true
+result from that helper is only the seven structural claims.
+`verifiedStructuralClaims` returns those seven fields decoded from the
+signed payload, not the object the caller handed in.
+
+| Claim | Label | Rule |
+| --- | --- | --- |
+| `identifierScope` | -70111 | `interaction`, `domain`, or `global`. Anything else, including null, is the refusal `identifier-scope-invalid` |
+| `timingAudience` | -70112 | `public`, `parties`, or `auditor`, the same order as `countAudience`. Anything else, including null, is the refusal `timing-audience-invalid` |
+
+`requireIdentifierScope: true` warns `identifier-scope-unstated` when the
+claim is absent, and `identifier-scope-global` when the claim is `global`.
+Both leave the guarantee conditional. `timing-audience-exceeded` is a
+warning when `verifierRole` is outside the stated `timingAudience`. A
+verifier outside that audience does not receive a pass for the checks that
+read a receipt `timestampMs`. The report lists those checks as not run.
 
 ## Time anchor
 
@@ -172,3 +197,15 @@ The window end is the signed `endMs` of the checkpoint the proof digest
 matches. A caller-supplied `endMs` does not replace it. A supplied value that
 is not that signed claim is `time-anchor-endms-mismatch`. An anchor whose
 digest matches no presented checkpoint is `time-anchor-digest-mismatch`.
+
+`anchoredExtractOctets` is the UTF-8 of the RFC 8785 encoding of an
+I-JSON copy of the extract's body, its signature re-encoded as
+standard padded base64, and the base64 SubjectPublicKeyInfo of the
+carried key. A PKCS#8 private-key PEM is refused. `verifyExtractTimeAnchor` checks an OpenTimestamps
+proof of SHA-256 of those octets. It uses the same parsing, the same
+pinned-header check and the same result codes. The window end is the
+extract's signed `windowEndMs`, and the time-rule detail says
+`extract window end`. The anchor shows that those octets existed by
+the block time. It does not show when the rail signed the extract, and
+it does not show that the rows are complete. The size bound still runs
+on the caller's proof length before those bytes are copied.

@@ -1,5 +1,15 @@
 import { types } from "node:util";
-import { CBOR_MAX_BYTES, verifyPqHalf, type HybridPolicy, type HybridVerifyResult, type PqHalfResult } from "@cedulon/cose";
+import {
+  CBOR_MAX_BYTES,
+  CTY_BLINDED_RECEIPT,
+  CTY_CHECKPOINT,
+  CTY_RECEIPT,
+  isBlindedHybridClassic,
+  verifyPqHalf,
+  type HybridPolicy,
+  type HybridVerifyResult,
+  type PqHalfResult,
+} from "@cedulon/cose";
 import {
   statementHashOfCheckpoint,
   type HybridCheckpoint,
@@ -313,11 +323,15 @@ export function prepareHybridLayer(
   const cache = new Map<string, HybridVerifyResult>();
   const findings: HybridFinding[] = [];
   const take = (evidence: unknown, role: Role, id: string): Record<string, unknown> | undefined => {
-    const verdict = verifyPqHalf(evidence, policy, role, cache);
+    const expectedContentType =
+      role === "checkpoint" ? CTY_CHECKPOINT : isBlindedHybridClassic(evidence) ? CTY_BLINDED_RECEIPT : CTY_RECEIPT;
+    const verdict = verifyPqHalf(evidence, policy, role, expectedContentType, cache);
     if (!verdict.ok) {
       findings.push(findingOf(verdict, id));
       return undefined;
     }
+    // isPlainData already refused accessors and proxies. The classic audit
+    // receives this object by reference, including an own "__proto__" member.
     return verdict.inner;
   };
 

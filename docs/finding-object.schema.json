@@ -28,7 +28,20 @@
       "items": { "$ref": "#/$defs/finding" }
     },
     "scope": { "$ref": "#/$defs/scope" },
-    "counts": { "$ref": "#/$defs/counts" }
+    "counts": { "$ref": "#/$defs/counts" },
+    "checksNotRun": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["check", "reason"],
+        "properties": {
+          "check": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "window": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
   },
   "$defs": {
     "count": { "type": "integer", "minimum": 0 },
@@ -196,7 +209,13 @@
             "retention-unstated",
             "retention-short",
             "count-audience-unstated",
-            "count-audience-exceeded"
+            "count-audience-exceeded",
+            "identifier-scope-unstated",
+            "identifier-scope-global",
+            "timing-audience-exceeded",
+            "disclosure-absent",
+            "recipient-retention-unstated",
+            "recipient-claims-exceed-check"
           ]
         },
         "id": { "type": "string", "minLength": 1 },
