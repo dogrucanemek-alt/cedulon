@@ -52,14 +52,25 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
-`0.22.0` is prepared in this tree and is not a published npm release;
-the tag publishes it, and this paragraph is brought up to what was
-published once the registry answers. It adds the blinded spend receipt
-(SD-CWT), the dispute opening, disclosure record and retention statement,
-scoped identifiers and a timing audience, and an OpenTimestamps anchor
-for a signed extract; the 0.22.0 section of `docs/UPGRADING.md` lists the
-changes. Not in the 0.21.1 npm packages: an OpenTimestamps proof may be supplied for a
-presented extract as `extractAnchors`, with `otsProofHex` and
+`0.22.0` is published on npm across all nine packages, each with a SLSA v1
+provenance attestation and reporting `gitHead` `98d6014`, and it is what an
+installed package now answers. Measured from the published packages rather
+than from this tree, on 12 December 2026: a clean install of
+`@cedulon/mcp-server@0.22.0` in an empty folder pulls nine `@cedulon`
+packages, all at `0.22.0`, and `FINDING_CODES` has 99 entries, six more than
+0.21.1: `identifier-scope-unstated`, `identifier-scope-global`,
+`timing-audience-exceeded`, `disclosure-absent`,
+`recipient-retention-unstated`, and `recipient-claims-exceed-check`. A clean
+install of `@cedulon/audit@0.22.0` exports `verifyDispute` and
+`formatWindows`. The MCP Registry lists `0.22.0` with `isLatest` true, and the
+GitHub release carries the desktop bundle with its SHA-256 in the notes; the
+bundle downloaded from the release hashes to that value. The tagged run
+published, registered and attached the bundle in one pass; its post-release
+job was red by design until this page named 0.22.0 as published. 0.22.0 adds
+the blinded spend receipt (SD-CWT), the dispute opening, disclosure record
+and retention statement, scoped identifiers and a timing audience, and an
+OpenTimestamps anchor for a signed extract. An OpenTimestamps proof may be
+supplied for a presented extract as `extractAnchors`, with `otsProofHex` and
 `requireExtractAnchor`. The proof commits to SHA-256 of the RFC 8785
 encoding of the body, the signature and the carried key's
 SubjectPublicKeyInfo, not to the body alone. The window end is the
@@ -68,16 +79,13 @@ presented extract is `extract:` plus account, rail and window. A
 malformed hex proof, an unreadable proof header, and an unmatched
 digest use `id: "time-anchor"`. More than 256 such anchors is
 `audit-too-large` on `extractAnchors`. An audit that does not pass
-these options is unchanged. Extract anchors add no finding code. This
-tree's `FINDING_CODES` is 99 after `identifierScope`, `timingAudience`,
-the blinded receipt, and the dispute records: `identifier-scope-unstated`,
-`identifier-scope-global`, `timing-audience-exceeded`,
-`disclosure-absent`, `recipient-retention-unstated`, and
-`recipient-claims-exceed-check`. The published 0.21.1 packages still have 93.
+these options is unchanged. Extract anchors add no finding code. The
+differences are listed in the 0.22.0 section of `docs/UPGRADING.md`, which
+is the release notes.
 
 `0.21.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `0b74ade`, and it is what an
-installed package now answers. Measured from the published packages rather
+installed package answered until 0.22.0. Measured from the published packages rather
 than from this tree, on 12 December 2026: a clean install of
 `@cedulon/mcp-server@0.21.1` in an empty folder pulls nine `@cedulon`
 packages, all at `0.21.1`, and `FINDING_CODES` has 93 entries, as in 0.21.0.
@@ -721,7 +729,7 @@ false` for a departure the pinned key does attest. A clean install of
 `@cedulon/core@0.6.0` returns a 64-character lowercase hex digest from
 `requestHashOf`, matching the value the conformance run records.
 
-Nine packages are published on npm at `0.21.1`, so the server runs without a
+Nine packages are published on npm at `0.22.0`, so the server runs without a
 clone: `npx -y @cedulon/mcp-server`. 0.5.0 carries `MUST-T4-17` and
 `MUST-T8-9`, and it breaks: an audit that used to return a clean
 unconditional result over a receipt carrying the hash of terms it departs from
@@ -741,7 +749,7 @@ reports rather than refuses, and names the external-rail bound on T12 in the
 draft. The extract-evidence exits from `indeterminate` are built and red-then-green: authenticated presence settles late, authenticated full-window absence releases the authority. The reversing-entry branch of `MUST-T12-4` still has no evidence object, so T12-4 is executed for the extract branch and open for the reversal branch.
 
 Checked from npm rather than from this tree: a clean install of
-`@cedulon/mcp-server@0.21.1` answers `initialize` reporting `0.21.1`, lists
+`@cedulon/mcp-server@0.22.0` answers `initialize` reporting `0.22.0`, lists
 five tools, and names `counts` on `cedulon_audit` and `cedulon_export_ledger`;
 the install pulls nine `@cedulon` packages, and `@cedulon/audit@0.21.0`
 declares `@cedulon/effect-extract` among its dependencies, which
@@ -820,12 +828,12 @@ this sentence staying true. Both build to `dist` like the other packages;
 they are packable and unpublished. `demo:live` imports `base-extract`.
 
 `npm run mcpb` packs the released package into an `.mcpb` bundle for one-click
-desktop install. The 0.21.1 bundle was built and unpacked: its manifest states
-`0.21.1` and the server inside it installs `@cedulon/mcp-server@^0.21.1`. Every
-`@cedulon` package inside it reads `0.21.1`, nine of them, with no older copy left beside them.
-It is attached to the GitHub release `v0.21.1` as `cedulon-0.21.1.mcpb`,
-4,137,771 bytes, SHA-256
-`238ee7c6a4f3c02359ff609c0249593140ec37129e6886495214f4937a5ee594`, built and
+desktop install. The 0.22.0 bundle was built and unpacked: its manifest states
+`0.22.0` and the server inside it installs `@cedulon/mcp-server@^0.22.0`. Every
+`@cedulon` package inside it reads `0.22.0`, nine of them, with no older copy left beside them.
+It is attached to the GitHub release `v0.22.0` as `cedulon-0.22.0.mcpb`,
+4,172,415 bytes, SHA-256
+`802a35ce428cce68e266b00c51f5a4b6742c845987a517252213f8363f0a7ba6`, built and
 attached by the tagged run's release job; on 12 December it was downloaded back
 through the GitHub CLI, hashed the same, and unpacked for the counts above. The builder installs the published version rather than the
 working tree, so it refuses to build a version npm does not have; that is what
@@ -896,12 +904,12 @@ checking before a build and not after. The 0.5.0 build ran against `5b080e6`,
 started, and listed five tools.
 
 The server is listed in the MCP Registry as `io.github.dogrucanemek-alt/cedulon`,
-where `0.21.1` is the current version (`isLatest`), read back from the registry
+where `0.22.0` is the current version (`isLatest`), read back from the registry
 API rather than from the publish command's own output, on 12 December 2026.
 That entry was pushed by the tagged run's own registry step through its OIDC
-login, on 11 December at 23:11 UTC, in the same run that published the nine packages to npm
-and read them back. The `0.21.0` entry before it was pushed the same way on
-8 December at 14:26 UTC, the `0.20.1` entry on 6 December at 14:18 UTC, the `0.20.0` entry on 5 December at 12:37 UTC, the `0.19.0` entry on 28 November at 22:19 UTC, the `0.18.0` entry on
+login, on 12 December at 10:12 UTC, in the same run that published the nine packages to npm
+and read them back. The `0.21.1` entry before it was pushed the same way on
+11 December at 23:11 UTC, the `0.21.0` entry on 8 December at 14:26 UTC, the `0.20.1` entry on 6 December at 14:18 UTC, the `0.20.0` entry on 5 December at 12:37 UTC, the `0.19.0` entry on 28 November at 22:19 UTC, the `0.18.0` entry on
 12 November at 10:45 UTC, the `0.17.0` entry on
 31 October at 13:26 UTC, the `0.16.0` entry on
 26 October at 00:23 UTC, the `0.15.0` entry on 16 October at 09:01 UTC, and the `0.14.0` entry on 15 October at 14:20 UTC. Before that, `0.13.1` was pushed by hand, hours
