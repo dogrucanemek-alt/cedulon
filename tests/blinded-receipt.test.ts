@@ -717,6 +717,42 @@ describe("SD-CWT blinded receipt", () => {
     const honest = run(presentedB, "ref-blind-B");
     assert.equal(honest.ok, true, JSON.stringify(honest.findings));
     assert.equal(honest.warnings.length, 0, JSON.stringify(honest.warnings));
+    // A path switch: the first read of coseHex shows one encoding and every later
+    // read the other. A pass is only ever the honest presentation's own result:
+    // its claims come from the disclosures that verified, never from the switch.
+    const classic = signReceipt(bodyB, k.issuer.privateKeyPem, k.issuer.publicKeyPem);
+    const flipping = (first: string, later: string) => {
+      let reads = 0;
+      return new Proxy({ ...presentedB }, {
+        get(target, key, receiver) {
+          if (key === "coseHex") {
+            reads += 1;
+            return reads === 1 ? first : later;
+          }
+          return Reflect.get(target, key, receiver);
+        },
+      }) as SignedReceipt;
+    };
+    const orders = [
+      ["classic first, presentation later", flipping(classic.coseHex!, presentedB.coseHex!)],
+      ["presentation first, classic later", flipping(presentedB.coseHex!, classic.coseHex!)],
+    ] as const;
+    for (const [order, switched] of orders) {
+      const report = run(switched, "ref-blind-B");
+      if (report.ok && report.guarantee === "unconditional") {
+        assert.deepEqual(
+          { findings: report.findings, warnings: report.warnings, counts: report.counts },
+          { findings: honest.findings, warnings: honest.warnings, counts: honest.counts },
+          order,
+        );
+      }
+      // Claims that are not the disclosed ones never pass on either order.
+      const lying = new Proxy({ ...presentedB, claims: { ...bodyB, x402PaymentRef: "ref-blind-X" } }, {
+        get: (target, key, receiver) => (key === "coseHex" ? (switched as SignedReceipt).coseHex : Reflect.get(target, key, receiver)),
+      }) as SignedReceipt;
+      const lied = run(lying, "ref-blind-X");
+      assert.equal(lied.ok && lied.guarantee === "unconditional", false, `${order}, lying claims: ${JSON.stringify(lied.findings)}`);
+    }
   });
 
   it("binds iss and sub on the issued path too, with both hybrid halves valid", () => {
@@ -1299,9 +1335,9 @@ describe("SD-CWT blinded receipt", () => {
       asSigned(presentBlindedReceipt(signedSecond.issued, signedSecond.disclosures, k.holderSigner, { aud: AUD }), k.issuer.publicKeyPem, second),
     ];
     const rail = generateExtractKeys();
-    const run = (eurSettled: string) =>
+    const run = (eurSettled: string, presentedReceipts = receipts) =>
       audit({
-        receipts,
+        receipts: presentedReceipts,
         checkpoints: [
           signCheckpoint(
             buildCheckpointClaims(
@@ -1349,6 +1385,18 @@ describe("SD-CWT blinded receipt", () => {
     const even = run("5");
     assert.equal(even.findings.some((item) => item.id === "rep" && item.code !== "duplicate-ref"), false, JSON.stringify(even.findings));
     assert.equal(even.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("step 9")), true);
+    // A hidden currency could be any currency: the ref stays open, and the
+    // report is never an unconditional pass, whichever way the rows fall.
+    const hiddenCurrency = signedFirst.disclosures.filter((item) => disclosureKey(item) !== RECEIPT_CLAIM.currency);
+    const currencyHidden = [
+      asSigned(presentBlindedReceipt(signedFirst.issued, hiddenCurrency, k.holderSigner, { aud: AUD }), k.issuer.publicKeyPem, first),
+      receipts[1]!,
+    ];
+    for (const eur of ["5", "9"]) {
+      const open = run(eur, currencyHidden);
+      assert.equal(open.ok && open.guarantee === "unconditional", false, JSON.stringify(open));
+      assert.equal(open.warnings.some((item) => item.code === "disclosure-absent" && item.detail.includes("step 9")), true);
+    }
   });
 
   it("two extract rows with one ref are counted apart when a hidden-ref receipt takes one", () => {
