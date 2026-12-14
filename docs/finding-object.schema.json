@@ -215,7 +215,11 @@
             "timing-audience-exceeded",
             "disclosure-absent",
             "recipient-retention-unstated",
-            "recipient-claims-exceed-check"
+            "recipient-claims-exceed-check",
+            "claim-erased",
+            "erasure-of-financial-claim",
+            "erasure-record-unmatched",
+            "erasure-record-invalid"
           ]
         },
         "id": { "type": "string", "minLength": 1 },

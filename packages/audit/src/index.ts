@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   coseDecodeRefusalHex,
   createHybridPolicy,
+  HybridPolicy,
   decodeCoseSign1,
   decodeProtectedHeader,
   hexToBytes,
@@ -36,6 +37,7 @@ import {
   verifyInclusionEnvelope,
   type CountAudience,
   type InclusionProof,
+  type CheckpointClaims,
   type InclusionReceipt,
   type SignedCheckpoint,
   type TimeAnchorResult,
@@ -49,12 +51,41 @@ import {
   hashClaimRefusal,
   receiptEncodeRefusal,
   receiptHash,
+  sha256Hex,
   verifyBlindedReceipt,
   verifyCounterSignature,
   verifyReceipt,
   verifyReceiptUnderPin,
   type SignedReceipt,
+  type SpendReceiptClaims,
 } from "@cedulon/receipts";
+import {
+  ERASURE_TRUSTED_TIME_SKEW_MS,
+  applyErasureReview,
+  bindErasureRun,
+  boundErasureRun,
+  captureNoteFrame,
+  currentWalkIndex,
+  disclosureNotesOpen,
+  erasureListAbsent,
+  erasureClock,
+  noteVerifiedCheckpoint,
+  noteVerifiedReceipt,
+  openDisclosureGaps,
+  ownField,
+  presentErasureRecords,
+  rememberDisclosureGap,
+  restoreNoteFrame,
+  reviewPresentedErasure,
+  setWalkIndex,
+  signedReceiptValues,
+  unmatchedErasureWarnings,
+  type ErasureRun,
+  type SignedReceiptValues,
+  type WalkIndex,
+} from "./erasure-review.ts";
+
+export { ERASURE_TRUSTED_TIME_SKEW_MS };
 import {
   DEFAULT_CLOCK_SKEW_MS,
   railExtractEncodeRefusal,
@@ -109,7 +140,13 @@ export {
   type HybridAuditInput,
   type HybridInclusionReceipt,
 } from "./hybrid-audit.ts";
-export { verifyDispute, type DisputeReport } from "./dispute.ts";
+export {
+  verifyDispute,
+  verifyDisputeStructured,
+  type DisputeReport,
+  type DisputeStructuredResult,
+  type DisputeVerified,
+} from "./dispute.ts";
 
 export const FINDING_CODES = [
   "settlement-without-receipt",
@@ -211,6 +248,10 @@ export const FINDING_CODES = [
   "disclosure-absent",
   "recipient-retention-unstated",
   "recipient-claims-exceed-check",
+  "claim-erased",
+  "erasure-of-financial-claim",
+  "erasure-record-unmatched",
+  "erasure-record-invalid",
 ] as const;
 
 export type FindingCode = (typeof FINDING_CODES)[number];
@@ -343,6 +384,44 @@ function disclosureAbsent(check: string, id: string): Finding {
   };
 }
 
+function pushAbsent(
+  target: Finding[],
+  check: string,
+  id: string,
+  receipt: object,
+  claims: readonly string[],
+): void {
+  const finding = disclosureAbsent(check, id);
+  target.push(finding);
+  if (disclosureNotesOpen()) rememberDisclosureGap(finding, check, receipt, claims);
+}
+
+function hashOfConsumed(bytes: Uint8Array): string {
+  const issued = blindedIssuedOctets(bytes);
+  return sha256Hex(Buffer.from(issued ?? bytes));
+}
+
+let pendingBlind: { receipt: object; bytes: Uint8Array; signed: SignedReceiptValues | null }[] | null = null;
+
+function holdVerifiedPresentation(receipt: object, bytes: Uint8Array, signed: SignedReceiptValues | null): void {
+  if (currentWalkIndex() !== null) {
+    noteVerifiedReceipt(receipt, hashOfConsumed(bytes), signed);
+    return;
+  }
+  pendingBlind?.push({ receipt, bytes, signed });
+}
+
+function freshWalk(scope: Set<string>): WalkIndex {
+  return {
+    scope,
+    byHash: new Map(),
+    byReceipt: new WeakMap(),
+    windows: new WeakMap(),
+    disagreeing: new Map(),
+    receiptDisagreeing: new Map(),
+  };
+}
+
 function blindedPresentation(r: { encoding?: string; coseHex?: string }): boolean {
   if (r.encoding !== "cose" || typeof r.coseHex !== "string") return false;
   try {
@@ -377,15 +456,19 @@ function adaptBlindedReceipt(
   };
   if (audience === undefined || !blindedPresentation(r) || typeof r.coseHex !== "string") return refused();
   let verified: ReturnType<typeof verifyBlindedReceipt>;
+  let presentation: Uint8Array;
   try {
-    verified = verifyBlindedReceipt(hexToBytes(r.coseHex), { aud: audience, pins });
+    presentation = hexToBytes(r.coseHex);
+    verified = verifyBlindedReceipt(presentation, { aud: audience, pins });
   } catch {
     return refused();
   }
+  // A refused presentation is not held: only what verified is matched to an erasure record.
   if (!verified.ok) return refused();
   const next = { ...r, claims: verified.claims } as PresentedRecord;
   blindedGaps.set(next, verified.gaps);
   blindedAudience.set(next, audience);
+  holdVerifiedPresentation(next, presentation, signedReceiptValues(verified.claims));
   return next;
 }
 
@@ -400,11 +483,39 @@ function receiptAttestedByPins(r: SignedReceipt, pins: readonly string[]): boole
     }
   }
   if (blindedGaps.has(r)) return false;
-  return pins.some((pem) => toSpkiDer(pem) !== null && verifyReceiptUnderPin(r, pem));
+  const observe = receiptObserver(r);
+  return pins.some((pem) => toSpkiDer(pem) !== null && verifyReceiptUnderPin(r, pem, observe));
+}
+
+/**
+ * With an erasure review on, each successful verification of this receipt passes
+ * the bytes it verified, so every verification in the walk is compared.
+ * Without a walk the callback is absent, and a failed verification does not call it.
+ */
+function receiptObserver(
+  receipt: SignedReceipt,
+): ((bytes: Uint8Array, claims: SpendReceiptClaims) => void) | undefined {
+  if (currentWalkIndex() === null) return undefined;
+  return (bytes, claims) => {
+    noteVerifiedReceipt(receipt, hashOfConsumed(bytes), signedReceiptValues(claims));
+  };
+}
+
+/**
+ * With an erasure review on, each verification of `cp` under a pin passes the claims
+ * decoded from the bytes it verified, so every verification in the walk is compared.
+ * Called only once a pin verified the checkpoint.
+ */
+function checkpointObserver(cp: SignedCheckpoint): ((claims: CheckpointClaims) => void) | undefined {
+  if (currentWalkIndex() === null) return undefined;
+  return (claims) => {
+    noteVerifiedCheckpoint(cp, claims);
+  };
 }
 
 function checkpointAttestedByPins(cp: SignedCheckpoint, pins: readonly string[]): boolean {
-  return pins.some((pem) => toSpkiDer(pem) !== null && verifyCheckpointUnderPin(cp, pem));
+  const observe = checkpointObserver(cp);
+  return pins.some((pem) => toSpkiDer(pem) !== null && verifyCheckpointUnderPin(cp, pem, observe));
 }
 
 function kidMatchesPin(coseHex: string, pinPem: string): boolean {
@@ -878,7 +989,8 @@ function receiptVerifiesForChain(receipt: SignedReceipt, pinPems?: readonly stri
   }
   if (blindedGaps.has(receipt)) return false;
   if (pinPems && pinPems.length > 0) {
-    return pinPems.some((pem) => toSpkiDer(pem) !== null && verifyReceiptUnderPin(receipt, pem));
+    const observe = receiptObserver(receipt);
+    return pinPems.some((pem) => toSpkiDer(pem) !== null && verifyReceiptUnderPin(receipt, pem, observe));
   }
   return verifyReceipt(receipt);
 }
@@ -1010,7 +1122,7 @@ export function findReceiptDefects(receipts: SignedReceipt[]): Finding[] {
   const findings: Finding[] = [];
   for (const r of receipts.filter(isSettled)) {
     if (claimHidden(r, "x402PaymentRef")) {
-      findings.push(disclosureAbsent("settled-without-ref", r.claims.nonce));
+      pushAbsent(findings, "settled-without-ref", r.claims.nonce, r, ["x402PaymentRef"]);
       continue;
     }
     if (receiptRef(r) === null) {
@@ -1035,7 +1147,7 @@ export function findReceiptRefClashes(receipts: SignedReceipt[]): Finding[] {
     .filter(isSettled)
     .filter((r) => {
       if (!claimHidden(r, "x402PaymentRef")) return true;
-      findings.push(disclosureAbsent("duplicate-ref", r.claims.nonce));
+      pushAbsent(findings, "duplicate-ref", r.claims.nonce, r, ["x402PaymentRef"]);
       return false;
     })
     .map((r) => ({ ref: receiptRef(r), id: r.claims.nonce, side: "receipt" as const }))
@@ -1313,7 +1425,18 @@ function classifySettlementMatches(
           .filter((item) => claimHidden(item.receipt, "amount"))
           .map((item) => (item.receipt.claims as { currency?: unknown }).currency),
       );
-      if (hiddenCurrency || openCurrencies.size > 0) findings.push(disclosureAbsent("step 9 aggregate", ref));
+      if (hiddenCurrency || openCurrencies.size > 0) {
+        const finding = disclosureAbsent("step 9 aggregate", ref);
+        findings.push(finding);
+        if (disclosureNotesOpen()) {
+          for (const item of recordGroup) {
+            const claims: string[] = [];
+            if (claimHidden(item.receipt, "amount")) claims.push("amount");
+            if (claimHidden(item.receipt, "currency")) claims.push("currency");
+            rememberDisclosureGap(finding, "step 9 aggregate", item.receipt, claims);
+          }
+        }
+      }
       const closed = (currency: unknown): boolean => !hiddenCurrency && !openCurrencies.has(currency);
       const comparedRecords = recordGroup.filter((item) => closed((item.receipt.claims as { currency?: unknown }).currency));
       const comparedRows = rowGroup.filter((item) => closed((item.settlement as { currency?: unknown }).currency));
@@ -1427,7 +1550,10 @@ function classifySettlementMatches(
     if (amountHidden || currencyHidden) {
       // The comparison that cannot be made is reported apart from a difference
       // that can be read: a visible field that differs is still a mismatch.
-      findings.push(disclosureAbsent("step 8 match", ref));
+      const read: string[] = [];
+      if (amountHidden) read.push("amount");
+      if (currencyHidden) read.push("currency");
+      pushAbsent(findings, "step 8 match", ref, r, read);
       const row = s as { amount?: unknown; currency?: unknown };
       const shown = r.claims as { amount?: unknown; currency?: unknown };
       const differs: string[] = [];
@@ -1455,7 +1581,7 @@ function classifySettlementMatches(
       }
     }
     if ("beneficiary" in s && typeof s.beneficiary === "string" && claimHidden(r, "payee")) {
-      findings.push(disclosureAbsent("beneficiary", ref));
+      pushAbsent(findings, "beneficiary", ref, r, ["payee"]);
     } else if (
       "beneficiary" in s &&
       typeof s.beneficiary === "string" &&
@@ -1546,24 +1672,31 @@ function classifySettlementMatches(
         if (!claimHidden(pair.receipt, "payee") && typeof beneficiary === "string") used.push("payee");
         if (boundary !== undefined) used.push("time");
         const how = used.length === 0 ? "no disclosed payment field" : used.join(" and ");
-        findings.push({
-          code: "disclosure-absent",
+        const hiddenRef = {
+          code: "disclosure-absent" as const,
           id: pair.row.ref,
-          severity: "warn",
+          severity: "warn" as const,
           detail: `hidden-ref receipt nonce=${nonce} accounted for settlement ${pair.row.ref} only by ${how}; conditional, not a matched ref`,
-        });
+        };
+        findings.push(hiddenRef);
+        if (disclosureNotesOpen()) {
+          const causes = ["x402PaymentRef"];
+          if (claimHidden(pair.receipt, "amount")) causes.push("amount");
+          if (claimHidden(pair.receipt, "currency")) causes.push("currency");
+          rememberDisclosureGap(hiddenRef, "step 8 match", pair.receipt, causes);
+        }
         continue;
       }
       counts.settlements.matched += 1;
       counts.receipts.matched += 1;
       matched.push(pair.row.ref);
-      findings.push(disclosureAbsent("step 8 match", pair.row.ref));
+      pushAbsent(findings, "step 8 match", pair.row.ref, pair.receipt, ["x402PaymentRef"]);
       if (
         claimHidden(pair.receipt, "payee") &&
         "beneficiary" in pair.row.settlement &&
         typeof pair.row.settlement.beneficiary === "string"
       ) {
-        findings.push(disclosureAbsent("beneficiary", pair.row.ref));
+        pushAbsent(findings, "beneficiary", pair.row.ref, pair.receipt, ["payee"]);
       }
     }
     const ambiguous = hiddenCandidates
@@ -1606,7 +1739,14 @@ function classifySettlementMatches(
     for (const rec of unassigned) {
       counts.receipts.unmatched += 1;
       const id = "nonce" in rec.receipt.claims && typeof rec.receipt.claims.nonce === "string" ? rec.receipt.claims.nonce : "receipt";
-      findings.push(disclosureAbsent("step 8 match", id));
+      if (disclosureNotesOpen()) {
+        const causes = ["x402PaymentRef"];
+        if (claimHidden(rec.receipt, "amount")) causes.push("amount");
+        if (claimHidden(rec.receipt, "currency")) causes.push("currency");
+        pushAbsent(findings, "step 8 match", id, rec.receipt, causes);
+      } else {
+        findings.push(disclosureAbsent("step 8 match", id));
+      }
     }
   }
 
@@ -1874,7 +2014,16 @@ export function findCheckpointTotalMismatches(
     const currencyHidden = inWindow.some((record) => claimHidden(record, "currency"));
     const moneyHidden = amountHidden || currencyHidden;
     if (moneyHidden) {
-      findings.push(disclosureAbsent("totals", `epoch-${cp.claims.epoch}`));
+      const finding = disclosureAbsent("totals", `epoch-${cp.claims.epoch}`);
+      findings.push(finding);
+      if (disclosureNotesOpen()) {
+        for (const record of inWindow) {
+          const claims: string[] = [];
+          if (spendsMoney(record) && claimHidden(record, "amount")) claims.push("amount");
+          if (claimHidden(record, "currency")) claims.push("currency");
+          rememberDisclosureGap(finding, "totals", record, claims);
+        }
+      }
       const signedTotals = cp.claims.totals;
       if (currencyHidden && signedTotals !== null) {
         findings.push({
@@ -2151,8 +2300,8 @@ function findCountersignFindings(input: {
   for (const r of input.receipts) {
     if (!claimHidden(r, "payee")) continue;
     if (!r.counterCoseHex && input.payeeTrust === undefined) continue;
-    warnings.push(disclosureAbsent("countersign", r.claims.nonce));
-    if (input.payeeTrust !== undefined) warnings.push(disclosureAbsent("payee pin", r.claims.nonce));
+    pushAbsent(warnings, "countersign", r.claims.nonce, r, ["payee"]);
+    if (input.payeeTrust !== undefined) pushAbsent(warnings, "payee pin", r.claims.nonce, r, ["payee"]);
   }
   const countersigned = input.receipts.filter((r) => r.counterCoseHex && !claimHidden(r, "payee"));
   // Approval belongs to the receipt it was given for. A second receipt that
@@ -2454,6 +2603,42 @@ export type AuditInput = {
    * Classic audits omit it. A blinded receipt with no audience fails closed.
    */
   presentationAudience?: string;
+  /**
+   * One erasure record, or a list of them. At most `AUDIT_MAX_CHECKPOINTS`.
+   * A longer list is `audit-too-large` on the axis `erasureRecords`, and that
+   * check reads the length before any index. The record names claims the
+   * holder says it destroyed. It is not a pass. An empty list is the same
+   * as leaving the field off. It is taken from the own enumerable properties of the
+   * copy the 0.22.0 path already makes. A field that copy lacks is not presented.
+   */
+  erasureRecords?: unknown;
+  /**
+   * The ML-DSA pair used to verify `erasureRecords`. A hybrid `audit` uses
+   * the second argument only: an `erasurePolicy` field on the input is
+   * `presented-object-malformed` with detail `erasure-policy-not-input`.
+   * A classic `audit` or `auditWindows` requires a `HybridPolicy` instance
+   * when records are present; `null` and `{}` are the same refusal with
+   * detail `erasure-policy-invalid`, and both are ignored when no records
+   * are given. An empty list needs no policy. The carried key inside a
+   * record is not the trust decision; `issuerTrust` is.
+   */
+  erasurePolicy?: HybridPolicy;
+  /**
+   * The auditor's own clock, Unix milliseconds. The verifier supplies it.
+   * It must not be taken from the presented package. The signer does not
+   * set it. An erasure's `erasedAtMs` may not be later than this instant
+   * plus `ERASURE_TRUSTED_TIME_SKEW_MS` (five minutes). A verified block
+   * time is not that bound. An anchor can bound when the record was made,
+   * never when the data was destroyed or what was kept before. Retention
+   * has ended only when this clock, or a verified block time, is at or
+   * after the signed `retentionUntilMs`. The skew is not part of that
+   * comparison. With neither source at or after the retention, erasing
+   * `amount`, `currency`, or `x402PaymentRef` is
+   * `erasure-of-financial-claim` and the detail says `no trusted time`.
+   * A value that is not a non-negative safe integer, or that would
+   * overflow the skew, is ignored.
+   */
+  trustedNowMs?: number;
 };
 
 /** Largest honest audit in this suite is 41 receipts (case 86). 100× that. */
@@ -2782,10 +2967,22 @@ function assertPresentedList(value: unknown): void {
 }
 
 function auditDetailedWalk(input: AuditInput): AuditDetailed {
-  assertAuditBounds(input);
-  assertPresentedList(input.settlements);
-  assertPresentedList(input.inclusionReceipts);
-  return auditDetailedBody(input);
+  const notes = captureNoteFrame();
+  const previousWalk = currentWalkIndex();
+  const previousBlind = pendingBlind;
+  restoreNoteFrame({ gaps: null, open: false });
+  setWalkIndex(null);
+  pendingBlind = [];
+  try {
+    assertAuditBounds(input);
+    assertPresentedList(input.settlements);
+    assertPresentedList(input.inclusionReceipts);
+    return auditDetailedBody(input);
+  } finally {
+    pendingBlind = previousBlind;
+    setWalkIndex(previousWalk);
+    restoreNoteFrame(notes);
+  }
 }
 
 function auditDetailed(input: AuditInput): AuditDetailed {
@@ -2800,6 +2997,11 @@ function auditDetailed(input: AuditInput): AuditDetailed {
 }
 
 function auditDetailedBody(raw: AuditInput): AuditDetailed {
+  const bound = boundErasureRun(raw);
+  if (bound) {
+    setWalkIndex(freshWalk(bound.scope));
+    pendingBlind = null;
+  }
   // Unsigned JSON bodies that are not objects take the "differs" path. The
   // caller's object is left as it was presented.
   const input: AuditInput = {
@@ -2822,6 +3024,16 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         }
       : {}),
   };
+  const records = ownField(input, "erasureRecords");
+  const policy = ownField(input, "erasurePolicy");
+  const erasureRecords = presentErasureRecords(records);
+  const review = bound !== undefined || (!erasureListAbsent(erasureRecords) && policy instanceof HybridPolicy);
+  if (review && currentWalkIndex() === null) {
+    setWalkIndex(freshWalk(new Set()));
+    for (const item of pendingBlind ?? []) noteVerifiedReceipt(item.receipt, hashOfConsumed(item.bytes), item.signed);
+  }
+  pendingBlind = null;
+  if (review) openDisclosureGaps();
   if (extractOptionsAsked(input)) assertExtractAnchorBound(input.extractAnchors);
   const profile = (input.profile ?? SPEND_PROFILE) as ReconciliationProfile<PresentedRecord, PresentedRow>;
   const pop = populationOf(profile);
@@ -3240,8 +3452,9 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       }
       attested = input.receipts.filter((r) => recordAttestedByPins(r, issuerPins, pop));
       for (const r of attested) {
+        const observe = isDecisionRecord(r, pop) ? undefined : receiptObserver(r);
         const verifying = issuerPins.filter((pem) =>
-          isDecisionRecord(r, pop) ? verifyDecisionRecord(r, pem) : verifyReceiptUnderPin(r, pem),
+          isDecisionRecord(r, pop) ? verifyDecisionRecord(r, pem) : verifyReceiptUnderPin(r, pem, observe),
         );
         if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(r.publicKeyPem, pem))) {
           warnings.push({
@@ -3253,7 +3466,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         }
       }
       for (const cp of input.checkpoints.filter((c) => attestsCheckpoint!(c))) {
-        const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(cp, pem));
+        const observe = checkpointObserver(cp);
+        const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(cp, pem, observe));
         if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(cp.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
@@ -3328,7 +3542,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         signatureOk = true;
       }
       if (signatureOk) {
-        const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(anchor, pem));
+        const observe = checkpointObserver(anchor);
+        const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(anchor, pem, observe));
         if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(anchor.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
@@ -3448,6 +3663,13 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       const omitPayee = claimHidden(r, "payee");
       if (omitAmount || omitCurrency || omitPayee) {
         const note = disclosureAbsent("step 4 manifest terms", profile.recordRef(r) ?? r.claims.nonce);
+        if (disclosureNotesOpen()) {
+          const read: string[] = [];
+          if (omitAmount) read.push("amount");
+          if (omitCurrency) read.push("currency");
+          if (omitPayee) read.push("payee");
+          rememberDisclosureGap(note, "step 4 manifest terms", r, read);
+        }
         if (issuerPinUsable) findings.push(note);
         else warnings.push(note);
       }
@@ -4017,8 +4239,23 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     : input.checkpoints;
   applyRetentionAudience(input, retentionCheckpoints, findings, warnings);
 
-  applyCheckpointTimeAnchor(input, findings, warnings);
-  applyExtractTimeAnchor(input, findings, warnings);
+  const checkpointTimes = applyCheckpointTimeAnchor(input, findings, warnings);
+  const extractTimes = applyExtractTimeAnchor(input, findings, warnings);
+  const clock = erasureClock(ownField(input, "trustedNowMs"));
+  applyErasureReview({
+    scopeKey: raw,
+    erasureRecords,
+    erasurePolicy: policy,
+    pins: issuerPins,
+    receipts: input.receipts,
+    checkpoints: input.checkpoints,
+    findings,
+    warnings,
+    claimHidden,
+    trustedBoundMs: clock.upperMs,
+    trustedClockMs: clock.clockMs,
+    verifiedBlockTimesMs: [...checkpointTimes, ...extractTimes],
+  });
 
   for (const f of findings.filter((item) => item.severity === "warn")) {
     warnings.push(f);
@@ -4035,6 +4272,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   const openReasons = [
     ...(timeReason !== undefined ? [timeReason] : []),
     ...(warnings.some((item) => item.code === "disclosure-absent") ? ["disclosure-absent"] : []),
+    ...(warnings.some((item) => item.code === "claim-erased") ? ["claim-erased"] : []),
+    ...(warnings.some((item) => item.code === "erasure-record-unmatched") ? ["erasure-record-unmatched"] : []),
   ];
   const openReason = openReasons.length > 0 ? openReasons.join("; ") : undefined;
   const guarantee = reportGuarantee(warnings, hard);
@@ -4215,9 +4454,11 @@ function collectTimeAnchorNotes(
   raw: AuditInput["timeAnchor"],
   requireTimeAnchor: boolean | undefined,
   slots: TimeAnchorSlot[],
-): WindowTimeAnchorNotes {
+): AnchorCollect {
   const findings: WindowTimeAnchorNotes["findings"] = [];
   const warnings: WindowTimeAnchorNotes["warnings"] = [];
+  const blockTimesMs: number[] = [];
+  const finish = (): AnchorCollect => ({ findings, warnings, blockTimesMs });
   const place = (window: number | null, found: Finding[], warned: Finding[]) => {
     for (const finding of found) findings.push({ window, finding });
     for (const finding of warned) warnings.push({ window, finding });
@@ -4234,7 +4475,7 @@ function collectTimeAnchorNotes(
   }
   const anchors = classified.filter((item) => item.hex !== null);
   if (anchors.length === 0) {
-    if (requireTimeAnchor !== true) return { findings, warnings };
+    if (requireTimeAnchor !== true) return finish();
     if (slots.length === 0) {
       warnings.push({
         window: 0,
@@ -4245,10 +4486,10 @@ function collectTimeAnchorNotes(
           detail: NO_TIME_ANCHOR_DETAIL,
         },
       });
-      return { findings, warnings };
+      return finish();
     }
     for (const slot of slots) warnings.push({ window: slot.window, finding: missingAnchorFor(slot.cp) });
-    return { findings, warnings };
+    return finish();
   }
 
   // Coverage is kept by digest: a proof that binds once covers every copy of the
@@ -4296,6 +4537,8 @@ function collectTimeAnchorNotes(
   const bind = (slot: DigestedCheckpoint, anchor: AuditTimeAnchorInput, result: TimeAnchorResult) => {
     const found: Finding[] = [];
     const warned: Finding[] = [];
+    const blockMs = verifiedBlockMs(result);
+    if (blockMs !== undefined) blockTimesMs.push(blockMs);
     if (anchor.endMs !== undefined && anchor.endMs !== slot.signedEndMs) {
       found.push({
         code: "time-anchor-endms-mismatch",
@@ -4384,7 +4627,7 @@ function collectTimeAnchorNotes(
       }
     }
   }
-  return { findings, warnings };
+  return finish();
 }
 
 const RECEIPT_TIME_REASON = "per-receipt timestamps were not available to this verifier";
@@ -4475,7 +4718,18 @@ function applyRetentionAudience(
   }
 }
 
-function applyCheckpointTimeAnchor(input: AuditInput, findings: Finding[], warnings: Finding[]): void {
+function verifiedBlockMs(result: TimeAnchorResult): number | undefined {
+  const verified = result.status === "anchored" || result.code === "time-anchor-before-window-end";
+  if (!verified || typeof result.blockHeaderTime !== "number" || !Number.isSafeInteger(result.blockHeaderTime)) {
+    return undefined;
+  }
+  const ms = result.blockHeaderTime * 1000;
+  return Number.isSafeInteger(ms) && ms >= 0 ? ms : undefined;
+}
+
+type AnchorCollect = WindowTimeAnchorNotes & { blockTimesMs: number[] };
+
+function applyCheckpointTimeAnchor(input: AuditInput, findings: Finding[], warnings: Finding[]): number[] {
   const notes = collectTimeAnchorNotes(
     input.timeAnchor,
     input.requireTimeAnchor,
@@ -4483,6 +4737,7 @@ function applyCheckpointTimeAnchor(input: AuditInput, findings: Finding[], warni
   );
   for (const note of notes.findings) findings.push(note.finding);
   for (const note of notes.warnings) warnings.push(note.finding);
+  return notes.blockTimesMs;
 }
 
 type ExtractAnchorSlot = {
@@ -4558,9 +4813,11 @@ function collectExtractAnchorNotes(
   raw: AuditInput["extractAnchors"],
   requireExtractAnchor: boolean | undefined,
   slots: ExtractAnchorSlot[],
-): WindowTimeAnchorNotes {
+): AnchorCollect {
   const findings: WindowTimeAnchorNotes["findings"] = [];
   const warnings: WindowTimeAnchorNotes["warnings"] = [];
+  const blockTimesMs: number[] = [];
+  const finish = (): AnchorCollect => ({ findings, warnings, blockTimesMs });
   const place = (window: number | null, found: Finding[], warned: Finding[]) => {
     for (const finding of found) findings.push({ window, finding });
     for (const finding of warned) warnings.push({ window, finding });
@@ -4568,9 +4825,9 @@ function collectExtractAnchorNotes(
   assertExtractAnchorBound(raw);
   const anchors = classifyAnchors(raw);
   if (anchors.length === 0) {
-    if (requireExtractAnchor !== true || slots.length === 0) return { findings, warnings };
+    if (requireExtractAnchor !== true || slots.length === 0) return finish();
     for (const slot of slots) warnings.push({ window: slot.window, finding: missingExtractAnchor(slot) });
-    return { findings, warnings };
+    return finish();
   }
 
   const boundExtracts: PresentedExtract[] = [];
@@ -4602,6 +4859,8 @@ function collectExtractAnchorNotes(
   const bind = (slot: ExtractAnchorSlot, anchor: AuditTimeAnchorInput, result: TimeAnchorResult) => {
     const found: Finding[] = [];
     const warned: Finding[] = [];
+    const blockMs = verifiedBlockMs(result);
+    if (blockMs !== undefined) blockTimesMs.push(blockMs);
     if (anchor.endMs !== undefined && anchor.endMs !== slot.windowEndMs) {
       found.push({
         code: "time-anchor-endms-mismatch",
@@ -4693,17 +4952,22 @@ function collectExtractAnchorNotes(
       if (!covered[i]) warnings.push({ window: slot.window, finding: missingExtractAnchor(slot) });
     }
   }
-  return { findings, warnings };
+  return finish();
 }
 
-function applyExtractTimeAnchor(input: AuditInput, findings: Finding[], warnings: Finding[]): void {
-  if (!extractOptionsAsked(input)) return;
+function applyExtractTimeAnchor(input: AuditInput, findings: Finding[], warnings: Finding[]): number[] {
+  if (!extractOptionsAsked(input)) return [];
   const notes = collectExtractAnchorNotes(input.extractAnchors, input.requireExtractAnchor, presentedExtractSlots(input));
   for (const note of notes.findings) findings.push(note.finding);
   for (const note of notes.warnings) warnings.push(note.finding);
+  return notes.blockTimesMs;
 }
 
-function timeAnchorsForRun(input: WindowsInput): WindowTimeAnchorNotes {
+const anchorNotesCache = new WeakMap<object, AnchorCollect>();
+
+function timeAnchorsForRun(input: WindowsInput): AnchorCollect {
+  const cached = anchorNotesCache.get(input);
+  if (cached) return cached;
   const pop = populationOf(input.profile);
   const checkpoints = collectTimeAnchorNotes(
     input.timeAnchor,
@@ -4718,11 +4982,14 @@ function timeAnchorsForRun(input: WindowsInput): WindowTimeAnchorNotes {
           window.extract && typeof window.extract === "object" ? [makeExtractSlot(window.extract, index, pop)] : [],
         ),
       )
-    : { findings: [], warnings: [] };
-  return {
+    : { findings: [], warnings: [], blockTimesMs: [] as number[] };
+  const notes: AnchorCollect = {
     findings: [...checkpoints.findings, ...extracts.findings],
     warnings: [...checkpoints.warnings, ...extracts.warnings],
+    blockTimesMs: [...checkpoints.blockTimesMs, ...extracts.blockTimesMs],
   };
+  anchorNotesCache.set(input, notes);
+  return notes;
 }
 
 /** Same rule `audit()` uses: a scope-only warning does not drop the guarantee. */
@@ -4949,9 +5216,15 @@ function conditionalResultReason(snap: {
 }): string | undefined {
   const time = conditionalTimeReason(snap);
   if (snap.ok !== true || snap.findings === null || snap.findings.length !== 0) return time;
-  const disclosure = snap.warnings?.some((item) => item.code === "disclosure-absent") === true;
-  if (time !== undefined) return disclosure ? `${time}; disclosure-absent` : time;
-  return disclosure ? "disclosure-absent" : undefined;
+  const names: string[] = [];
+  if (snap.warnings?.some((item) => item.code === "disclosure-absent") === true) names.push("disclosure-absent");
+  if (snap.warnings?.some((item) => item.code === "claim-erased") === true) names.push("claim-erased");
+  if (snap.warnings?.some((item) => item.code === "erasure-record-unmatched") === true) {
+    names.push("erasure-record-unmatched");
+  }
+  const named = names.join("; ");
+  if (time !== undefined) return named.length > 0 ? `${time}; ${named}` : time;
+  return named.length > 0 ? named : undefined;
 }
 
 function formatResultLine(
@@ -5493,7 +5766,10 @@ export function formatAudit(report: AuditReport, _receiptCount?: number): string
 /** Warning codes a printed window run must name. They stay out of the JSON summary. */
 function printedWindowReason(report: WindowsReport): string | undefined {
   const reasons: string[] = [];
-  const named = windowsConditionReason(report.windows);
+  const named = windowsConditionReason(report.windows, [
+    ...report.warnings,
+    ...report.findings.filter((finding) => finding.severity === "warn"),
+  ]);
   if (named !== undefined) reasons.push(named);
   const seen = new Set<string>();
   const add = (code: string) => {
@@ -5615,20 +5891,128 @@ export function presentedInRange(
 
 export type { WindowInput, WindowsInput, WindowsReport };
 
+function appendErasureRun(report: WindowsReport, findings: Finding[], warnings: Finding[]): WindowsReport {
+  if (findings.length === 0 && warnings.length === 0) return report;
+  const nextFindings = [...report.findings, ...findings];
+  const nextWarnings = [...report.warnings, ...warnings];
+  const hard = [...nextFindings, ...report.windows.flatMap((window) => window.findings)];
+  const allWarnings = [...nextWarnings, ...report.windows.flatMap((window) => window.warnings)];
+  return {
+    ...report,
+    ok: report.windows.every((window) => window.ok) && nextFindings.length === 0,
+    findings: nextFindings,
+    warnings: nextWarnings,
+    guarantee: reportGuarantee(allWarnings, hard),
+    summary: reportSummary(
+      hard,
+      SPEND_PROFILE.words,
+      SPEND_PROFILE.codes.rowWithoutRecord,
+      windowsConditionReason(report.windows, [
+        ...nextWarnings,
+        ...nextFindings.filter((finding) => finding.severity === "warn"),
+      ]),
+    ),
+  };
+}
+
+function noteClassicErasurePolicy(report: WindowsReport, input: WindowsInput): WindowsReport {
+  const records = ownField(input, "erasureRecords");
+  const policy = ownField(input, "erasurePolicy");
+  if (erasureListAbsent(records) || policy instanceof HybridPolicy) return report;
+  const named = (findings: readonly { code?: string; id?: string }[] | undefined): boolean =>
+    (findings ?? []).some((item) => item.code === "presented-object-malformed" && item.id === "erasurePolicy");
+  if (report.windows.some((window) => named(window.findings)) || named(report.findings)) return report;
+  const finding: Finding = {
+    code: "presented-object-malformed",
+    id: "erasurePolicy",
+    detail: "erasure-policy-invalid",
+  };
+  const findings = [...report.findings, finding];
+  return {
+    ...report,
+    ok: false,
+    findings,
+    guarantee: "conditional",
+    summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
+  };
+}
+
+/** Length once, then one `Reflect.get` per index. An index getter is called here and not again. */
+function pinReflectList(value: unknown, axis: string, max: number): unknown {
+  if (!Array.isArray(value)) return value;
+  const count = value.length;
+  if (count > max) throwAuditTooLarge(axis, count, max);
+  const copy: unknown[] = [];
+  for (let i = 0; i < count; i += 1) copy.push(Reflect.get(value, i));
+  return copy;
+}
+
+function pinOneWindow(window: unknown): unknown {
+  if (window === null || typeof window !== "object") return window;
+  return {
+    receipts: pinReflectList(Reflect.get(window, "receipts"), "receipts", AUDIT_MAX_RECEIPTS),
+    checkpoints: pinReflectList(Reflect.get(window, "checkpoints"), "checkpoints", AUDIT_MAX_CHECKPOINTS),
+    extract: Reflect.get(window, "extract"),
+  };
+}
+
+function pinPresentedWindows(windows: unknown): unknown {
+  if (!Array.isArray(windows)) return windows;
+  const count = windows.length;
+  const next: unknown[] = [];
+  for (let i = 0; i < count; i += 1) next.push(pinOneWindow(Reflect.get(windows, i)));
+  return next;
+}
+
 /**
  * Consecutive windows audited as one run (core-05 T10): each window sees its
  * neighbours' extracts, window i > 0 is anchored on window i-1's last
  * checkpoint, and an inner-edge settlement row resolves only when the
  * adjacent window carried a receipt for its ref.
  */
+// The caller's object goes through the 0.22.0 path unchanged. New fields are taken from the copy that path already makes; a field the copy lacks is not presented. Erasure work reads nothing more of the caller unless records are presented, and then pins each window once.
 export function auditWindows(input: WindowsInput): WindowsReport {
   return withIntentionalThrowScope(() => {
     try {
       const copied: WindowsInput = { ...input };
       assertTimeAnchorBound(copied.timeAnchor);
       if (extractOptionsAsked(copied)) assertExtractAnchorBound(copied.extractAnchors);
-      const report = runWindows(copied, {
-        auditDetailed: (windowInput) => auditDetailedWalk(windowInput),
+      const recordsField = ownField(copied, "erasureRecords");
+      const policyField = ownField(copied, "erasurePolicy");
+      const erasureRecords = presentErasureRecords(recordsField);
+      let runInput: WindowsInput = erasureRecords !== undefined ? { ...copied, erasureRecords } : copied;
+      const review = !erasureListAbsent(erasureRecords) && policyField instanceof HybridPolicy;
+      if (review) {
+        runInput = {
+          ...runInput,
+          windows: pinPresentedWindows(runInput.windows) as WindowsInput["windows"],
+        };
+      }
+      let globalFindings: Finding[] = [];
+      let globalWarnings: Finding[] = [];
+      let run: ErasureRun | undefined;
+      if (review) {
+        const anchorNotes = timeAnchorsForRun(runInput);
+        const clock = erasureClock(ownField(runInput, "trustedNowMs"));
+        const pins = runInput.issuerTrust
+          ? pinPemsOf(runInput.issuerTrust.publicKeyPem).filter((pem) => toSpkiDer(pem) !== null)
+          : [];
+        const reviewed = reviewPresentedErasure(erasureRecords, pins, policyField as HybridPolicy, clock.upperMs);
+        globalFindings = reviewed.findings;
+        run = {
+          usable: reviewed.usable,
+          boundMs: clock.upperMs,
+          clockMs: clock.clockMs,
+          blockTimesMs: anchorNotes.blockTimesMs,
+          scope: new Set(),
+          deferUnmatched: true,
+        };
+      }
+      const report = runWindows(runInput, {
+        auditDetailed: (windowInput) => {
+          if (run) bindErasureRun(windowInput, run);
+          return auditDetailedWalk(windowInput);
+        },
         guarantee: reportGuarantee,
         summary: reportSummary,
         defaultProfile: SPEND_PROFILE,
@@ -5640,8 +6024,9 @@ export function auditWindows(input: WindowsInput): WindowsReport {
       });
       // Each window walk checks the run-level collection it is handed; a run
       // with no window never reaches a walk, so the run checks it as well.
-      assertPresentedList(copied.inclusionReceipts);
-      return report;
+      assertPresentedList(runInput.inclusionReceipts);
+      if (run) globalWarnings = unmatchedErasureWarnings(run.usable, run.scope);
+      return appendErasureRun(noteClassicErasurePolicy(report, runInput), globalFindings, globalWarnings);
     } catch (err) {
       if (isIntentionalThrow(err)) throw err;
       return safetyNetWindowsReport();

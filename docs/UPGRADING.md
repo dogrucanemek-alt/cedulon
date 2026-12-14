@@ -4,6 +4,45 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## 0.23.0: erasure records and disclosure encryption
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.10.0 and depend on
+`^0.23.0`. `release.yml` publishes the ten `@cedulon/*` packages and does
+not publish the launchers; 1.10.0 is a separate publish. The 1.9.0
+launchers depend on `^0.22.0`, which does not accept 0.23.0.
+
+The published 0.22.0 packages are unchanged, and their finding list is still 99. This tree appends four codes and does not bump `findingObjectVersion`.
+
+`claim-erased` is a warning. It replaces a `disclosure-absent` that an existing check already produced for that receipt and claim, after a verified erasure record names the claim, the receipt, and a basis (`subject-request` or `retention-ended`). It does not invent a check. A hidden `payer` or `payee` that no existing check reads stays silent when no record is given, and a record that names only those claims does not add a warning. The guarantee is conditional when `claim-erased` is present. The summary and the result line name it apart from `disclosure-absent`.
+
+`erasure-of-financial-claim` is a finding. `amount`, `currency`, and `x402PaymentRef` may be erased only at or after the window's signed `retentionUntilMs`, and only when the auditor's clock or a verified block time is at or after that retention. The five-minute skew does not count in that comparison and must not shorten retention. Before that instant, or when no verified checkpoint covering the receipt states `retentionUntilMs`, the audit reports this finding whether or not the claim is still disclosed. `erasedAtMs` equal to `retentionUntilMs` is allowed. `payer` and `payee` may be erased at any time.
+
+`erasure-record-unmatched` is a warning. A verified record names a receipt the audit was not given. The record is ignored. The warning is not a pass, and the summary and the result line name the code. Two verified records for the same receipt and claim report the lexicographically earlier basis, then the earlier `erasedAtMs`. A repeated identical record adds nothing. The choice does not depend on input order.
+
+`erasure-record-invalid` is a finding, appended after `erasure-record-unmatched`. A presented record that fails verification is named here, and the detail is the refusal (`pq-signature-missing`, `erasure-shape`, and the other verify names). It is not dropped. `erasedAtMs` later than the trusted-time bound is the same finding, and the detail says `later than trusted time`. `erasedAtMs` earlier than that receipt's `timestampMs` says `earlier than receipt`. Basis `retention-ended` before the signed `retentionUntilMs`, or with no signed retention on a receipt the audit holds, says `retention-ended` and is not also `erasure-of-financial-claim`. The bound on `erasedAtMs` is only the auditor's `trustedNowMs` plus five minutes (`ERASURE_TRUSTED_TIME_SKEW_MS`). A time anchor or a fresh block reference can bound when the record was made, never when the data was destroyed or what was kept before. `trustedNowMs` is the auditor's own clock and must not be taken from the presented package. A financial erasure is allowed only when that clock, or a verified block time, is at or after the signed `retentionUntilMs`; the skew does not shorten retention. With no auditor clock and no verified block time at or after that retention, erasing `amount`, `currency`, or `x402PaymentRef` is `erasure-of-financial-claim` and the detail says `no trusted time`, including an `erasedAtMs` in 2099. Equality with the bound, with the receipt timestamp, and with `retentionUntilMs` is allowed. An empty `erasureRecords` list needs no policy and reports as a call that omits the field. The record is verified once per run, including a run with no windows, and its `coseHex` and `pqCoseHex` count toward the hybrid hex budget. `findingObjectVersion` stays 1. This tree's list is 103. Published 0.22.0 packages still report 99.
+
+`audit` and `auditWindows` take `erasureRecords` (one record or a list, at most 256, or `audit-too-large` on `erasureRecords` before an index is read) and, on the classic entry, `erasurePolicy` (a `HybridPolicy` instance). `null` and `{}` with records present are `presented-object-malformed` (`erasure-policy-invalid`). The same values with no records are ignored. A hybrid `audit` takes the pair from its second argument only. An `erasurePolicy` field on that input is `presented-object-malformed` (`erasure-policy-not-input`). `auditWindows` has no second argument; it uses the classic rule. The carried `publicKeyPem` is not the trust decision; the verifier's issuer root is. Chain, count, and checkpoint checks still run on the signed digests. An aborted receipt with a hidden `amount` or `currency` erased at or after retention warns `claim-erased` for `totals`, so the report is not balanced or unconditional. Fields 0.22.0 read are still read on that path. `erasureRecords`, `trustedNowMs`, and `erasurePolicy` are taken only from the own enumerable properties of the copy that path already makes. A new field that copy lacks is not presented.
+
+When two of these bounds are crossed together, the first refusal is:
+
+| API | Both over their bound | First refusal |
+| --- | --- | --- |
+| `audit` | 4097 receipts + 257 records | `receipts` |
+| `audit` | 257 extract anchors + 257 records | `erasureRecords` |
+| `auditWindows` | 4097 receipts + 257 records | `erasureRecords` |
+| `auditWindows` | 257 extract anchors + 257 records | `extractAnchors` |
+| hybrid | 4097 receipts + 257 records | `receipts` |
+
+A hybrid audit names `erasure-policy-not-input` when the copy owns `erasurePolicy` before it applies the size check. An `erasureRecords` list past 256 is `audit-too-large` on `erasureRecords` before the hex budget is charged.
+
+New exports: `@cedulon/cose`: `CTY_ERASURE_RECORD`. `@cedulon/receipts`: `ERASURE_BASES`, `erasureRecordHash`, `signErasureRecord`, `signErasureRecordUnchecked`, `verifyErasureRecord`. New types: `ErasureBasis`, `ErasureClaimRow`, `ErasureClaims`, `ErasureRecord`, `ErasureVerifyResult`.
+
+### Disclosure encryption
+
+`@cedulon/disclosure-hpke` seals a disclosure to its recipient and opens it. It is published with this release. The first publish is by hand, a prerelease under a dist-tag that is not `latest`; the trusted publisher is set on that package, and this release then publishes `0.23.0` through `release.yml`.
+
+Names added beside the existing functions: `@cedulon/cose` `verifyHybridEnvelopeWithPair`; `@cedulon/receipts` `verifyHybridBlindedReceiptStructured` and `verifyDisclosureRecordWithPair`; `@cedulon/audit` `verifyDisputeStructured`. The package's entry points are `sealDisclosure`, `openSealedDisclosure`, and `verifyDisputeSealed`. `commitSeal`'s `now` also takes a clock function. `verifyDispute` and every 0.22.x function keep their results.
+
 ## 0.22.1: a fix to 0.22.0, no new API
 
 - Checkpoints: 0.22.0 copied a checkpoint's carried `claims` with a spread, which turned an array `totals` into a plain object. A
@@ -416,7 +455,7 @@ stated pin that cannot be read reports `trust-key-unreadable`, keeps
 `attested` and `covering` at 0, and still names decoder refusals on the
 diagnostic set rather than falling back to carried keys. Bound checks still
 throw `audit-too-large` before the safety net turns other surprises into
-`presented-object-malformed`. Under a usable issuer root, `auditWindows`
+`presented-object-malformed`. Fields 0.22.0 read are still read that way. `erasureRecords`, `trustedNowMs`, and `erasurePolicy` are taken only from own enumerable properties of the copy that path makes. Under a usable issuer root, `auditWindows`
 anchors window i>0 on the last coverage-set checkpoint of window i-1,
 never on a refused or merely diagnostic one. Without a usable issuer
 root the prior window does not become an anchor: as with an
@@ -699,7 +738,7 @@ value of the wrong type produced `extract-settlement-mismatch`, an
 `unauthenticated-witness` warning or a thrown `TypeError`, depending on where
 the walk met it. This is a behaviour change. The documented bound is
 still checked first, so a value that already threw `audit-too-large` still
-throws it. `auditWindows` applies the same check to its run-level
+throws it. Fields 0.22.0 read are still read that way. `erasureRecords`, `trustedNowMs`, and `erasurePolicy` are taken only from own enumerable properties of the copy that path makes. `auditWindows` applies the same check to its run-level
 `inclusionReceipts`, including for a run with no window.
 
 Issuer-chain ordering inside `audit` returns the same results for inputs that

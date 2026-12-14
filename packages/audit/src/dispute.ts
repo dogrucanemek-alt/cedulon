@@ -3,15 +3,21 @@
  * and, when the recipient has stated it, a retention statement.
  * There is no query.
  */
-import type { HybridPolicy } from "@cedulon/cose";
+import type { HybridPolicy, HybridVerifiedPair } from "@cedulon/cose";
 import {
   claimsReadByChecks,
   verifyDisclosureRecord,
+  verifyDisclosureRecordWithPair,
   verifyRecipientRetentionBound,
+  type DisclosureClaims,
+  type DisclosurePairResult,
   type DisclosureRecord,
+  type DisclosureVerifyResult,
   type DisputeOpening,
+  type DisputeOpeningClaims,
   type DisputeRoots,
   type RecipientRetention,
+  type RetentionClaims,
 } from "@cedulon/receipts";
 
 export type DisputeItem = {
@@ -38,6 +44,38 @@ export type DisputeInput = {
   policy: HybridPolicy;
 };
 
+/** What verification established, for a report whose `ok` is true. */
+export type DisputeVerified = {
+  /** The disclosure record's signed claims. */
+  disclosure: DisclosureClaims;
+  /** The verified opening's signed claims. */
+  opening: DisputeOpeningClaims;
+  /** The record's classic COSE_Sign1 octets, the octets `disclosureRecordHash` is taken over. */
+  coseBytes: Uint8Array;
+  /** SHA-256 of `coseBytes` as lowercase hex text, as 0.22.x writes `disclosureRecordHash`. */
+  disclosureRecordHash: string;
+  /** The same hash as its 32 octets. */
+  disclosureRecordHashBytes: Uint8Array;
+  /** The verified recipient retention statement's claims; null when no statement was given. */
+  retention: RetentionClaims | null;
+  /** The Ed25519 and ML-DSA-87 keys that verified both halves of the record, as the policy holds them. */
+  pair: HybridVerifiedPair;
+};
+
+export type DisputeStructuredResult = {
+  /** The report `verifyDispute` returns for the same input. */
+  report: DisputeReport;
+  /** Set only when `report.ok` is true; null for every report whose `ok` is false, with or without `refused`. */
+  verified: DisputeVerified | null;
+};
+
+/** Values the inner path verified, kept for the structured twin where it verified them. */
+type Kept = { record: Extract<DisclosurePairResult, { ok: true }> | null; retention: RetentionClaims | null };
+
+function keep<K extends keyof Kept>(kept: Kept, key: K, value: Kept[K]): void {
+  Object.defineProperty(kept, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 function refused(code: string): DisputeReport {
   return { ok: false, guarantee: "conditional", refused: code, findings: [], warnings: [] };
 }
@@ -51,6 +89,36 @@ export function verifyDispute(input: DisputeInput): DisputeReport {
   } catch {
     return refused("dispute-shape");
   }
+}
+
+/**
+ * `verifyDispute` with what verification established. The same input, the
+ * same reads and the same report, through the same inner path. The verified
+ * facts are returned only when the report's `ok` is true; a report whose `ok`
+ * is false carries none, whether or not it has `refused`.
+ */
+export function verifyDisputeStructured(input: DisputeInput): DisputeStructuredResult {
+  const kept: Kept = { record: null, retention: null };
+  let report: DisputeReport;
+  try {
+    report = verifyDisputeInner(input, kept);
+  } catch {
+    report = refused("dispute-shape");
+  }
+  if (report.ok !== true || kept.record === null) return { report, verified: null };
+  const record = kept.record;
+  return {
+    report,
+    verified: {
+      disclosure: record.claims,
+      opening: record.opening,
+      coseBytes: record.coseBytes,
+      disclosureRecordHash: record.disclosureHash,
+      disclosureRecordHashBytes: Uint8Array.from(Buffer.from(record.disclosureHash, "hex")),
+      retention: kept.retention,
+      pair: record.pair,
+    },
+  };
 }
 
 function readDisclosure(input: DisputeInput): unknown {
@@ -105,7 +173,7 @@ function readField(input: object, key: string): unknown {
   return undefined;
 }
 
-function verifyDisputeInner(input: DisputeInput): DisputeReport {
+function verifyDisputeInner(input: DisputeInput, kept?: Kept): DisputeReport {
   if (input === null || typeof input !== "object") return refused("dispute-shape");
   const disclosure = snapshotDisclosure(readDisclosure(input));
   if (disclosure === null) return refused("dispute-shape");
@@ -114,7 +182,14 @@ function verifyDisputeInner(input: DisputeInput): DisputeReport {
   const pins = readField(input, "pins") as DisputeInput["pins"];
   const heldReceiptHashes = readField(input, "heldReceiptHashes") as DisputeInput["heldReceiptHashes"];
   const retention = readField(input, "retention") as DisputeInput["retention"];
-  const disclosed = verifyDisclosureRecord(disclosure, opening, policy, pins, heldReceiptHashes);
+  let disclosed: DisclosureVerifyResult;
+  if (kept === undefined) {
+    disclosed = verifyDisclosureRecord(disclosure, opening, policy, pins, heldReceiptHashes);
+  } else {
+    const withPair = verifyDisclosureRecordWithPair(disclosure, opening, policy, pins, heldReceiptHashes);
+    if (withPair.ok) keep(kept, "record", withPair);
+    disclosed = withPair;
+  }
   if (!disclosed.ok) return refused(disclosed.code);
   if (retention === undefined) {
     return {
@@ -155,6 +230,7 @@ function verifyDisputeInner(input: DisputeInput): DisputeReport {
     return { ok: false, guarantee: "unconditional", findings, warnings: [] };
   }
   if (!stated.ok) return refused(stated.code);
+  if (kept !== undefined) keep(kept, "retention", statement);
   const opened = new Set(disclosed.opening.checks);
   for (const check of statement.checks) {
     if (!opened.has(check)) return refused("retention-check-not-opened");

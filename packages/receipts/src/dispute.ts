@@ -29,9 +29,11 @@ import {
   toSpkiDer,
   verifyCoseSign1,
   verifyHybridEnvelope,
+  verifyHybridEnvelopeWithPair,
   type CborMap,
   type CborVal,
   type HybridPolicy,
+  type HybridVerifiedPair,
   type HybridVerifyResult,
   type PqSigner,
   type Signer,
@@ -207,6 +209,23 @@ export type DisclosureVerifyResult =
       opening: DisputeOpeningClaims;
       coseBytes: Uint8Array;
       disclosureHash: string;
+    }
+  | { ok: false; code: string };
+
+/**
+ * `verifyDisclosureRecordWithPair`: on success the 0.22.x result and the pair
+ * that verified the record; on failure the code `verifyDisclosureRecord`
+ * returns for the same input.
+ */
+export type DisclosurePairResult =
+  | {
+      ok: true;
+      claims: DisclosureClaims;
+      opening: DisputeOpeningClaims;
+      coseBytes: Uint8Array;
+      disclosureHash: string;
+      /** The Ed25519 and ML-DSA-87 keys that verified both halves of the record, as the policy holds them. */
+      pair: HybridVerifiedPair;
     }
   | { ok: false; code: string };
 
@@ -1102,17 +1121,59 @@ export function verifyDisclosureRecord(
   }
 }
 
+/**
+ * `verifyDisclosureRecord` that also returns the pair that verified the
+ * record. The same inputs, the same reads and the same refusal codes, through
+ * the same inner path; the pair is the one `verifyHybridEnvelopeWithPair`
+ * returned for the copy that path verified, and the record is not read again.
+ */
+export function verifyDisclosureRecordWithPair(
+  record: DisclosureRecord,
+  opening: DisputeOpening,
+  policy: HybridPolicy,
+  pins: DisputeRoots,
+  heldReceiptHashes: readonly string[],
+): DisclosurePairResult {
+  try {
+    const pinSnap = snapshotRoots(pins);
+    const heldSnap = snapshotHeld(heldReceiptHashes);
+    if (pinSnap === null || heldSnap === null) return { ok: false, code: "dispute-shape" };
+    const box: PairBox = { pair: null };
+    const verified = verifyDisclosureRecordInner(record, opening, policy, pinSnap, heldSnap, box);
+    if (!verified.ok) return verified;
+    // The inner path fills the box before any success; an empty box is not a success.
+    if (box.pair === null) return { ok: false, code: "dispute-shape" };
+    return {
+      ok: true,
+      claims: verified.claims,
+      opening: verified.opening,
+      coseBytes: verified.coseBytes,
+      disclosureHash: verified.disclosureHash,
+      pair: box.pair,
+    };
+  } catch {
+    return { ok: false, code: "dispute-shape" };
+  }
+}
+
+/** Where the inner path puts the pair that verified the record, for the caller that made the box. */
+type PairBox = { pair: HybridVerifiedPair | null };
+
 function verifyDisclosureRecordInner(
   record: DisclosureRecord,
   opening: DisputeOpening,
   policy: HybridPolicy,
   pins: PinSnap,
   heldReceiptHashes: readonly string[],
+  box?: PairBox,
 ): DisclosureVerifyResult {
   const snap = snapshotDisclosureRecord(record);
   if (snap === null) return { ok: false, code: "dispute-shape" };
-  const hybrid = verifyHybridEnvelope(snap, policy, "receipt", CTY_DISCLOSURE_RECORD, disclosurePayloadOk);
+  const hybrid = verifyHybridEnvelopeWithPair(snap, policy, "receipt", CTY_DISCLOSURE_RECORD, disclosurePayloadOk);
   if (!hybrid.ok) return { ok: false, code: hybrid.code };
+  if (box !== undefined) {
+    Object.defineProperty(box, "pair", { value: hybrid.pair, enumerable: true, writable: true, configurable: true });
+  }
   const opened = readPayload(snap.receipt.coseHex, CTY_DISCLOSURE_RECORD);
   if (!opened.ok) return opened;
   const decoded = disclosureFromPayload(opened.value.payload);

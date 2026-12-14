@@ -38,10 +38,11 @@ import {
   signPqCoseSign1,
   toSpkiDer,
   verifyCoseSign1,
-  verifyHybridEnvelope,
+  verifyHybridEnvelopeWithPair,
   type CborMap,
   type CborVal,
   type HybridPolicy,
+  type HybridVerifiedPair,
   type HybridVerifyResult,
   type PqSigner,
   type Signer,
@@ -130,6 +131,50 @@ export type BlindedVerifiedClaims = Omit<BlindedSpendClaims, HideableClaim> &
 export type BlindedVerifyResult =
   | { ok: true; claims: BlindedVerifiedClaims; gaps: ReadonlySet<string> }
   | { ok: false; code: string };
+
+/**
+ * What the presentation reader verified, kept where it verified it: the
+ * issuer-signed payload and the claims the disclosures revealed, beside the
+ * result `verifyBlindedReceipt` returns.
+ */
+type BlindedPresentationVerified = {
+  ok: true;
+  claims: BlindedVerifiedClaims;
+  gaps: ReadonlySet<string>;
+  payload: CborMap;
+  revealed: ReadonlyMap<number, CborVal>;
+};
+
+/** One verified claim of a blinded presentation. */
+export type HybridBlindedClaim = {
+  /** The claim name, as `BlindedSpendClaims` and a disclosure record's rows name it. */
+  readonly name: string;
+  /** The CBOR claim key the issuer signed the claim under. */
+  readonly key: number;
+  readonly value: string | number | boolean | null;
+  /** True when a disclosure revealed the claim; false when it was clear in the signed payload. */
+  readonly disclosed: boolean;
+};
+
+/**
+ * A refusal of `verifyHybridBlindedReceiptStructured`: the code and detail
+ * `verifyHybridBlindedReceipt` returns for the same input with `aud`, and the
+ * cause by where the refusal came from. The envelope: its code. The
+ * presentation reader (`verifyBlindedReceipt`): its code. A check of the hybrid
+ * blinded verifier itself: its detail.
+ */
+export type HybridBlindedStructuredFailure = Exclude<HybridVerifyResult, { ok: true }> & { cause: string };
+
+/** Internal: the structured result before the receipt hash, which `src/index.ts` adds. */
+export type HybridBlindedPresentationResult =
+  | {
+      ok: true;
+      claims: readonly HybridBlindedClaim[];
+      gaps: ReadonlySet<string>;
+      pair: HybridVerifiedPair;
+      coseHex: string;
+    }
+  | HybridBlindedStructuredFailure;
 
 /**
  * SHA-256 of the CBOR encoding of the disclosure bstr, bstr head included.
@@ -420,6 +465,16 @@ export function verifyBlindedReceipt(
   presentation: Uint8Array,
   opts: { aud: string; pins: readonly string[] },
 ): BlindedVerifyResult {
+  const verified = verifyBlindedPresentation(presentation, opts);
+  if (!verified.ok) return verified;
+  return { ok: true, claims: verified.claims, gaps: verified.gaps };
+}
+
+/** The body of `verifyBlindedReceipt`, which also keeps the payload and the revealed claims it verified. */
+function verifyBlindedPresentation(
+  presentation: Uint8Array,
+  opts: { aud: string; pins: readonly string[] },
+): BlindedPresentationVerified | { ok: false; code: string } {
   // Same presentation rule as classifyBlindedClassic: both typ and content type.
   if (classifyBlindedClassic(presentation).kind !== "presentation") {
     return { ok: false, code: "missing-kbt" };
@@ -603,7 +658,30 @@ export function verifyBlindedReceipt(
     return { ok: false, code: "issuer-signature" };
   }
   if (outcome === "settled" && rebuilt.x402PaymentRef === null) return { ok: false, code: "issuer-signature" };
-  return { ok: true, claims: rebuilt as BlindedSpendClaims, gaps };
+  return { ok: true, claims: rebuilt as BlindedSpendClaims, gaps, payload, revealed };
+}
+
+/**
+ * The verified claims as a list, in claim-key table order, each with its claim
+ * key and whether a disclosure revealed it. The values come from what the
+ * presentation reader verified (the revealed claims, else the signed payload),
+ * with the same disclosed-or-clear rule as its gap loop; a gap is not listed.
+ * Elements and entries are own data, so no prototype setter runs.
+ */
+function verifiedClaimList(verified: BlindedPresentationVerified): readonly HybridBlindedClaim[] {
+  const names = Object.keys(CLAIM) as Array<keyof typeof CLAIM>;
+  const list: HybridBlindedClaim[] = [];
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i]!;
+    const key: number = CLAIM[name];
+    const disclosed = verified.revealed.has(key);
+    const clear = claimValue(verified.payload, key);
+    if (!disclosed && clear === undefined) continue;
+    const value = (disclosed ? verified.revealed.get(key) : clear) as HybridBlindedClaim["value"];
+    const entry: HybridBlindedClaim = Object.freeze({ name, key, value, disclosed });
+    Object.defineProperty(list, list.length, { value: entry, enumerable: true, writable: false, configurable: false });
+  }
+  return Object.freeze(list);
 }
 
 export function signHybridBlindedReceipt(
@@ -647,22 +725,97 @@ export function verifyHybridBlindedReceipt(
   policy: HybridPolicy,
   aud?: string,
 ): HybridVerifyResult {
+  const outcome = verifyHybridBlindedShared(evidence, policy, aud, false);
+  return outcome.ok ? { ok: true } : outcome.refusal;
+}
+
+/**
+ * `verifyHybridBlindedReceipt` with `aud`, through the same path, keeping what
+ * it verified: the claims as a list, the gaps as the presentation reader built
+ * them, the pair that verified the envelope and the classic hex both verifiers
+ * read. The issued-receipt path without `aud` is not part of it: `aud` is
+ * required. Not exported from the package entry; `src/index.ts` adds the
+ * receipt hash.
+ */
+export function verifyHybridBlindedPresentation(
+  evidence: unknown,
+  policy: HybridPolicy,
+  aud: string,
+): HybridBlindedPresentationResult {
+  const outcome = verifyHybridBlindedShared(evidence, policy, aud, true);
+  if (!outcome.ok) return { ok: false, code: outcome.refusal.code, detail: outcome.refusal.detail, cause: outcome.cause };
+  return {
+    ok: true,
+    claims: verifiedClaimList(outcome.presented.verified),
+    gaps: outcome.presented.verified.gaps,
+    pair: outcome.pair,
+    coseHex: outcome.presented.coseHex,
+  };
+}
+
+type HybridBlindedRefused = { ok: false; refusal: Exclude<HybridVerifyResult, { ok: true }>; cause: string };
+
+type HybridBlindedOutcome =
+  | {
+      ok: true;
+      pair: HybridVerifiedPair;
+      presented?: { verified: BlindedPresentationVerified; coseHex: string };
+    }
+  | HybridBlindedRefused;
+
+/** The `aud` branch always ends in a refusal or in what the presentation reader verified. */
+type HybridBlindedPresented =
+  | {
+      ok: true;
+      pair: HybridVerifiedPair;
+      presented: { verified: BlindedPresentationVerified; coseHex: string };
+    }
+  | HybridBlindedRefused;
+
+/** A refusal by a check of this verifier itself: the cause is its detail. */
+function ownRefusal(detail: string): HybridBlindedRefused {
+  return { ok: false, refusal: { ok: false, code: "pq-suite-mismatch", detail }, cause: detail };
+}
+
+/**
+ * The one path of both hybrid blinded verifiers. `presentationOnly` takes the
+ * `aud` branch whatever `aud` is; without it, the branch is taken as 0.22.0
+ * takes it, when `aud` is supplied.
+ */
+function verifyHybridBlindedShared(
+  evidence: unknown,
+  policy: HybridPolicy,
+  aud: string,
+  presentationOnly: true,
+): HybridBlindedPresented;
+function verifyHybridBlindedShared(
+  evidence: unknown,
+  policy: HybridPolicy,
+  aud: string | undefined,
+  presentationOnly: false,
+): HybridBlindedOutcome;
+function verifyHybridBlindedShared(
+  evidence: unknown,
+  policy: HybridPolicy,
+  aud: string | undefined,
+  presentationOnly: boolean,
+): HybridBlindedOutcome {
   // A presented object that throws while it is copied (a hostile Proxy) is a named refusal, not an exception.
   let receipt: Record<string, unknown>;
   const envelope = Object.create(null) as Record<string, unknown>;
   try {
     const snap = snapshotOwn(evidence);
-    if (snap === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
+    if (snap === null) return ownRefusal("presented-object");
     const inner = snapshotOwn(snap.receipt);
-    if (inner === null) return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
+    if (inner === null) return ownRefusal("presented-object");
     receipt = inner;
     for (const key of Object.getOwnPropertyNames(snap)) {
       envelope[key] = key === "receipt" ? receipt : snap[key];
     }
   } catch {
-    return { ok: false, code: "pq-suite-mismatch", detail: "presented-object" };
+    return ownRefusal("presented-object");
   }
-  const hybrid = verifyHybridEnvelope(envelope, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
+  const hybrid = verifyHybridEnvelopeWithPair(envelope, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
     try {
       const map = asMap(decodeCbor(payload));
       if (!isCborMap(mapGet(map, CWT_CNF) as CborVal)) {
@@ -676,27 +829,29 @@ export function verifyHybridBlindedReceipt(
       return { ok: false, code: "pq-suite-mismatch", detail: "payload" };
     }
   });
-  if (!hybrid.ok) return hybrid;
+  if (!hybrid.ok) return { ok: false, refusal: hybrid, cause: hybrid.code };
   // The envelope verified receipt.coseHex. A top-level coseHex is a different field.
   const coseHex = receipt.coseHex;
-  if (typeof coseHex !== "string") return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex" };
+  if (typeof coseHex !== "string") return ownRefusal("classic-hex");
   let bytes: Uint8Array;
   try {
     bytes = hexToBytes(coseHex);
   } catch {
-    return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex" };
+    return ownRefusal("classic-hex");
   }
   const kind = classifyBlindedClassic(bytes).kind;
-  if (aud !== undefined) {
-    if (kind !== "presentation") return { ok: false, code: "pq-suite-mismatch", detail: "missing-kbt" };
+  if (presentationOnly || aud !== undefined) {
+    if (kind !== "presentation") return ownRefusal("missing-kbt");
     if (typeof aud !== "string" || aud.length === 0) {
-      return { ok: false, code: "pq-suite-mismatch", detail: "kbt-aud" };
+      return ownRefusal("kbt-aud");
     }
-    const full = verifyBlindedReceipt(bytes, { aud, pins: policy.classicIssuerKeys() });
-    if (!full.ok) return { ok: false, code: "pq-suite-mismatch", detail: full.code };
-    return hybrid;
+    const full = verifyBlindedPresentation(bytes, { aud, pins: policy.classicIssuerKeys() });
+    if (!full.ok) {
+      return { ok: false, refusal: { ok: false, code: "pq-suite-mismatch", detail: full.code }, cause: full.code };
+    }
+    return { ok: true, pair: hybrid.pair, presented: { verified: full, coseHex } };
   }
-  if (kind === "presentation") return { ok: false, code: "pq-suite-mismatch", detail: "kbt-aud" };
+  if (kind === "presentation") return ownRefusal("kbt-aud");
   // An issued credential is held to the presentation's identity rule: iss names
   // the classic key that verified these octets, and sub is the cnf key.
   let issuedPayload: CborMap;
@@ -707,11 +862,11 @@ export function verifyHybridBlindedReceipt(
     pin = verifyingPinOf(issuedOctets, policy.classicIssuerKeys());
     issuedPayload = asMap(decodeCbor(msg.payload));
   } catch {
-    return { ok: false, code: "pq-suite-mismatch", detail: "issuer-signature" };
+    return ownRefusal("issuer-signature");
   }
   if (pin === undefined || !issuerBound(issuedPayload, pin)) {
-    return { ok: false, code: "pq-suite-mismatch", detail: "issuer-signature" };
+    return ownRefusal("issuer-signature");
   }
-  if (boundHolder(issuedPayload) === null) return { ok: false, code: "pq-suite-mismatch", detail: "kbt-cnf" };
-  return hybrid;
+  if (boundHolder(issuedPayload) === null) return ownRefusal("kbt-cnf");
+  return { ok: true, pair: hybrid.pair };
 }

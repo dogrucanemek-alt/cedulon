@@ -47,6 +47,8 @@ export const CTY_COUNTERSIGN = "application/cedulon-countersign+cbor";
 export const CTY_DISPUTE_OPENING = "application/cedulon-dispute-opening";
 /** Disclosure record carried in the pq-hybrid receipt slot. */
 export const CTY_DISCLOSURE_RECORD = "application/cedulon-disclosure-record";
+/** Erasure record carried in the pq-hybrid receipt slot. Not an IANA `+cbor` registration. */
+export const CTY_ERASURE_RECORD = "application/cedulon-erasure-record";
 /** Recipient retention statement. */
 export const CTY_RECIPIENT_RETENTION = "application/cedulon-recipient-retention";
 

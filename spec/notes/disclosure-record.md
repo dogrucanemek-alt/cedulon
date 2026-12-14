@@ -4,8 +4,9 @@ Input for a later draft. This note is not a posted draft.
 
 A disclosure stays what the blinded receipt made it: a selected claim,
 not a copy of the receipt. This note decides who may receive which
-claim, and records that decision. It does not define an encryption
-envelope. There is no query. A sender hands the record to a recipient.
+claim, and records that decision. It does not encrypt a disclosure.
+`spec/notes/disclosure-encryption.md` does. There is no query. A sender
+hands the record to a recipient.
 
 The opening MUST name the dispute, the receipts, the opener, the
 parties, the claims requested for each receipt, and the checks the
