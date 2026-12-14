@@ -4,6 +4,15 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## 0.22.1: a fix to 0.22.0, no new API
+
+- Checkpoints: 0.22.0 copied a checkpoint's carried `claims` with a spread, which turned an array `totals` into a plain object. A
+  presentation carrying `totals: []` then verified against a signed empty totals map, and an array with an own currency property
+  verified against a signed map holding that entry. 0.21.0 refused both, and 0.22.1 refuses them again. A presented amount that differs
+  from the signed one was refused in every version. A `totals` getter that throws is now a refusal instead of an exception, and a
+  non-enumerable `totals` getter is read once by name, as in 0.21.0. Applies to `verifyCheckpoint`, `verifyCheckpointUnderPin` and
+  `verifyCheckpointIgnoringFurtherLabels`.
+
 ## 0.22.0: blinded receipts, dispute records, scoped identifiers, and extract time anchors
 
 The launchers `cedulon` and `cedulon-mcp` move to 1.9.0 and depend on

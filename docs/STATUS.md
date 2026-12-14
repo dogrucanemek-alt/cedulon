@@ -52,6 +52,15 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.22.1` is prepared in this tree and is not a published npm release; the tag
+publishes it, and this paragraph is brought up to what was published once the
+registry answers. It adds no API and fixes one thing in 0.22.0: a checkpoint's
+carried `totals` that is an array no longer matches a signed totals map, so
+`verifyCheckpoint`, `verifyCheckpointUnderPin` and
+`verifyCheckpointIgnoringFurtherLabels` give the 0.21.0 verdict again. A
+different amount was refused in every version. The difference is listed in the
+0.22.1 section of `docs/UPGRADING.md`.
+
 `0.22.0` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `98d6014`, and it is what an
 installed package now answers. Measured from the published packages rather
