@@ -66,9 +66,37 @@ export type HybridVerifyResult =
       detail: string;
     };
 
-function fail(code: Exclude<HybridVerifyResult, { ok: true }>["code"], detail: string): HybridVerifyResult {
+/** A refusal from the hybrid verifier: the failure half of `HybridVerifyResult`. */
+type HybridVerifyFailure = Exclude<HybridVerifyResult, { ok: true }>;
+
+/**
+ * The pair a hybrid envelope verified under: the Ed25519 key that verified the
+ * classic half and the ML-DSA-87 key that verified the PQ half, as the policy
+ * holds them.
+ */
+export type HybridVerifiedPair = {
+  readonly edKey: KeyObject;
+  readonly pqKey: KeyObject;
+};
+
+/**
+ * `verifyHybridEnvelopeWithPair`: on success the pair that verified, on failure
+ * the code and detail `verifyHybridEnvelope` returns for the same input.
+ */
+export type HybridEnvelopePairResult = { ok: true; pair: HybridVerifiedPair } | HybridVerifyFailure;
+
+function fail(code: HybridVerifyFailure["code"], detail: string): HybridVerifyFailure {
   return { ok: false, code, detail };
 }
+
+/**
+ * What one run of the shared path decided. Success is the pair this call
+ * verified, written into a box the call itself made; a failure is the refusal
+ * as the path produced it, which may be the object the claims callback
+ * returned. Nothing outside the call can make a failure read as success, and
+ * a callback refusal's `ok` is read once, as in 0.22.0.
+ */
+type SharedOutcome = { pair: HybridVerifiedPair } | { pair: null; result: HybridVerifyFailure };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -182,24 +210,74 @@ export function verifyHybridEnvelope(
   expectedContentTypeOrCheck: string | ClaimsCheck,
   checkClaims?: ClaimsCheck,
 ): HybridVerifyResult {
+  const outcome = verifyHybridShared(evidence, policy, role, expectedContentTypeOrCheck, checkClaims);
+  return outcome.pair !== null ? { ok: true } : outcome.result;
+}
+
+/**
+ * The same inputs and the same checks as `verifyHybridEnvelope`, through the
+ * same inner path. On success it also returns the pair that verified both
+ * halves, taken from the verification that produced the result; the input is
+ * not read again. On failure it returns the code and detail
+ * `verifyHybridEnvelope` returns for the same input.
+ */
+export function verifyHybridEnvelopeWithPair(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentType: string,
+  checkClaims: ClaimsCheck,
+): HybridEnvelopePairResult;
+export function verifyHybridEnvelopeWithPair(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  checkClaims: ClaimsCheck,
+): HybridEnvelopePairResult;
+export function verifyHybridEnvelopeWithPair(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentTypeOrCheck: string | ClaimsCheck,
+  checkClaims?: ClaimsCheck,
+): HybridEnvelopePairResult {
+  const outcome = verifyHybridShared(evidence, policy, role, expectedContentTypeOrCheck, checkClaims);
+  return outcome.pair !== null ? { ok: true, pair: outcome.pair } : outcome.result;
+}
+
+/** The one path both public functions run. */
+function verifyHybridShared(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentTypeOrCheck: string | ClaimsCheck,
+  checkClaims: ClaimsCheck | undefined,
+): SharedOutcome {
   const expectedContentType =
     typeof expectedContentTypeOrCheck === "string" ? expectedContentTypeOrCheck : defaultHybridContentType(role);
   const check = typeof expectedContentTypeOrCheck === "function" ? expectedContentTypeOrCheck : checkClaims;
-  if (check === undefined) return fail("pq-suite-mismatch", "content-type");
+  if (check === undefined) return { pair: null, result: fail("pq-suite-mismatch", "content-type") };
+  const box: { pair: HybridVerifiedPair | null } = { pair: null };
+  let failure: HybridVerifyFailure | null;
   try {
-    return verifyHybridInner(evidence, policy, role, expectedContentType, check);
+    failure = verifyHybridInner(evidence, policy, role, expectedContentType, check, box);
   } catch {
-    return fail("pq-signature-bad", "pq-verify");
+    return { pair: null, result: fail("pq-signature-bad", "pq-verify") };
   }
+  // `box.pair` is written only on the last line of a successful run of this call.
+  if (box.pair !== null) return { pair: box.pair };
+  return { pair: null, result: failure ?? fail("pq-signature-bad", "pq-verify") };
 }
 
+/** Returns the refusal, or null after writing the verified pair into `box`. */
 function verifyHybridInner(
   evidence: unknown,
   policy: HybridPolicy,
   role: HybridRole,
   expectedContentType: string,
   checkClaims: (payload: Uint8Array, nested: Record<string, unknown>) => HybridVerifyResult | null,
-): HybridVerifyResult {
+  box: { pair: HybridVerifiedPair | null },
+): HybridVerifyFailure | null {
   if (!(policy instanceof HybridPolicy) || !isPinnedPolicy(policy)) {
     return fail("hybrid-policy-invalid", "policy");
   }
@@ -235,7 +313,11 @@ function verifyHybridInner(
   }
   // The outer base64 `signature` copy is not an acceptance condition (core-06,
   // Changes since -05): it is an unsigned surface and is not read here.
-  return pqVerify(opened.value, pair.pqKey);
+  const verdict = pqVerify(opened.value, pair.pqKey);
+  if (!verdict.ok) return verdict;
+  // The keys that just verified both halves, as the policy holds them.
+  box.pair = Object.freeze({ edKey: pair.edKey, pqKey: pair.pqKey });
+  return null;
 }
 
 function pqVerify(opened: Opened, pqKey: KeyObject): HybridVerifyResult {
@@ -423,7 +505,7 @@ function findPair(
   opened: Opened,
   policy: HybridPolicy,
   role: HybridRole,
-): { ok: true; edKey: KeyObject; pqKey: KeyObject } | { ok: false; result: HybridVerifyResult } {
+): { ok: true; edKey: KeyObject; pqKey: KeyObject } | { ok: false; result: HybridVerifyFailure } {
   const edKid = mapGet(opened.classicHeader, COSE_HDR_KID);
   const pqKid = mapGet(opened.pqHeader, COSE_HDR_KID);
   if (!(edKid instanceof Uint8Array) || !(pqKid instanceof Uint8Array)) {
@@ -447,7 +529,7 @@ function cryptoOk(key: KeyObject, tbs: Uint8Array, signature: Uint8Array): boole
 function openWrapper(
   evidence: unknown,
   role: HybridRole,
-): { ready: true; nested: Record<string, unknown>; pqHex: string } | { ready: false; result: HybridVerifyResult } {
+): { ready: true; nested: Record<string, unknown>; pqHex: string } | { ready: false; result: HybridVerifyFailure } {
   if (!isRecord(evidence)) {
     return { ready: false, result: fail("pq-suite-mismatch", "wrapper-type") };
   }
@@ -562,7 +644,7 @@ function openHalves(
   pqHex: string,
   expectedContentType: string,
   classicRead?: { value: unknown },
-): { ok: true; value: Opened } | { ok: false; result: HybridVerifyResult } {
+): { ok: true; value: Opened } | { ok: false; result: HybridVerifyFailure } {
   // PQ length is a property of the wrapper string. It is decided before the classic
   // envelope is read, scanned, or decoded.
   if (pqHex.length > HYBRID_HEX_MAX) {

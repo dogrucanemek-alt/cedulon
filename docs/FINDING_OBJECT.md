@@ -187,9 +187,32 @@ dispute records (`missing-dispute-id`, `unpinned-signer`,
 `retention-thumbprint-mismatch`, `retention-record-hash`,
 `retention-check-not-opened`, `retention-until-exceeded`,
 `retention-claim-undisclosed`) are sign and
-verify names, not finding codes. `findingObjectVersion` stays 1. This
-tree's `FINDING_CODES` is 99. The published 0.21.0 packages still
-report 93.
+verify names, not finding codes. `findingObjectVersion` stays 1. That
+brought this tree's `FINDING_CODES` to 99. The published 0.21.0 packages
+still report 93.
+
+After `recipient-claims-exceed-check` this tree appends `claim-erased`,
+`erasure-of-financial-claim`, `erasure-record-unmatched`, and
+`erasure-record-invalid`.
+`claim-erased` is a warning: a check already reported `disclosure-absent`
+for a claim, and a verified erasure record names that claim. It does not
+invent a check for a hidden `payer` or `payee` that nothing reads. The
+guarantee is conditional. `erasure-of-financial-claim` is a finding:
+`amount`, `currency`, or `x402PaymentRef` was erased before the window's
+signed `retentionUntilMs`, or no such retention is signed, whether or not
+the claim is still disclosed. Equality with `retentionUntilMs` is allowed.
+`erasure-record-unmatched` is a warning: the record names a receipt the
+audit was not given. `erasure-record-invalid` is a finding: the presented
+record failed verification, or its `erasedAtMs` is later than trusted
+time, earlier than the receipt, or a `retention-ended` basis before the
+signed retention. The detail carries the verify refusal
+(`erasure-shape`, `unpinned-signer`, `signer-mismatch`,
+`pq-signature-missing`). Those names stay sign and verify names. With no
+trusted clock, and no verified block time at or after the signed
+retention, a financial erasure says `no trusted time`. A block time
+before that retention does not end it, and it is not an upper bound on
+`erasedAtMs`. `findingObjectVersion` stays 1. This tree's
+`FINDING_CODES` is 103. The published 0.22.0 packages still report 99.
 
 ## Unknown codes
 

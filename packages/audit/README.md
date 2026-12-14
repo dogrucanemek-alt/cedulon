@@ -54,6 +54,29 @@ anchor does not cover another extract. On a window run each window's
 extract is named once. With neither extract option set, the report is
 unchanged.
 
+`erasureRecords` is one erasure record or a list of them, for claims a
+holder says it destroyed. More than 256 is `audit-too-large` on
+`erasureRecords`, before an index is read. On a classic audit,
+`erasurePolicy` must be a `HybridPolicy` when records are present;
+`null` and `{}` are `presented-object-malformed`
+(`erasure-policy-invalid`) and are ignored when no records are given.
+A hybrid `audit` takes that pair from the second argument only. An
+`erasurePolicy` field on the input is `presented-object-malformed`
+(`erasure-policy-not-input`). `claim-erased` replaces a
+`disclosure-absent` an existing check already produced, for a hidden
+claim erased at or after the window's signed `retentionUntilMs`, and
+leaves the guarantee conditional. It does not invent a warning for a
+hidden `payer` or `payee` that no check reads. Omitting the records
+leaves that receipt as 0.22.0 left it. Erasing `amount`, `currency`, or
+`x402PaymentRef` before that retention, or with no signed retention, is
+the finding `erasure-of-financial-claim` whether or not the claim is
+still disclosed. A record for a receipt this audit was not given warns
+`erasure-record-unmatched`. It is not a pass. A record that fails
+verification, or whose `erasedAtMs` is outside the trusted-time bound,
+is the finding `erasure-record-invalid`. With no trusted time, erasing
+`amount`, `currency`, or `x402PaymentRef` says `no trusted time`. An
+empty list needs no policy. The record is verified once per run.
+
 ```ts
 import { checkPresentedForm, presentedInRange } from "@cedulon/audit";
 

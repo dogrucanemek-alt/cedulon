@@ -1,7 +1,7 @@
-# Publishes the nine public packages from a tag, with no token on anyone's
+# Publishes the ten public packages from a tag, with no token on anyone's
 # laptop. npm trusted publishing exchanges the workflow's OIDC identity for a
 # short-lived credential, so there is nothing long-lived to leak and no
-# one-time password to type nine times.
+# one-time password to type ten times.
 #
 # One-time setup on npmjs.com, per package: Settings -> Trusted publisher ->
 # GitHub Actions, repository dogrucanemek-alt/cedulon, workflow release.yml.
@@ -117,7 +117,7 @@ jobs:
       - name: every package already exists on npm
         run: |
           fail=0
-          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit mcp-server; do
+          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit disclosure-hpke mcp-server; do
             if npm view "@cedulon/$p" version >/dev/null 2>&1; then
               echo "  @cedulon/$p exists"
             else
@@ -138,7 +138,7 @@ jobs:
       - name: send them in dependency order
         run: |
           set -e
-          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit mcp-server; do
+          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit disclosure-hpke mcp-server; do
             echo "=== @cedulon/$p ==="
             npm publish -w "@cedulon/$p" --provenance
           done
@@ -151,7 +151,7 @@ jobs:
       # registry and GitHub release steps were skipped. A per-package
       # attempt cap of ten (150s) is the same defect with more sleeps.
       # Shared 480s bound: npm said "a few minutes"; v0.13.0 tarballs were
-      # 404 for about eight minutes behind the CDN. All nine packages are
+      # 404 for about eight minutes behind the CDN. All ten packages are
       # asked (v0.8.0: six answered, audit still served the old version).
       # Asking only the last package in the publish order would have
       # missed that. Fail stays red; the message points at finish mode.
@@ -160,7 +160,7 @@ jobs:
           set -e
           tag="${GITHUB_REF_NAME#v}"
           deadline=$((SECONDS + 480))
-          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit mcp-server; do
+          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit disclosure-hpke mcp-server; do
             got=""
             while [ "$SECONDS" -lt "$deadline" ]; do
               got=$(npm view "@cedulon/$p@$tag" version 2>/dev/null || echo "")
@@ -187,7 +187,7 @@ jobs:
           set -e
           tag="${GITHUB_REF_NAME#v}"
           deadline=$((SECONDS + 480))
-          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit mcp-server; do
+          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit disclosure-hpke mcp-server; do
             tarball=""
             while [ "$SECONDS" -lt "$deadline" ]; do
               tarball=$(npm view "@cedulon/$p@$tag" dist.tarball 2>/dev/null || echo "")
@@ -360,7 +360,7 @@ jobs:
           set -e
           V="$VERSION"
           deadline=$((SECONDS + 480))
-          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit mcp-server; do
+          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit disclosure-hpke mcp-server; do
             got=""
             while [ "$SECONDS" -lt "$deadline" ]; do
               got=$(npm view "@cedulon/$p@$V" version 2>/dev/null || echo "")
@@ -569,7 +569,7 @@ jobs:
           set -e
           tag="$VERSION"
           deadline=$((SECONDS + 480))
-          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit mcp-server; do
+          for p in cose core receipts manifest checkpoint x402-adapter effect-extract audit disclosure-hpke mcp-server; do
             tarball=""
             while [ "$SECONDS" -lt "$deadline" ]; do
               tarball=$(npm view "@cedulon/$p@$tag" dist.tarball 2>/dev/null || echo "")

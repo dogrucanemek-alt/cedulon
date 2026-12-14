@@ -11,13 +11,14 @@ import {
   type PqHalfResult,
 } from "@cedulon/cose";
 import {
-  statementHashOfCheckpoint,
+  strictHexBytes,
   type HybridCheckpoint,
   type InclusionReceipt,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
-import type { HybridReceipt, SignedReceipt } from "@cedulon/receipts";
+import { sha256Hex, type HybridReceipt, type SignedReceipt } from "@cedulon/receipts";
 import type { AuditInput } from "./index.ts";
+import { ownField, presentErasureRecords } from "./erasure-review.ts";
 import { stampIntentionalThrow } from "./intentional-throw.ts";
 
 /** Hex characters, classic and PQ together, before any evidence decode. */
@@ -186,6 +187,13 @@ function ownItems(list: unknown[]): unknown[] {
   return out;
 }
 
+/** Erasure records are charged on the same hex budget as the other evidence. An empty list is nothing. */
+function erasureChargeItems(value: unknown): unknown[] {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) return value.length === 0 ? [] : ownItems(value);
+  return [value];
+}
+
 /** The same object with one member replaced or removed, keeping its prototype and other members. */
 function withMember(rec: Record<string, unknown>, key: string, value: unknown, keep: boolean): Record<string, unknown> {
   const out = Object.create(Object.getPrototypeOf(rec)) as Record<string, unknown>;
@@ -216,13 +224,23 @@ function findingOf(verdict: Exclude<PqHalfResult, { ok: true }>, id: string): Hy
   }
 }
 
-function hashOfHex(hex: unknown): string | null {
+/**
+ * The classic COSE octets of one checkpoint envelope, decoded from the hex
+ * already read: at most one issuer envelope, then `strictHexBytes`, which
+ * refuses upper case, an odd length and a suffix it cannot read. Null otherwise.
+ */
+function octetsOfHex(hex: unknown): Buffer | null {
   if (typeof hex !== "string" || hex.length === 0 || hex.length > ENVELOPE_HEX_MAX) return null;
-  try {
-    return statementHashOfCheckpoint({ coseHex: hex } as SignedCheckpoint);
-  } catch {
-    return null;
+  return strictHexBytes(hex);
+}
+
+/** The same octets: the lengths first, then every octet. */
+function sameOctets(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false;
   }
+  return true;
 }
 
 function isWrapperShape(body: Record<string, unknown>): boolean {
@@ -294,6 +312,10 @@ export function prepareHybridLayer(
     });
   }
 
+  // The pair is the second argument. A policy field on the copy is not a way
+  // to name a different one. A field the copy lacks was not presented.
+  if (Object.hasOwn(classic, "erasurePolicy")) return malformed("erasurePolicy", "erasure-policy-not-input");
+
   // Counts before anything is decoded, hashed or verified.
   assertBounds({
     ...classic,
@@ -318,7 +340,37 @@ export function prepareHybridLayer(
     inclusionBodies.every((body) => !isRecord(body));
   if (empty) return malformed("input", "hybrid-evidence-empty");
 
-  chargeHexBudget([...receiptItems, ...checkpointItems, anchor, ...inclusionBodies]);
+  // Length once, then own data. The charge and the classic review both see this list.
+  const presentedRecords = presentErasureRecords(ownField(classic, "erasureRecords"));
+  if (presentedRecords !== undefined) {
+    Object.defineProperty(classic, "erasureRecords", {
+      value: presentedRecords,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  // A HybridPolicy is a class. It stays off the caller's object, which the
+  // plain-data walk already accepted, and is attached here for the classic
+  // review of erasure records. defineProperty does not run an inherited setter.
+  const recordsPresent =
+    presentedRecords !== undefined && !(Array.isArray(presentedRecords) && presentedRecords.length === 0);
+  if (recordsPresent) {
+    Object.defineProperty(classic, "erasurePolicy", {
+      value: policy,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+
+  chargeHexBudget([
+    ...receiptItems,
+    ...checkpointItems,
+    anchor,
+    ...inclusionBodies,
+    ...erasureChargeItems(presentedRecords),
+  ]);
 
   const cache = new Map<string, HybridVerifyResult>();
   const findings: HybridFinding[] = [];
@@ -344,10 +396,30 @@ export function prepareHybridLayer(
   });
 
   const classicCheckpoints: unknown[] = [];
-  const verifiedCheckpointHashes = new Set<string>();
+  // Each checkpoint whose PQ half verified, by the SHA-256 of its classic COSE
+  // octets. What is kept is the hex value read here, already charged to the
+  // hex budget, so nothing is copied or held beyond it; its octets are decoded
+  // again only to be compared. The digest only finds the candidates in one
+  // lookup instead of a scan; equal octets decide.
+  const verifiedCheckpointHex = new Map<string, string[]>();
   const rememberCheckpoint = (inner: Record<string, unknown>): void => {
-    const hash = hashOfHex(ownData(inner, "coseHex"));
-    if (hash !== null) verifiedCheckpointHashes.add(hash);
+    const hex = ownData(inner, "coseHex");
+    if (typeof hex !== "string") return;
+    const octets = octetsOfHex(hex);
+    if (octets === null) return;
+    const digest = sha256Hex(octets);
+    const known = verifiedCheckpointHex.get(digest);
+    if (known === undefined) verifiedCheckpointHex.set(digest, [hex]);
+    else known.push(hex);
+  };
+  const isVerifiedCheckpoint = (octets: Buffer | null): boolean => {
+    if (octets === null) return false;
+    const known = verifiedCheckpointHex.get(sha256Hex(octets));
+    if (known === undefined) return false;
+    return known.some((hex) => {
+      const verified = octetsOfHex(hex);
+      return verified !== null && sameOctets(verified, octets);
+    });
   };
   checkpointItems.forEach((evidence, index) => {
     const inner = take(evidence, "checkpoint", `checkpoints[${index}]`);
@@ -384,16 +456,15 @@ export function prepareHybridLayer(
       if (inner) rememberCheckpoint(inner);
       entries[index] = inner ? withMember(rec, "checkpoint", inner, true) : stripBody(rec);
     });
-    // A classic body whose exact COSE bytes are a checkpoint whose PQ half
-    // verified is that checkpoint, and stays as presented. Any other classic
-    // body has no PQ half and is not used.
+    // A classic body whose COSE octets equal those of a checkpoint whose PQ
+    // half verified is that checkpoint, and stays as presented. Any other
+    // classic body has no PQ half and is not used.
     for (const index of classicBodies) {
       const rec = inclusionItems[index] as Record<string, unknown>;
       const body = inclusionBodies[index] as Record<string, unknown>;
       const id = `inclusionReceipts[${index}].checkpoint`;
       const hex = ownData(body, "coseHex");
-      const hash = hashOfHex(hex);
-      if (hash !== null && verifiedCheckpointHashes.has(hash)) {
+      if (isVerifiedCheckpoint(octetsOfHex(hex))) {
         entries[index] = rec;
         continue;
       }

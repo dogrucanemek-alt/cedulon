@@ -19,11 +19,17 @@ import {
   verifyCoseSign1,
   verifyHybridEnvelope,
   type HybridPolicy,
+  type HybridVerifiedPair,
   type HybridVerifyResult,
   type PqSigner,
   type Signer,
 } from "@cedulon/cose";
-import { blindedIssuedOctets } from "./blinded.ts";
+import {
+  blindedIssuedOctets,
+  verifyHybridBlindedPresentation,
+  type HybridBlindedClaim,
+  type HybridBlindedStructuredFailure,
+} from "./blinded.ts";
 
 export { blindedIssuedOctets };
 
@@ -454,8 +460,15 @@ export function verifyReceipt(signed: SignedReceipt, expectedIssuerKeyPem?: stri
 /**
  * Whether the signature verifies under this pin, ignoring the carried PEM.
  * Attestation follows this question, not the unsigned `publicKeyPem` field.
+ * `onVerified` is called once, after the answer is true, with the bytes that
+ * verified and the claims decoded from them. It is not called when the answer
+ * is false.
  */
-export function verifyReceiptUnderPin(signed: SignedReceipt, pinPem: string): boolean {
+export function verifyReceiptUnderPin(
+  signed: SignedReceipt,
+  pinPem: string,
+  onVerified?: (bytes: Uint8Array, claims: SpendReceiptClaims) => void,
+): boolean {
   if (signed === null || typeof signed !== "object") return false;
   const pin = String(pinPem);
   const encoding = ownPresented(signed, "encoding");
@@ -466,15 +479,19 @@ export function verifyReceiptUnderPin(signed: SignedReceipt, pinPem: string): bo
   const presented = claims as SpendReceiptClaims;
   if (presented.noManifest !== (presented.manifestHash === null)) return false;
   if (typeof coseHex !== "string" || coseHex.length === 0) return false;
+  let bytes: Uint8Array;
+  let decoded: SpendReceiptClaims;
   try {
-    const bytes = hexToBytes(coseHex);
+    bytes = hexToBytes(coseHex);
     if (!verifyCoseSign1(bytes, pin, CTY_RECEIPT)) return false;
     const msg = decodeCoseSign1(bytes);
-    const decoded = claimsFromCbor(msg.payload);
-    return canonical(decoded) === canonical(presented) && isValidNonce(decoded.nonce);
+    decoded = claimsFromCbor(msg.payload);
+    if (canonical(decoded) !== canonical(presented) || !isValidNonce(decoded.nonce)) return false;
   } catch {
     return false;
   }
+  onVerified?.(bytes, decoded);
+  return true;
 }
 
 function issuerCoseBytes(signed: SignedReceipt): Uint8Array {
@@ -587,13 +604,60 @@ export function verifyCounterSignature(signed: SignedReceipt, payeePublicKeyPem?
  */
 export function receiptHash(signed: SignedReceipt): string {
   if (signed.encoding === "cose" && signed.coseHex) {
-    const bytes = hexToBytes(signed.coseHex);
-    // A blinded presentation hashes to the issued SD-CWT. A classic receipt
-    // hashes its own bytes; blindedIssuedOctets returns null for that profile.
-    const issued = blindedIssuedOctets(bytes);
-    return sha256Hex(Buffer.from(issued ?? bytes));
+    return coseReceiptHashHex(signed.coseHex);
   }
   return sha256Hex(canonical({ claims: signed.claims, signature: signed.signature }));
+}
+
+/**
+ * The receiptHash of a receipt given as its COSE octets in hex, the COSE branch
+ * of `receiptHash`. Not exported from the package entry.
+ */
+function coseReceiptHashHex(coseHex: string): string {
+  const bytes = hexToBytes(coseHex);
+  // A blinded presentation hashes to the issued SD-CWT. A classic receipt
+  // hashes its own bytes; blindedIssuedOctets returns null for that profile.
+  const issued = blindedIssuedOctets(bytes);
+  return sha256Hex(Buffer.from(issued ?? bytes));
+}
+
+export type HybridBlindedStructuredResult =
+  | {
+      ok: true;
+      /** The verified claims, each with its claim key and whether it was disclosed or clear. */
+      claims: readonly HybridBlindedClaim[];
+      /** The hideable claims neither disclosed nor clear, as the presentation reader built them. */
+      gaps: ReadonlySet<string>;
+      /** The Ed25519 and ML-DSA-87 keys that verified the envelope, as the policy holds them. */
+      pair: HybridVerifiedPair;
+      /** The receiptHash a disclosure record lists for this receipt: SHA-256 of the issued SD-CWT octets. */
+      receiptHash: string;
+    }
+  | HybridBlindedStructuredFailure;
+
+/**
+ * `verifyHybridBlindedReceipt` with `aud` (the presentation path), returning
+ * what it verified instead of `{ ok: true }`: the claims as a list, the gaps,
+ * the pair that verified and the receipt hash, all from the one copy it
+ * verified. A refusal has the code and detail `verifyHybridBlindedReceipt`
+ * returns for the same input, and a `cause`: the envelope's code, the
+ * presentation reader's code, or the detail of a check of the hybrid blinded
+ * verifier itself.
+ */
+export function verifyHybridBlindedReceiptStructured(
+  evidence: unknown,
+  policy: HybridPolicy,
+  aud: string,
+): HybridBlindedStructuredResult {
+  const verified = verifyHybridBlindedPresentation(evidence, policy, aud);
+  if (!verified.ok) return verified;
+  return {
+    ok: true,
+    claims: verified.claims,
+    gaps: verified.gaps,
+    pair: verified.pair,
+    receiptHash: coseReceiptHashHex(verified.coseHex),
+  };
 }
 
 export function publicAnchorEncoding(
@@ -781,6 +845,8 @@ export {
   type BlindedSpendClaims,
   type BlindedVerifiedClaims,
   type BlindedVerifyResult,
+  type HybridBlindedClaim,
+  type HybridBlindedStructuredFailure,
 } from "./blinded.ts";
 export {
   DISPUTE_CHECK_CLAIMS,
@@ -794,11 +860,13 @@ export {
   signDisputeOpeningUnchecked,
   signRecipientRetention,
   verifyDisclosureRecord,
+  verifyDisclosureRecordWithPair,
   verifyDisputeOpening,
   verifyRecipientRetention,
   verifyRecipientRetentionBound,
   type DisclosureBinding,
   type DisclosureClaims,
+  type DisclosurePairResult,
   type DisclosureRecord,
   type DisclosureVerifyResult,
   type DisputeOpening,
@@ -809,3 +877,15 @@ export {
   type RetentionVerifyResult,
   type RecipientRetention,
 } from "./dispute.ts";
+export {
+  ERASURE_BASES,
+  erasureRecordHash,
+  signErasureRecord,
+  signErasureRecordUnchecked,
+  verifyErasureRecord,
+  type ErasureBasis,
+  type ErasureClaimRow,
+  type ErasureClaims,
+  type ErasureRecord,
+  type ErasureVerifyResult,
+} from "./erasure.ts";

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { types } from "node:util";
 import { canonical, hashClaimRefusal, isValidAmountText } from "@cedulon/core";
 import {
   CTY_CHECKPOINT,
@@ -383,6 +384,28 @@ function optionalInt(value: CborVal | undefined, refusal: string, nonNegative: b
   return value;
 }
 
+/** An own data property. Assignment would call a setter inherited from Object.prototype. */
+function defineClaim(target: object, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/**
+ * Copy one claim only when the source owns a defined value. The value is read
+ * once. Explicit undefined is not copied: 0.22.0 omitted that claim. A name
+ * held by a prototype is not signed.
+ */
+function copyOwnClaim(target: object, source: object, key: string): void {
+  if (!Object.hasOwn(source, key)) return;
+  const value = (source as Record<string, unknown>)[key];
+  if (value === undefined) return;
+  defineClaim(target, key, value);
+}
+
 export function checkpointToCbor(claims: CheckpointClaims): Uint8Array {
   assertCheckpointUints(claims);
   const refusal = checkpointClaimRefusal(claims);
@@ -437,23 +460,23 @@ export function checkpointFromCbor(bytes: Uint8Array): CheckpointClaims {
   const map = asMap(decodeCbor(bytes));
   const claims = readStructuralClaims(map);
   const retention = optionalInt(mapGet(map, CHECKPOINT_CLAIM.retentionUntilMs), "retention-until-invalid", false);
-  if (retention !== undefined) claims.retentionUntilMs = retention;
+  if (retention !== undefined) defineClaim(claims, "retentionUntilMs", retention);
   const period = optionalInt(mapGet(map, CHECKPOINT_CLAIM.disputePeriodMs), "dispute-period-invalid", true);
-  if (period !== undefined) claims.disputePeriodMs = period;
+  if (period !== undefined) defineClaim(claims, "disputePeriodMs", period);
   const audienceVal = mapGet(map, CHECKPOINT_CLAIM.countAudience);
   if (audienceVal !== undefined) {
     if (!isCountAudience(audienceVal)) throw new Error("count-audience-invalid");
-    claims.countAudience = audienceVal;
+    defineClaim(claims, "countAudience", audienceVal);
   }
   const scopeVal = mapGet(map, CHECKPOINT_CLAIM.identifierScope);
   if (scopeVal !== undefined) {
     if (!isIdentifierScope(scopeVal)) throw new Error("identifier-scope-invalid");
-    claims.identifierScope = scopeVal;
+    defineClaim(claims, "identifierScope", scopeVal);
   }
   const timingVal = mapGet(map, CHECKPOINT_CLAIM.timingAudience);
   if (timingVal !== undefined) {
     if (!isCountAudience(timingVal)) throw new Error("timing-audience-invalid");
-    claims.timingAudience = timingVal;
+    defineClaim(claims, "timingAudience", timingVal);
   }
   return claims;
 }
@@ -478,11 +501,11 @@ function structuralClaims(claims: CheckpointClaims): CheckpointClaims {
 function claimsForVerify(claims: CheckpointClaims, ignoreFurtherLabels: boolean): CheckpointClaims {
   if (ignoreFurtherLabels) return structuralClaims(claims);
   const out = structuralClaims(claims);
-  if (claims.retentionUntilMs !== undefined) out.retentionUntilMs = claims.retentionUntilMs;
-  if (claims.disputePeriodMs !== undefined) out.disputePeriodMs = claims.disputePeriodMs;
-  if (claims.countAudience !== undefined) out.countAudience = claims.countAudience;
-  if (claims.identifierScope !== undefined) out.identifierScope = claims.identifierScope;
-  if (claims.timingAudience !== undefined) out.timingAudience = claims.timingAudience;
+  copyOwnClaim(out, claims, "retentionUntilMs");
+  copyOwnClaim(out, claims, "disputePeriodMs");
+  copyOwnClaim(out, claims, "countAudience");
+  copyOwnClaim(out, claims, "identifierScope");
+  copyOwnClaim(out, claims, "timingAudience");
   return out;
 }
 
@@ -639,16 +662,25 @@ function checkpointHashGrammarOk(claims: unknown): boolean {
  * does not know, including a later audience it would refuse by name.
  */
 function payloadClaimsMatch(bytes: Uint8Array, claims: CheckpointClaims, ignoreFurtherLabels: boolean): boolean {
-  if (!ignoreFurtherLabels && hasUnknownClaimField(claims)) return false;
+  return matchedPayloadClaims(bytes, claims, ignoreFurtherLabels) !== null;
+}
+
+/** The claims decoded from the payload when they match the presented claims, and null otherwise. */
+function matchedPayloadClaims(
+  bytes: Uint8Array,
+  claims: CheckpointClaims,
+  ignoreFurtherLabels: boolean,
+): CheckpointClaims | null {
+  if (!ignoreFurtherLabels && hasUnknownClaimField(claims)) return null;
   try {
     const msg = decodeCoseSign1(bytes);
     const decoded = ignoreFurtherLabels ? checkpoint02FromCbor(msg.payload) : checkpointFromCbor(msg.payload);
-    return (
+    const same =
       canonical(claimsForVerify(decoded, ignoreFurtherLabels)) ===
-      canonical(claimsForVerify(claims, ignoreFurtherLabels))
-    );
+      canonical(claimsForVerify(claims, ignoreFurtherLabels));
+    return same ? decoded : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -714,15 +746,85 @@ export function verifyCheckpointIgnoringFurtherLabels(
   return payloadClaimsMatch(bytes, snap.claims, true);
 }
 
-/** Signature under this pin, ignoring the carried PEM. Same question as receipts. */
-export function verifyCheckpointUnderPin(signed: SignedCheckpoint, pinPem: string): boolean {
+/**
+ * Signature under this pin, ignoring the carried PEM. Same question as receipts.
+ * `onVerified` is called once, after the answer is true, with the claims decoded
+ * from the bytes that verified. It is not called when the answer is false.
+ */
+export function verifyCheckpointUnderPin(
+  signed: SignedCheckpoint,
+  pinPem: string,
+  onVerified?: (claims: CheckpointClaims) => void,
+): boolean {
   const snap = snapshotCheckpoint(signed);
   if (snap === null) return false;
   if (!checkpointHashGrammarOk(snap.claims)) return false;
   const pin = String(pinPem);
   const bytes = strictHexBytes(snap.coseHex);
   if (!bytes || !verifyCoseSign1(bytes, pin, CTY_CHECKPOINT)) return false;
-  return payloadClaimsMatch(bytes, snap.claims, false);
+  const decoded = matchedPayloadClaims(bytes, snap.claims, false);
+  if (decoded === null) return false;
+  onVerified?.(decoded);
+  return true;
+}
+
+const CLAIMS_FOR_0210 = ["retentionUntilMs", "disputePeriodMs", "countAudience"] as const;
+
+/**
+ * An own data value, or absent when no link of the chain has the name.
+ * Anything else is malformed: an own accessor, a property found further along
+ * the chain, or a proxy. The value is never read. A proxy is recognised before
+ * its descriptor is read, because a proxy can answer a get without a descriptor.
+ */
+function readViewField(claims: object, key: string): "absent" | "malformed" | { value: unknown } {
+  let current: object | null = claims;
+  let origin = true;
+  let own: { value: unknown } | undefined;
+  while (current !== null) {
+    if (types.isProxy(current)) return "malformed";
+    const desc = Object.getOwnPropertyDescriptor(current, key);
+    if (desc !== undefined) {
+      const data = desc.get === undefined && desc.set === undefined && "value" in desc;
+      if (origin) {
+        if (!data) return "malformed";
+        own = { value: desc.value };
+      } else if (own === undefined) {
+        return "malformed";
+      }
+    }
+    origin = false;
+    current = Object.getPrototypeOf(current);
+  }
+  return own ?? "absent";
+}
+
+type ViewField = "absent" | "malformed" | { value: unknown };
+
+/**
+ * A claims object both verifiers refuse. The hash claims are not hashes, so
+ * verification stops at the hash grammar. The type stays `CheckpointClaims`.
+ */
+function claimsVerifierRefuses(): CheckpointClaims {
+  return {
+    epoch: 0,
+    startMs: 0,
+    endMs: 0,
+    receiptCount: 0,
+    chainHeadHash: "",
+    totals: null,
+    prevCheckpointHash: "",
+  };
+}
+
+/**
+ * True when the two looks are not the same absence or the same own data value.
+ * An accessor, an inherited name, or a proxy is a different kind from own data.
+ * The value is the descriptor's value (`Object.is`, so a repeated NaN is not a change).
+ */
+function viewFieldChanged(before: ViewField, after: ViewField): boolean {
+  if (before === "malformed" || after === "malformed") return true;
+  if (before === "absent" || after === "absent") return before !== after;
+  return !Object.is(before.value, after.value);
 }
 
 /**
@@ -731,13 +833,38 @@ export function verifyCheckpointUnderPin(signed: SignedCheckpoint, pinPem: strin
  * 0.21.0 `verifyCheckpoint`, `verifyCheckpointUnderPin` and `verifyHybridCheckpoint`
  * refuse a checkpoint object that still carries either field.
  * `verifyCheckpointIgnoringFurtherLabels` accepts the object as presented.
+ * Each of `retentionUntilMs`, `disputePeriodMs` and `countAudience` is taken
+ * from one descriptor walk before any value is read. Own data is copied from
+ * that walk. A name absent from the whole chain is omitted. An own accessor,
+ * a property on a later link, or a proxy is not a claim. The same walk runs
+ * again after the structural fields are read; `epoch` is still read then.
+ * If one of the three appeared, disappeared, or changed kind or value, the
+ * claims changed while they were read and the returned object fails verification.
+ * A value that changes and changes back before that second walk is not visible:
+ * the copy is built only from the first walk.
  */
 export function checkpointClaimsFor0210Verifier(claims: CheckpointClaims): CheckpointClaims {
-  const out = structuralClaims(claims);
-  if (claims.retentionUntilMs !== undefined) out.retentionUntilMs = claims.retentionUntilMs;
-  if (claims.disputePeriodMs !== undefined) out.disputePeriodMs = claims.disputePeriodMs;
-  if (claims.countAudience !== undefined) out.countAudience = claims.countAudience;
-  return out;
+  if (claims === null || typeof claims !== "object") return claimsVerifierRefuses();
+  const first: ViewField[] = [];
+  for (const key of CLAIMS_FOR_0210) first.push(readViewField(claims, key));
+  const copied = first.some((read) => read === "malformed") ? undefined : structuralClaims(claims);
+  if (copied !== undefined) {
+    for (let i = 0; i < CLAIMS_FOR_0210.length; i += 1) {
+      const read = first[i];
+      if (typeof read === "object") defineClaim(copied, CLAIMS_FOR_0210[i], read.value);
+    }
+  }
+  const second: ViewField[] = [];
+  for (const key of CLAIMS_FOR_0210) second.push(readViewField(claims, key));
+  for (let i = 0; i < CLAIMS_FOR_0210.length; i += 1) {
+    const before = first[i];
+    const after = second[i];
+    if (before === undefined || after === undefined || viewFieldChanged(before, after)) {
+      return claimsVerifierRefuses();
+    }
+  }
+  if (copied === undefined) return claimsVerifierRefuses();
+  return copied;
 }
 
 export function checkpointHash(signed: SignedCheckpoint): string {

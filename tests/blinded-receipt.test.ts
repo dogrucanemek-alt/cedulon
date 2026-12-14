@@ -57,61 +57,11 @@ import {
   verifyHybridReceipt,
   type BlindedReceipt,
   type SignedReceipt,
-  type SpendReceiptClaims,
 } from "@cedulon/receipts";
 import { generateExtractKeys, signRailExtract, type RailSettlement } from "@cedulon/x402-adapter";
 import { TEST_HASH } from "./hash-fixtures.ts";
+import { AUD, T0, asSigned, claims, disclosureKey, keys } from "./helpers/blinded-present.ts";
 import { ed25519Pair, mlDsa87Pair, requirePositiveRuntime } from "./pq-fixtures.ts";
-
-const T0 = 1_700_000_000_000;
-const AUD = "recipient-1";
-
-function claims(over: Partial<SpendReceiptClaims> = {}): SpendReceiptClaims {
-  return {
-    payer: "payer-one",
-    payee: "payee-one",
-    amount: "1",
-    currency: "USD",
-    policyHash: TEST_HASH,
-    manifestHash: null,
-    noManifest: true,
-    x402PaymentRef: "ref-blind-1",
-    timestampMs: T0,
-    nonce: "n0--------------",
-    prevReceiptHash: null,
-    outcome: "settled",
-    ...over,
-  };
-}
-
-function keys() {
-  const issuer = ed25519Pair();
-  const holder = ed25519Pair();
-  return {
-    issuer,
-    holder,
-    issuerSigner: pemSigner(issuer.privateKeyPem, issuer.publicKeyPem),
-    holderSigner: pemSigner(holder.privateKeyPem, holder.publicKeyPem),
-  };
-}
-
-function disclosureKey(inner: Uint8Array): number {
-  const decoded = decodeCbor(inner);
-  if (!Array.isArray(decoded) || typeof decoded[2] !== "number") {
-    throw new Error("disclosure-shape");
-  }
-  return decoded[2];
-}
-
-function asSigned(cose: Uint8Array, pem: string, body: SpendReceiptClaims): SignedReceipt {
-  return {
-    claims: body,
-    signature: "",
-    publicKeyPem: pem,
-    encoding: "cose",
-    coseHex: bytesToHex(cose),
-  };
-}
 
 function row(ref: string, over: Partial<RailSettlement> = {}): RailSettlement {
   return { ref, amount: "1", currency: "USD", timestampMs: T0, beneficiary: "payee-one", ...over };

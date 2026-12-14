@@ -1,6 +1,7 @@
 import type { SignedCheckpoint } from "@cedulon/checkpoint";
 import type { SignedReceipt } from "@cedulon/receipts";
 
+import { ownField } from "./erasure-review.ts";
 import type {
   AuditInput,
   AuditReport,
@@ -212,6 +213,8 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
 
   // Sequential, because window i is anchored on what window i-1's audit attested.
   const details: WindowDetail[] = [];
+  const erasureRecords = ownField(input, "erasureRecords");
+  const erasurePolicy = ownField(input, "erasurePolicy");
   input.windows.forEach((window, i) => {
     const extract = window.extract;
     const windowInput: AuditInput = {
@@ -241,6 +244,23 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
     const anchor = i === 0 ? input.anchorCheckpoint : details[i - 1]!.lastAttestedCheckpoint;
     if (anchor) {
       windowInput.anchorCheckpoint = anchor;
+    }
+    // Own data, never an assignment: an inherited setter or read-only name must not run or block.
+    if (erasureRecords !== undefined) {
+      Object.defineProperty(windowInput, "erasureRecords", {
+        value: erasureRecords,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    if (erasurePolicy !== undefined) {
+      Object.defineProperty(windowInput, "erasurePolicy", {
+        value: erasurePolicy,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
     }
     details.push(auditDetailed(windowInput));
   });
@@ -400,7 +420,10 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
  * windows JSON stays byte-for-byte. `formatWindows` does not print
  * `audit: balanced` when the run's guarantee is conditional.
  */
-export function windowsConditionReason(windows: AuditReport[]): string | undefined {
+export function windowsConditionReason(
+  windows: AuditReport[],
+  runNotes?: readonly { code?: string }[],
+): string | undefined {
   const reasons: string[] = [];
   const seen = new Set<string>();
   const add = (reason: string | undefined) => {
@@ -411,6 +434,15 @@ export function windowsConditionReason(windows: AuditReport[]): string | undefin
   for (const report of windows) {
     for (const item of report.checksNotRun ?? []) add(item.reason);
     if ((report.warnings ?? []).some((warning) => warning.code === "disclosure-absent")) add("disclosure-absent");
+    if ((report.warnings ?? []).some((warning) => warning.code === "claim-erased")) add("claim-erased");
+    if ((report.warnings ?? []).some((warning) => warning.code === "erasure-record-unmatched")) {
+      add("erasure-record-unmatched");
+    }
+  }
+  for (const note of runNotes ?? []) {
+    if (note.code === "disclosure-absent") add("disclosure-absent");
+    if (note.code === "claim-erased") add("claim-erased");
+    if (note.code === "erasure-record-unmatched") add("erasure-record-unmatched");
   }
   return reasons.length === 0 ? undefined : reasons.join("; ");
 }

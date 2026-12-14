@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -58,6 +59,13 @@ import {
 import { generateExtractKeys, signRailExtract } from "@cedulon/x402-adapter";
 import { prepareHybridLayer } from "../packages/audit/src/hybrid-audit.ts";
 import { TEST_HASH } from "./hash-fixtures.ts";
+import {
+  CLASSIC_BODY_SOURCES,
+  classicBodyFixture,
+  type ClassicBodyCase,
+  type ClassicBodyFixture,
+  type ClassicBodySource,
+} from "./helpers/classic-body-octets.ts";
 import {
   ed25519Pair,
   goPins,
@@ -2268,6 +2276,161 @@ describe("hybrid audit corrections", () => {
   });
 });
 
+const CLASSIC_BODY_SOURCE_NAMES: Record<ClassicBodySource, string> = {
+  checkpoints: "the checkpoints list",
+  anchor: "the anchor",
+  inclusion: "a hybrid inclusion body",
+};
+
+const CLASSIC_BODY_REFUSED = [
+  ["one-octet-changed", "the same body with one octet changed"],
+  ["other-checkpoint", "a different valid checkpoint"],
+  ["last-octet-changed", "an equal-length body that differs in the last octet"],
+] as const;
+
+let classicBodies: ClassicBodyFixture | undefined;
+
+/** One issuer's keys and checkpoints, signed once for the cases below. */
+function classicBodyWindows(): ClassicBodyFixture {
+  classicBodies ??= classicBodyFixture();
+  return classicBodies;
+}
+
+/**
+ * What the hybrid layer and the report say about one presented classic body:
+ * the findings under its id, and the record the classic audit receives in its
+ * place (the caller's record when accepted, the record without its body when refused).
+ */
+function judgeClassicBody(kase: ClassicBodyCase, config: HybridPolicyConfig) {
+  const created = createHybridPolicy(config);
+  if (!created.ok) throw new Error(created.code);
+  const layer = prepareHybridLayer(kase.input, created.policy, () => {});
+  if (!layer.ok) throw new Error(layer.finding.detail);
+  const report = auditClosed(kase.input, config);
+  const under = (findings: Array<{ code: string; id: string; detail: string }>) =>
+    findings.filter((finding) => finding.id === kase.id).map((finding) => [finding.code, finding.detail]);
+  return {
+    layer: under(layer.findings),
+    report: under(report.findings),
+    passed: layer.classic.inclusionReceipts?.[kase.index] as Record<string, unknown> | undefined,
+  };
+}
+
+describe("hybrid audit: a classic inclusion body is a verified checkpoint only by its octets", () => {
+  for (const source of CLASSIC_BODY_SOURCES) {
+    const from = CLASSIC_BODY_SOURCE_NAMES[source];
+    it(`accepts a classic body with the octets of a checkpoint from ${from} whose PQ half verified`, () => {
+      if (!requirePositiveRuntime()) return;
+      const fixture = classicBodyWindows();
+      const kase = fixture.caseOf(source, "same-octets");
+      const verdict = judgeClassicBody(kase, fixture.policy);
+      assert.deepEqual(verdict.layer, []);
+      assert.deepEqual(verdict.report, []);
+      assert.equal(verdict.passed, kase.record);
+    });
+    for (const [variant, what] of CLASSIC_BODY_REFUSED) {
+      it(`refuses ${what} beside a checkpoint from ${from} whose PQ half verified`, () => {
+        if (!requirePositiveRuntime()) return;
+        const fixture = classicBodyWindows();
+        const kase = fixture.caseOf(source, variant);
+        if (variant !== "other-checkpoint") assert.equal(kase.presented.length, kase.verified.length);
+        const verdict = judgeClassicBody(kase, fixture.policy);
+        assert.deepEqual(verdict.layer, [["pq-signature-missing", "legacy-object"]]);
+        assert.deepEqual(verdict.report, [["pq-signature-missing", "legacy-object"]]);
+        assert.notEqual(verdict.passed, kase.record);
+        assert.equal(verdict.passed?.checkpoint, undefined);
+      });
+    }
+  }
+
+  // The body's hex is decoded before any comparison, the same way for every source.
+  for (const [what, hexOf, refusal] of [
+    ["in upper case", (hex: string) => hex.toUpperCase(), ["pq-signature-missing", "legacy-object"]],
+    ["with an odd length", (hex: string) => `${hex}0`, ["pq-signature-missing", "legacy-object"]],
+    ["with a suffix that is not hex", (hex: string) => `${hex}zz`, ["pq-signature-missing", "legacy-object"]],
+    [
+      "over the envelope cap",
+      (hex: string) => hex + "00".repeat((HYBRID_HEX_MAX - hex.length) / 2 + 1),
+      ["pq-suite-mismatch", "classic-hex-too-long"],
+    ],
+  ] as const) {
+    it(`refuses the verified checkpoint's own hex ${what}`, () => {
+      if (!requirePositiveRuntime()) return;
+      const fixture = classicBodyWindows();
+      const same = fixture.caseOf("checkpoints", "same-octets");
+      const kase = fixture.caseWithHex("checkpoints", hexOf(same.presented.toString("hex")));
+      const verdict = judgeClassicBody(kase, fixture.policy);
+      assert.deepEqual(verdict.layer, [refusal]);
+      assert.deepEqual(verdict.report, [refusal]);
+      assert.equal(verdict.passed?.checkpoint, undefined);
+    });
+  }
+});
+
+type ClassicBodyCollisionCase = {
+  source: string;
+  variant: string;
+  collide: boolean;
+  collisions: number;
+  refused: boolean;
+};
+type ClassicBodyCollisionRun = {
+  status: number | null;
+  output: string;
+  skipped: boolean;
+  patched: string[];
+  results: ClassicBodyCollisionCase[];
+};
+let classicBodyCollision: ClassicBodyCollisionRun | undefined;
+
+/** One child run under the SHA-256 collision hook, shared by the cases below. */
+function classicBodyCollisionRun(): ClassicBodyCollisionRun {
+  if (classicBodyCollision !== undefined) return classicBodyCollision;
+  const hook = new URL("./helpers/collide-sha256.ts", import.meta.url).href;
+  const main = fileURLToPath(new URL("./helpers/classic-body-collision-main.ts", import.meta.url));
+  const result = spawnSync(process.execPath, ["--experimental-strip-types", "--import", hook, main], {
+    encoding: "utf8",
+  });
+  let parsed: { skipped?: boolean; patched?: string[]; results?: ClassicBodyCollisionCase[] } = {};
+  try {
+    parsed = JSON.parse(result.stdout) as typeof parsed;
+  } catch {
+    parsed = {};
+  }
+  classicBodyCollision = {
+    status: result.status,
+    output: `${result.stdout}\n${result.stderr}`,
+    skipped: parsed.skipped === true,
+    patched: parsed.patched ?? [],
+    results: parsed.results ?? [],
+  };
+  return classicBodyCollision;
+}
+
+describe("hybrid audit: a classic inclusion body whose SHA-256 collides with a verified checkpoint", () => {
+  it("runs the collision cases with the statement hash colliding, and exits 0", () => {
+    if (!requirePositiveRuntime()) return;
+    const run = classicBodyCollisionRun();
+    assert.equal(run.skipped, false, run.output);
+    assert.equal(run.patched.includes("packages/checkpoint/dist/checkpoint.js"), true, run.output);
+    assert.equal(run.status, 0, run.output);
+  });
+
+  for (const source of CLASSIC_BODY_SOURCES) {
+    const from = CLASSIC_BODY_SOURCE_NAMES[source];
+    for (const [variant, what] of CLASSIC_BODY_REFUSED) {
+      it(`refuses ${what} whose SHA-256 equals that of a checkpoint from ${from}`, () => {
+        if (!requirePositiveRuntime()) return;
+        const run = classicBodyCollisionRun();
+        const kase = run.results.find((result) => result.source === source && result.variant === variant);
+        assert.ok(kase, run.output);
+        assert.equal(kase.collisions > 0, true, `the collision did not reach the hash: ${run.output}`);
+        assert.equal(kase.refused, true, run.output);
+      });
+    }
+  }
+});
+
 describe("finding object version 1", () => {
   it("appends the four PQ codes and keeps the previous codes in order", () => {
     const schema = JSON.parse(readFileSync(join(root, "docs", "finding-object.schema.json"), "utf8")) as {
@@ -2275,7 +2438,7 @@ describe("finding object version 1", () => {
       $defs: { finding: { properties: { code: { enum: string[] } } } };
     };
     assert.equal(schema.properties.findingObjectVersion.const, 1);
-    assert.equal(FINDING_CODES.length, 99);
+    assert.equal(FINDING_CODES.length, 103);
     assert.equal(FINDING_CODES[57], "presented-object-malformed");
     assert.deepEqual(FINDING_CODES.slice(0, 58), [...CLASSIC_FINDING_CODES]);
     assert.deepEqual(schema.$defs.finding.properties.code.enum.slice(0, 58), [...CLASSIC_FINDING_CODES]);
@@ -2323,6 +2486,10 @@ describe("finding object version 1", () => {
       "disclosure-absent",
       "recipient-retention-unstated",
       "recipient-claims-exceed-check",
+      "claim-erased",
+      "erasure-of-financial-claim",
+      "erasure-record-unmatched",
+      "erasure-record-invalid",
     ]);
     assert.deepEqual(schema.$defs.finding.properties.code.enum, [...FINDING_CODES]);
   });

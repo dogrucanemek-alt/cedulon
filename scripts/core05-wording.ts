@@ -509,7 +509,26 @@ const PREPARED_PACKAGES =
   /the (\w+) workspace packages are prepared at (\d+\.\d+\.\d+) as this revision is written and are not a published npm release/;
 const PUBLISHED_PACKAGES =
   /the (\w+) workspace packages are published at (\d+\.\d+\.\d+) as this revision is written/;
-const NPM_SERVES = /npm serves those nine at (\d+\.\d+\.\d+)/;
+const NPM_SERVES = /npm serves those (\w+) at (\d+\.\d+\.\d+)/;
+const PREPARED_EVERY =
+  /[Tt]he (\w+) workspace packages are prepared at (\d+\.\d+\.\d+) as this revision is written and are not a published npm release/g;
+const SERVED_NEXT = /^[;,] (?:and )?npm serves those (\w+) at (\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)(?=[.;,]?(?:\s|$))/i;
+
+/**
+ * The count in "`version` is published on npm across all WORD packages".
+ * That is what the registry served at `version`, not how many packages this
+ * revision prepares.
+ */
+function statusPublishedCount(status: string, version: string): string | null {
+  const record = new RegExp(
+    `^\`${versionPattern(version)}\` is published on npm across all (\\w+) packages\\b`,
+  );
+  for (const paragraph of status.split(/\n[ \t\r]*\n/)) {
+    const found = record.exec(paragraph.replace(/\s+/g, " ").trim());
+    if (found?.[1]) return found[1];
+  }
+  return null;
+}
 
 const STATUS_PUBLISHED_ON_NPM = /published on npm at `(\d+\.\d+\.\d+)`/;
 
@@ -548,7 +567,10 @@ function statusRecordsServedUntil(status: string, served: string, next: string):
  * "in no published version yet" does not make a newer version published. That sentence
  * is a second refusal, not the only one. The version npm serves is a separate number
  * and, while the draft says this revision is not a published release, has to be the
- * one STATUS names. After publish, the draft may say "published at" the manifest
+ * one STATUS names. The count beside that version is separate too: it is the
+ * count STATUS records for the served version, not the public packages this
+ * revision prepares, so "ten" in the sentence about what npm serves is a
+ * refusal. After publish, the draft may say "published at" the manifest
  * version once STATUS names that same version. A posted revision cannot be brought up
  * to the publish, so its prepared sentence also stands once STATUS names the prepared
  * version as published, provided STATUS records the version the draft says npm serves
@@ -600,28 +622,114 @@ export function publishedPackagesFailures(
     const npmNamed = NPM_SERVES.exec(flat);
     if (!npmNamed) {
       failures.push("the core document prepares a workspace version but does not name the version npm serves");
-    } else if (npmNamed[1] === prepared[2]) {
-      failures.push(
-        `the core document says npm serves ${npmNamed[1]} while also saying ${prepared[2]} is not a published npm release`,
-      );
-    } else if (status) {
-      const statusNpm = statusPublishedVersion(status);
-      if (!statusNpm) {
-        failures.push("STATUS does not name a published npm version");
-      } else if (statusNpm !== npmNamed[1]) {
-        if (statusNpm !== prepared[2]) {
+    } else {
+      const servedCount = npmNamed[1]!;
+      const servedVersion = npmNamed[2]!;
+      // What npm serves today is the count STATUS records for that version.
+      // Comparing it with the public packages of this revision accepts "ten"
+      // in the sentence about 0.22.1, which published nine.
+      const servedCountFailures = (recorded: string | null): void => {
+        if (recorded && recorded !== servedCount) {
           failures.push(
-            `the core document says npm serves ${npmNamed[1]}; STATUS says published on npm at ${statusNpm}`,
+            `the core document says npm serves those ${servedCount} at ${servedVersion}; STATUS says ${servedVersion} is published on npm across all ${recorded} packages`,
           );
-        } else if (!statusRecordsServedUntil(status, npmNamed[1], prepared[2])) {
+        } else if (!recorded && NUMBER_WORDS[published.length] === servedCount) {
           failures.push(
-            `the core document says npm serves ${npmNamed[1]}; STATUS says published on npm at ${statusNpm} and has no paragraph where \`${npmNamed[1]}\` is published on npm and an installed package answered until ${prepared[2]}`,
+            `the core document says npm serves those ${servedCount} at ${servedVersion}; that count is this release's public packages`,
+          );
+        }
+      };
+      if (servedVersion === prepared[2]) {
+        failures.push(
+          `the core document says npm serves ${servedVersion} while also saying ${prepared[2]} is not a published npm release`,
+        );
+      } else if (status) {
+        servedCountFailures(statusPublishedCount(status, servedVersion));
+        const statusNpm = statusPublishedVersion(status);
+        if (!statusNpm) {
+          failures.push("STATUS does not name a published npm version");
+        } else if (statusNpm !== servedVersion) {
+          if (statusNpm !== prepared[2]) {
+            failures.push(
+              `the core document says npm serves ${servedVersion}; STATUS says published on npm at ${statusNpm}`,
+            );
+          } else if (!statusRecordsServedUntil(status, servedVersion, prepared[2])) {
+            failures.push(
+              `the core document says npm serves ${servedVersion}; STATUS says published on npm at ${statusNpm} and has no paragraph where \`${servedVersion}\` is published on npm and an installed package answered until ${prepared[2]}`,
+            );
+          }
+        }
+      } else {
+        servedCountFailures(null);
+      }
+    }
+  }
+  // The core document states the prepared count more than once: in its change
+  // log ("The ten ...") and in Implementation Status ("the ten ..."). Each
+  // sentence for this version is held to the public packages, and the npm
+  // count that follows it to the count STATUS records, not only the first.
+  if (versions.length === 1) {
+    // A clause that names this version and the workspace packages in any
+    // other form is refused rather than left unchecked. Emphasis marks are
+    // removed first, and the text is cut at every stop or semicolon, so a
+    // clause that starts with a digit or a bold word is still seen.
+    const plain = flat.replace(/[*_]/g, "");
+    for (const s of plain.split(/(?<=[.;!?])\s+/)) {
+      if (!s.includes(versions[0]!) || !/\bpackages?\b/i.test(s)) continue;
+      // Any number from two up in the clause, in digits or words, other than
+      // a version, makes it a count of the packages at this version ("one"
+      // is left out: "with one limit" is not a count).
+      const withoutVersions = s.replace(/\d+\.\d+\.\d+\S*/g, " ");
+      const counted =
+        /workspace\s+packages/i.test(s) ||
+        new RegExp(`\\b(?:\\d+|${NUMBER_WORDS.slice(2).join("|")})\\b`, "i").test(withoutVersions);
+      if (!counted) continue;
+      const known = new RegExp(PREPARED_EVERY.source).test(s) || PUBLISHED_PACKAGES.test(s);
+      if (!known) failures.push(`the core document names the workspace packages at ${versions[0]} in a form the gate does not check: ${s}`);
+    }
+    // The private packages "sit beside those N": N is the published count too.
+    for (const beside of plain.matchAll(/sit beside those (\w+)/gi)) {
+      if (NUMBER_WORDS.indexOf(beside[1]!.toLowerCase() as (typeof NUMBER_WORDS)[number]) !== published.length) {
+        failures.push(`the core document says the private packages sit beside those ${beside[1]}; the workspace has ${published.length} public ones`);
+      }
+    }
+    for (const every of plain.matchAll(PREPARED_EVERY)) {
+      if (every[2] !== versions[0]) continue;
+      if (every.index !== prepared?.index && NUMBER_WORDS.indexOf(every[1] as (typeof NUMBER_WORDS)[number]) !== published.length) {
+        failures.push(
+          `the core document says ${every[1]} workspace packages are prepared at ${every[2]}; the workspace has ${published.length} public ones`,
+        );
+      }
+      const served = SERVED_NEXT.exec(plain.slice(every.index + every[0].length));
+      if (!served) {
+        failures.push(
+          `the core document says ${every[1]} workspace packages are prepared at ${every[2]} without saying, in that sentence, the version npm serves`,
+        );
+      } else if (served[2] === every[2]) {
+        failures.push(
+          `the core document says npm serves ${served[2]} while also saying ${every[2]} is not a published npm release`,
+        );
+      } else if (served && status) {
+        const recorded = statusPublishedCount(status, served[2]!);
+        const statusNpm = statusPublishedVersion(status);
+        if (
+          statusNpm &&
+          statusNpm !== served[2] &&
+          !(statusNpm === every[2] && statusRecordsServedUntil(status, served[2]!, every[2]!))
+        ) {
+          failures.push(`the core document says npm serves ${served[2]}; STATUS says published on npm at ${statusNpm}`);
+        }
+        if (!recorded) {
+          failures.push(`the core document says npm serves those ${served[1]} at ${served[2]}; STATUS records no publish of ${served[2]}`);
+        } else if (recorded !== served[1]) {
+          failures.push(
+            `the core document says npm serves those ${served[1]} at ${served[2]}; STATUS says ${served[2]} is published on npm across all ${recorded} packages`,
           );
         }
       }
     }
   }
-  return failures;
+  return [...new Set(failures)];
 }
 
 /** A sentence that names `gatedSettle` as the path with no policy engine. That path is `unguardedSettle`. */

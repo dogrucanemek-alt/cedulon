@@ -145,6 +145,17 @@ export function anchorForCose(coseHex: string, endMs: number, spell: ProofSpell)
   return anchorFor(coseHex, endMs, spell);
 }
 
+/** A verified test-network anchor whose Bitcoin time is `timeSec`, not the checkpoint end. */
+export function anchorOverOctets(octets: Uint8Array, timeSec: number) {
+  const made = commitProof(createHash("sha256").update(octets).digest());
+  const header = headerFor(made.merkle, timeSec);
+  return {
+    otsProofHex: made.proof.toString("hex"),
+    pinnedBitcoinHeaders: { [HEIGHT]: header.toString("hex") } as Record<number, string>,
+    allowTestNetworkDifficulty: true as const,
+  };
+}
+
 function anchorFor(coseHex: string, endMs: number, spell: ProofSpell) {
   const cose = Buffer.from(coseHex, "hex");
   const made = commitProof(createHash("sha256").update(cose).digest());

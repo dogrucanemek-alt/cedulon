@@ -12,8 +12,10 @@ privilege the four symbolic-link cases skip with a stated reason rather
 than returning silently, so a local green run names what it did not
 cover. The CI sentence above is the last hosted count; it is not restated
 as a new total here. Between a version bump and its publish,
-`npm run test:all` also carries one deliberate red -
-the gate that refuses to call a prepared version published; `npm run
+`npm run test:all` also carries deliberate reds - the gate that refuses
+to call a prepared version published, and, for 0.23.0, the same gate for
+`@cedulon/disclosure-hpke` until npm's `latest` for it is 0.23.0 (a
+first publish by hand of a prerelease does not end it); `npm run
 test:pre-release` is the green one until the publish. `docs/RUN_AS_VERIFIER.md`
 carries the exact output of each demo, and part of the suite checks that file
 against what the commands actually print.
@@ -51,6 +53,16 @@ moves the entry to Verax 0.4.6; the posted `-04` bytes are the render of
 The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
+
+`0.23.0` is prepared in this tree and is not a published npm release; the tag
+publishes it, and this paragraph is brought up to what was published once the
+registry answers. It adds erasure records and disclosure encryption. This
+tree's finding list is 103; published 0.22.1 packages still report 99.
+`@cedulon/disclosure-hpke` is public in this tree. Its first publish is a
+prerelease by hand, and the tag then publishes `0.23.0` of all ten packages.
+The launchers `cedulon` and `cedulon-mcp` move to 1.10.0 and depend on
+`^0.23.0`. The difference is listed in the
+0.23.0 section of `docs/UPGRADING.md`.
 
 `0.22.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `f019a81`, and it is what an

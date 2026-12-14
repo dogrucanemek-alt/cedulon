@@ -71,8 +71,8 @@ jobs:
         run: |
           test "$(id -u)" != "0"
           echo "uid=$(id -u) user=$(id -un)"
-      - name: require Node 24.6 or newer
-        run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if (!(maj>24 || (maj===24 && min>=6))) { console.error(process.version); process.exit(1); }"
+      - name: require Node 24.7 or newer
+        run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if (!(maj>24 || (maj===24 && min>=7))) { console.error(process.version); process.exit(1); }"
       - run: npm ci --ignore-scripts
       - run: npm run test:pq
         env:

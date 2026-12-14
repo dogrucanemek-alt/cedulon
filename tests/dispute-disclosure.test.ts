@@ -1063,9 +1063,13 @@ describe("prototype check names", () => {
 
 describe("names registered with the finding list and the note", () => {
   it("appends the two dispute codes and keeps them out of the refusal list of findings that are sign names", () => {
-    assert.equal(FINDING_CODES.length, 99);
-    assert.equal(FINDING_CODES.at(-2), "recipient-retention-unstated");
-    assert.equal(FINDING_CODES.at(-1), "recipient-claims-exceed-check");
+    assert.equal(FINDING_CODES.length, 103);
+    assert.equal(FINDING_CODES.at(-6), "recipient-retention-unstated");
+    assert.equal(FINDING_CODES.at(-5), "recipient-claims-exceed-check");
+    assert.equal(FINDING_CODES.at(-4), "claim-erased");
+    assert.equal(FINDING_CODES.at(-3), "erasure-of-financial-claim");
+    assert.equal(FINDING_CODES.at(-2), "erasure-record-unmatched");
+    assert.equal(FINDING_CODES.at(-1), "erasure-record-invalid");
     assert.equal(FINDING_CODES.includes("structural-claim" as (typeof FINDING_CODES)[number]), false);
     assert.equal(FINDING_CODES.includes("unpinned-signer" as (typeof FINDING_CODES)[number]), false);
     assert.deepEqual(DISPUTE_CHECK_CLAIMS["step-8-match"], ["amount", "currency", "x402PaymentRef"]);
