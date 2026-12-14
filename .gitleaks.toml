@@ -5,3 +5,12 @@ title = "cedulon"
 
 [extend]
 useDefault = true
+
+# tests/fixtures/hpke-pq-05-a6.json is the published test vector of
+# draft-ietf-hpke-pq-05, Appendix A.6: its shared secret, key and exporter
+# secret are printed in that document so that implementations can compare
+# bytes. A fingerprint names the commit that added the file, which a squash
+# merge changes, so the file is allowed by path.
+[allowlist]
+description = "published HPKE test vectors"
+paths = ['''^tests/fixtures/hpke-pq-05-a6\.json$''']

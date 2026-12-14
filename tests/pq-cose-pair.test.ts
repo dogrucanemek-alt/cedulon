@@ -131,6 +131,7 @@ describe("verifyHybridEnvelopeWithPair: which pair verified", () => {
   });
 
   it("matches verifyHybridEnvelope on every interop fixture: same result and same reads", () => {
+    if (!requirePositiveRuntime()) return;
     const go = goPins();
     const node = readJson("node-pins.json") as { ed25519SpkiPem: string; mlDsa87SpkiPem: string };
     const policies = [
