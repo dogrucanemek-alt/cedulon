@@ -551,6 +551,49 @@ function ownCheckpointField(signed: object, key: string): unknown {
 }
 
 /**
+ * The carried totals in the form 0.21.0 compared: their canonical text, made
+ * here once from the value read once and parsed back to plain data. An array
+ * stays an array, which never equals a signed map or null; any other object
+ * counts by its own enumerable string keys, so a Date or an empty Map is `{}`.
+ * A getter inside runs here, once. One that throws, or an array without its
+ * `map`, throws here; the caller refuses.
+ */
+function carriedTotals(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  return JSON.parse(canonical(value));
+}
+
+/**
+ * The presented claims, copied once. The spread runs each enumerable getter
+ * once. A getter that throws, here or inside `totals`, is a refusal (null),
+ * as in 0.21.0, not an exception.
+ */
+function copyPresentedClaims(claims: object): CheckpointClaims | null {
+  try {
+    const copied = { ...(claims as CheckpointClaims) };
+    // A known claim held as own data that is not enumerable is still that claim:
+    // 0.21.0 read it by name. Each is read once, as data. A non-enumerable
+    // `totals` getter runs once, on the caller's object: 0.21.0 accepted it.
+    // A field that is not a claim stays out, as before.
+    for (const key of CLAIM_FIELDS) {
+      if (Object.hasOwn(copied, key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(claims, key);
+      if (desc === undefined) continue;
+      if (!("value" in desc) && key !== "totals") continue;
+      const value = "value" in desc ? desc.value : Reflect.get(claims, key);
+      Object.defineProperty(copied, key, { value, enumerable: true, writable: true, configurable: true });
+    }
+    if (Object.hasOwn(copied, "totals")) {
+      const totals = carriedTotals(copied.totals);
+      Object.defineProperty(copied, "totals", { value: totals, enumerable: true, writable: true, configurable: true });
+    }
+    return copied;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * One copy of the fields verification reads. The pin is snapshotted by the
  * caller. Claims are copied so a later read of the caller's object is not
  * the value this function returns.
@@ -562,17 +605,8 @@ function snapshotCheckpoint(signed: unknown): SignedCheckpoint | null {
   const claims = ownCheckpointField(signed, "claims");
   if (typeof coseHex !== "string") return null;
   if (claims === null || typeof claims !== "object" || Array.isArray(claims)) return null;
-  const copied = { ...(claims as CheckpointClaims) };
-  // A known claim held as own data that is not enumerable is still that claim:
-  // 0.21.0 read it by name. Each is read once, as data. A field that is not a
-  // claim stays out, as before.
-  for (const key of CLAIM_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(copied, key)) continue;
-    const desc = Object.getOwnPropertyDescriptor(claims, key);
-    if (desc === undefined || !("value" in desc)) continue;
-    Object.defineProperty(copied, key, { value: desc.value, enumerable: true, writable: true, configurable: true });
-  }
-  if (copied.totals !== null && typeof copied.totals === "object") copied.totals = { ...copied.totals };
+  const copied = copyPresentedClaims(claims);
+  if (copied === null) return null;
   // A missing or non-text carried key differs from a pin. It is not a reason
   // to skip the signature. A getter is not called; the captured value is absent.
   const pem = typeof publicKeyPem === "string" ? publicKeyPem : "";
