@@ -1,6 +1,8 @@
 import { TEST_HASH, TEST_HASH_OTHER } from "./hash-fixtures.ts";
 import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { audit } from "@cedulon/audit";
 import { CTY_CHECKPOINT, fixtureEd25519Pems, signCoseSign1 } from "@cedulon/cose";
 import { NONCE_MIN_BYTES, generateReceiptKeys, signReceipt, type SpendReceiptClaims } from "@cedulon/receipts";
@@ -16,7 +18,10 @@ import {
   signCheckpoint,
   verifiedStructuralClaims,
   verifyCheckpoint,
+  verifyCheckpointIgnoringFurtherLabels,
   verifyCheckpointUnderPin,
+  type CheckpointClaims,
+  type SignedCheckpoint,
 } from "@cedulon/checkpoint";
 
 function sampleClaims(nonce: string, amount = "1"): SpendReceiptClaims {
@@ -228,4 +233,234 @@ describe("mock transparency service", () => {
     };
     assert.equal(verifyCheckpoint(wrapped as typeof forged, issuer.publicKeyPem), false);
   });
+});
+
+/**
+ * The released 0.21.0 verifier, checked in under tests/fixtures. Each carried
+ * `totals` shape below is compared with its verdict on the same signed bytes.
+ */
+const RELEASED_0210_CHECKPOINT = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "fixtures",
+  "verifier-0.21.0",
+  "node_modules",
+  "@cedulon",
+  "checkpoint",
+  "dist",
+  "index.js",
+);
+
+type CheckpointVerifiers = {
+  verifyCheckpoint: typeof verifyCheckpoint;
+  verifyCheckpointUnderPin: typeof verifyCheckpointUnderPin;
+  verifyCheckpointIgnoringFurtherLabels: typeof verifyCheckpointIgnoringFurtherLabels;
+};
+
+let released0210: Promise<CheckpointVerifiers> | undefined;
+function releasedVerifier(): Promise<CheckpointVerifiers> {
+  released0210 ??= import(pathToFileURL(RELEASED_0210_CHECKPOINT).href) as Promise<CheckpointVerifiers>;
+  return released0210;
+}
+
+type SignedTotals = CheckpointClaims["totals"];
+type GetterCalls = { calls: number };
+type CarriedTotalsShape = {
+  name: string;
+  /** The signed totals, by name in SIGNED_TOTALS, that 0.21.0 accepts this shape against. */
+  acceptedAgainst: readonly string[];
+  carry(claims: Record<string, unknown>, signed: SignedTotals, getter: GetterCalls): void;
+};
+
+const SIGNED_TOTALS: ReadonlyArray<readonly [string, SignedTotals]> = [
+  ["{}", {}],
+  ['{"USD":"1.00"}', { USD: "1.00" }],
+  ['{"0":"1.00"}', { "0": "1.00" }],
+  ["null", null],
+];
+const SIGNED_MAPS = ["{}", '{"USD":"1.00"}', '{"0":"1.00"}'];
+const EVERY_SIGNED = [...SIGNED_MAPS, "null"];
+const OTHER_TOTALS = { EUR: "9.99" };
+
+/** The signed entries as own data; none for signed null. */
+function signedEntries(signed: SignedTotals): Record<string, string> {
+  return { ...(signed ?? {}) };
+}
+
+/** A fresh copy of the signed value: the map, or null. */
+function signedValue(signed: SignedTotals): SignedTotals {
+  return signed === null ? null : { ...signed };
+}
+
+class CarriedTotals {
+  constructor(entries: Record<string, string>) {
+    Object.assign(this, entries);
+  }
+}
+
+/** Replace `totals` with a getter that counts its calls; `answer` gets the call number. */
+function totalsGetter(
+  claims: Record<string, unknown>,
+  enumerable: boolean,
+  getter: GetterCalls,
+  answer: (call: number) => unknown,
+): void {
+  delete claims.totals;
+  Object.defineProperty(claims, "totals", {
+    get() {
+      getter.calls += 1;
+      return answer(getter.calls);
+    },
+    enumerable,
+    configurable: true,
+  });
+}
+
+function throwingTotals(): never {
+  throw new Error("carried totals getter");
+}
+
+const CARRIED_TOTALS: readonly CarriedTotalsShape[] = [
+  { name: "[]", acceptedAgainst: [], carry: (claims) => void (claims.totals = []) },
+  { name: '["1.00"]', acceptedAgainst: [], carry: (claims) => void (claims.totals = ["1.00"]) },
+  {
+    name: "an array with an own USD property",
+    acceptedAgainst: [],
+    carry: (claims) => void (claims.totals = Object.assign([], { USD: "1.00" })),
+  },
+  {
+    name: "an array whose prototype is Object.prototype, holding the signed entries",
+    acceptedAgainst: [],
+    carry: (claims, signed) =>
+      void (claims.totals = Object.setPrototypeOf(Object.assign([], signedEntries(signed)), Object.prototype)),
+  },
+  { name: "new Date(0)", acceptedAgainst: ["{}"], carry: (claims) => void (claims.totals = new Date(0)) },
+  { name: "new Map()", acceptedAgainst: ["{}"], carry: (claims) => void (claims.totals = new Map()) },
+  {
+    name: "Object.create(null) with the signed entries",
+    acceptedAgainst: SIGNED_MAPS,
+    carry: (claims, signed) => void (claims.totals = Object.assign(Object.create(null), signedEntries(signed))),
+  },
+  {
+    name: "a class instance with the signed entries",
+    acceptedAgainst: SIGNED_MAPS,
+    carry: (claims, signed) => void (claims.totals = new CarriedTotals(signedEntries(signed))),
+  },
+  {
+    name: "the signed entries as a plain object",
+    acceptedAgainst: SIGNED_MAPS,
+    carry: (claims, signed) => void (claims.totals = signedEntries(signed)),
+  },
+  { name: "null", acceptedAgainst: ["null"], carry: (claims) => void (claims.totals = null) },
+  { name: "the field absent", acceptedAgainst: [], carry: (claims) => void delete claims.totals },
+  {
+    name: "an enumerable getter returning the signed value",
+    acceptedAgainst: EVERY_SIGNED,
+    carry: (claims, signed, getter) => totalsGetter(claims, true, getter, () => signedValue(signed)),
+  },
+  {
+    name: "a non-enumerable getter returning the signed value",
+    acceptedAgainst: EVERY_SIGNED,
+    carry: (claims, signed, getter) => totalsGetter(claims, false, getter, () => signedValue(signed)),
+  },
+  {
+    name: "an enumerable getter that throws",
+    acceptedAgainst: [],
+    carry: (claims, _signed, getter) => totalsGetter(claims, true, getter, throwingTotals),
+  },
+  {
+    name: "a non-enumerable getter that throws",
+    acceptedAgainst: [],
+    carry: (claims, _signed, getter) => totalsGetter(claims, false, getter, throwingTotals),
+  },
+  {
+    name: "a plain object whose USD getter throws",
+    acceptedAgainst: [],
+    carry: (claims, _signed, getter) =>
+      void (claims.totals = {
+        get USD(): string {
+          getter.calls += 1;
+          throw new Error("carried USD getter");
+        },
+      }),
+  },
+  {
+    name: "an enumerable getter answering the signed value first, other totals later",
+    acceptedAgainst: EVERY_SIGNED,
+    carry: (claims, signed, getter) =>
+      totalsGetter(claims, true, getter, (call) => (call === 1 ? signedValue(signed) : OTHER_TOTALS)),
+  },
+  {
+    name: "an enumerable getter answering other totals first, the signed value later",
+    acceptedAgainst: [],
+    carry: (claims, signed, getter) =>
+      totalsGetter(claims, true, getter, (call) => (call === 1 ? OTHER_TOTALS : signedValue(signed))),
+  },
+  {
+    name: "a non-enumerable getter answering the signed value first, other totals later",
+    acceptedAgainst: EVERY_SIGNED,
+    carry: (claims, signed, getter) =>
+      totalsGetter(claims, false, getter, (call) => (call === 1 ? signedValue(signed) : OTHER_TOTALS)),
+  },
+  {
+    name: "a non-enumerable getter answering other totals first, the signed value later",
+    acceptedAgainst: [],
+    carry: (claims, signed, getter) =>
+      totalsGetter(claims, false, getter, (call) => (call === 1 ? OTHER_TOTALS : signedValue(signed))),
+  },
+];
+
+type CheckpointVerify = (verifiers: CheckpointVerifiers, presented: SignedCheckpoint, pin: string) => boolean;
+const CHECKPOINT_VERIFIES: ReadonlyArray<readonly [string, CheckpointVerify]> = [
+  ["verifyCheckpoint", (v, presented, pin) => v.verifyCheckpoint(presented, pin)],
+  ["verifyCheckpointUnderPin", (v, presented, pin) => v.verifyCheckpointUnderPin(presented, pin)],
+  ["verifyCheckpointIgnoringFurtherLabels", (v, presented, pin) => v.verifyCheckpointIgnoringFurtherLabels(presented, pin)],
+];
+
+type CarriedOutcome = { verdict: "accept" | "refuse" | "throws"; getterCalls: number };
+
+/** One verify call on a fresh presentation of `signed` that carries `shape`. */
+function carriedOutcome(
+  verifiers: CheckpointVerifiers,
+  verify: CheckpointVerify,
+  signed: SignedCheckpoint,
+  shape: CarriedTotalsShape,
+  pin: string,
+): CarriedOutcome {
+  const claims: Record<string, unknown> = { ...signed.claims, totals: signedValue(signed.claims.totals) };
+  const getter: GetterCalls = { calls: 0 };
+  shape.carry(claims, signed.claims.totals, getter);
+  const presented = { ...signed, claims: claims as CheckpointClaims };
+  try {
+    return { verdict: verify(verifiers, presented, pin) ? "accept" : "refuse", getterCalls: getter.calls };
+  } catch {
+    return { verdict: "throws", getterCalls: getter.calls };
+  }
+}
+
+describe("carried totals keep the 0.21.0 verdict (compatibility)", () => {
+  const issuer = generateReceiptKeys();
+  const current: CheckpointVerifiers = { verifyCheckpoint, verifyCheckpointUnderPin, verifyCheckpointIgnoringFurtherLabels };
+  for (const [signedName, signedTotals] of SIGNED_TOTALS) {
+    const signed = signCheckpoint(
+      { ...buildCheckpointClaims(1, [], 1, 2, null), totals: signedTotals },
+      issuer.privateKeyPem,
+      issuer.publicKeyPem,
+    );
+    for (const shape of CARRIED_TOTALS) {
+      const expected = shape.acceptedAgainst.includes(signedName) ? "accept" : "refuse";
+      it(`${shape.name} against signed totals ${signedName}: ${expected}, as 0.21.0, no getter read more often`, async () => {
+        const released = await releasedVerifier();
+        for (const [name, verify] of CHECKPOINT_VERIFIES) {
+          const before = carriedOutcome(released, verify, signed, shape, issuer.publicKeyPem);
+          const after = carriedOutcome(current, verify, signed, shape, issuer.publicKeyPem);
+          assert.equal(before.verdict, expected, `0.21.0 ${name}`);
+          assert.equal(after.verdict, expected, name);
+          assert.ok(
+            after.getterCalls <= before.getterCalls,
+            `${name}: the getter ran ${after.getterCalls} times, 0.21.0 ran it ${before.getterCalls}`,
+          );
+        }
+      });
+    }
+  }
 });
