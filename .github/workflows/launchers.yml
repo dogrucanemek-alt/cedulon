@@ -68,7 +68,12 @@ jobs:
         run: |
           set -euo pipefail
           node wrappers/generate.mjs
-          git diff --exit-code -- wrappers/
+          changed=$(git status --porcelain --untracked-files=all -- wrappers/)
+          if [ -n "$changed" ]; then
+            echo "the generator changed or added files under wrappers/:"
+            echo "$changed"
+            exit 1
+          fi
 
       # A launcher whose range no published server satisfies installs nothing.
       # npm's answer is parsed strictly: an error object, an empty list or null
