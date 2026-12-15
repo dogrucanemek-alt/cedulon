@@ -9,6 +9,9 @@
 # workflow launchers.yml) allows `npm stage publish` only. This workflow
 # stages the version; it reaches `latest` when a maintainer approves the
 # staged version on npm with two-factor authentication.
+#
+# One job per launcher, so a failed one can be re-run without staging the
+# other a second time.
 name: launchers
 
 on:
@@ -20,12 +23,19 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  stage:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        launcher: [cedulon, cedulon-mcp]
     permissions:
       id-token: write
       contents: read
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +49,7 @@ jobs:
       # The tag names the version both launchers carry.
       - name: the tag names the launchers' version
         run: |
+          set -euo pipefail
           tag="${GITHUB_REF_NAME#launchers-v}"
           echo "tag says $tag"
           fail=0
@@ -55,32 +66,47 @@ jobs:
       # version, so their range follows the workspace.
       - name: the launchers are what wrappers/generate.mjs writes
         run: |
+          set -euo pipefail
           node wrappers/generate.mjs
           git diff --exit-code -- wrappers/
 
       # A launcher whose range no published server satisfies installs nothing.
+      # npm's answer is parsed strictly: an error object, an empty list or null
+      # is not a version.
       - name: the server range resolves on npm
+        env:
+          LAUNCHER: ${{ matrix.launcher }}
         run: |
-          set -e
-          for d in wrappers/cedulon wrappers/cedulon-mcp; do
-            range=$(node -p "require('./$d/package.json').dependencies['@cedulon/mcp-server']")
-            got=$(npm view "@cedulon/mcp-server@$range" version --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s);console.log(Array.isArray(v)?v[v.length-1]:v)})')
-            echo "  $d: @cedulon/mcp-server@$range -> $got"
-            [ -n "$got" ]
-          done
+          set -euo pipefail
+          range=$(node -p "require('./wrappers/' + process.env.LAUNCHER + '/package.json').dependencies['@cedulon/mcp-server']")
+          json=$(npm view "@cedulon/mcp-server@$range" version --json)
+          got=$(printf '%s' "$json" | node -e '
+            let s = "";
+            process.stdin.on("data", (d) => (s += d)).on("end", () => {
+              const v = JSON.parse(s);
+              const last = Array.isArray(v) ? v[v.length - 1] : v;
+              if (typeof last !== "string" || !/^\d+\.\d+\.\d+$/.test(last)) {
+                console.error("no published @cedulon/mcp-server version in: " + s);
+                process.exit(1);
+              }
+              console.log(last);
+            });
+          ')
+          echo "  $LAUNCHER: @cedulon/mcp-server@$range -> $got"
 
       # `npm stage` is in npm 12; the npm that ships with Node may be older.
       - name: npm with staged publishing
         run: |
+          set -euo pipefail
           npm install -g npm@12.0.2
           npm --version
           npm stage --help >/dev/null
 
       - name: stage
+        env:
+          LAUNCHER: ${{ matrix.launcher }}
         run: |
-          set -e
-          for d in wrappers/cedulon wrappers/cedulon-mcp; do
-            echo "=== $d ==="
-            (cd "$d" && npm stage publish --provenance)
-          done
-          echo "Staged. Each version reaches latest after a maintainer approves it on npm."
+          set -euo pipefail
+          cd "wrappers/$LAUNCHER"
+          npm stage publish --provenance
+          echo "Staged $LAUNCHER. It reaches latest after a maintainer approves it on npm."
