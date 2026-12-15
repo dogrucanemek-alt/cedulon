@@ -101,7 +101,7 @@ describe("auditWindows(input) against v0.23.0", () => {
     }
   });
 
-  it("refuses, as a script, to rewrite an inventory that lists a case no run reaches, and leaves the file as it was", { skip: !PQ_RUNTIME && "--write-inventory needs ML-DSA-87" }, () => {
+  it("refuses, as a script, to rewrite an inventory that lists a case no run reaches, and leaves the file as it was", () => {
     const inventory = JSON.parse(readFileSync(comparator.INVENTORY, "utf8")) as Inventory;
     const site = inventory.sites.find((entry) => entry.site.startsWith("tests/consecutive-windows.test.ts:"))!;
     site.cases.push({ test: "a case no run reaches", ordinal: 0 });
@@ -111,6 +111,13 @@ describe("auditWindows(input) against v0.23.0", () => {
       const text = JSON.stringify(inventory);
       writeFileSync(path, text);
       const result = runHelper("audit-windows-v0230.ts", tree!, ["--write-inventory", "--inventory", path]);
+      if (!PQ_RUNTIME) {
+        // Without ML-DSA-87 the script refuses to write any inventory, and the file stays as it was.
+        assert.notEqual(result.status, 0, `${tail(result.stdout)}\n${tail(result.stderr)}`);
+        assert.match(result.stderr, /--write-inventory needs a full run on a runtime with ML-DSA-87/);
+        assert.equal(readFileSync(path, "utf8"), text);
+        return;
+      }
       assert.equal(result.status, 1, `${tail(result.stdout)}\n${tail(result.stderr)}`);
       assert.match(result.stdout, /^cases removed: 1$/m);
       assert.ok(result.stdout.includes(`\n  ${site.site} case "a case no run reaches" #0: reached on both runtimes\n`), tail(result.stdout));
