@@ -3,13 +3,21 @@ import {
   CTY_INCLUSION,
   asMap,
   cborMap,
+  createHybridPolicy,
   decodeCbor,
   decodeCoseSign1,
   encodeCbor,
+  hexToBytes,
   mapGet,
+  openHybridSibling,
   sameSpkiKey,
   signCoseSign1,
+  signPqCoseSign1,
   verifyCoseSign1,
+  type HybridPolicy,
+  type HybridSiblingForm,
+  type HybridVerifyResult,
+  type PqSigner,
 } from "@cedulon/cose";
 import { receiptHash, type SignedReceipt } from "@cedulon/receipts";
 import { checkpointHash, type SignedCheckpoint } from "./checkpoint.ts";
@@ -370,6 +378,47 @@ export function applyInclusionProof(leafHash: string, proof: InclusionProof): st
   return hash;
 }
 
+/**
+ * The classic envelope `register` returns, for the last leaf of `leaves`,
+ * whose root is `treeHead`; `registerHybrid` builds its classic half here.
+ * A function of the module, not a class member, so no subclass member can
+ * take its place. `register` keeps its 0.23.0 body; a test holds the two
+ * classic envelopes byte-equal.
+ */
+function inclusionEnvelope(
+  publicKeyPem: string,
+  privateKeyPem: string,
+  statementHash: string,
+  leafHash: string,
+  leaves: string[],
+  treeHead: string,
+): InclusionReceipt {
+  const index = leaves.length - 1;
+  const inclusionProof = rfc9162InclusionProof(leaves, index);
+  const treeSize = leaves.length;
+  const payload = encodeCbor(
+    cborMap([
+      [1, statementHash],
+      [2, index],
+      [3, treeHead],
+      [4, treeSize],
+      [5, RFC9162_ALG],
+    ]),
+  );
+  const cose = signCoseSign1(payload, privateKeyPem, CTY_INCLUSION);
+  return {
+    statementHash,
+    leafHash,
+    index,
+    treeHead,
+    treeSize,
+    alg: RFC9162_ALG,
+    issuerPublicKeyPem: publicKeyPem,
+    coseHex: Buffer.from(cose).toString("hex"),
+    inclusionProof,
+  };
+}
+
 /** In-process append-only log. No network. SCITT/RFC 9943 spirit, not SCRAPI. */
 export class MemoryTransparencyService {
   /** RFC 9162 leaf hashes (HASH(0x00 ‖ statement)). */
@@ -416,6 +465,45 @@ export class MemoryTransparencyService {
       coseHex: Buffer.from(cose).toString("hex"),
       inclusionProof,
     };
+  }
+
+  /**
+   * `register` with the witness's ML-DSA-87 half beside `coseHex`: an
+   * ML-DSA-87 COSE_Sign1 over the classic envelope octets, both halves with
+   * `application/cedulon-inclusion+cbor`. The statement hash stays over the
+   * statement octets given, so a hybrid receipt or checkpoint is registered
+   * by its classic octets. The leaf is appended only after both halves verify
+   * under this log's key and `pqSigner`'s public key. A failure throws a named
+   * error and appends nothing.
+   */
+  registerHybrid(statementHex: string, pqSigner: PqSigner): InclusionReceipt & { witnessPqCoseHex: string } {
+    const statement = strictHexBytes(statementHex);
+    if (!statement) {
+      throw new Error("statement-hex");
+    }
+    const statementHash = createHash("sha256").update(statement).digest("hex");
+    const leafHash = rfc9162LeafHash(statement);
+    const leaves = [...this.leaves, leafHash];
+    const treeHead = rfc9162Root(leaves);
+    const classic = inclusionEnvelope(this.publicKeyPem, this.privateKeyPem, statementHash, leafHash, leaves, treeHead);
+    const pq = signPqCoseSign1(hexToBytes(classic.coseHex), pqSigner, CTY_INCLUSION);
+    const receipt = { ...classic, witnessPqCoseHex: Buffer.from(pq).toString("hex") };
+    const pin = { ed25519Spki: this.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem };
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "signing-self-check",
+      receiptPairs: [pin],
+      checkpointPairs: [pin],
+    });
+    if (!created.ok) {
+      throw new Error(created.code);
+    }
+    if (!verifyHybridInclusionEnvelope(receipt, created.policy).ok) {
+      throw new Error("pq-signer-failed");
+    }
+    this.leaves.push(leafHash);
+    this.treeHead = treeHead;
+    return receipt;
   }
 
   /** The log answering about its own receipt: checked against this log's key. */
@@ -528,6 +616,44 @@ export function verifyInclusionEnvelope(
     return receipt.alg === undefined && receipt.treeSize === undefined;
   } catch {
     return false;
+  }
+}
+
+/** The members of a presented receipt that `verifyHybridInclusionEnvelope` reads, each once. */
+const WITNESSED_FORM: HybridSiblingForm = {
+  members: ["statementHash", "index", "treeHead", "issuerPublicKeyPem", "coseHex", "alg", "treeSize", "witnessPqCoseHex"],
+  classicMember: "coseHex",
+  pqMember: "witnessPqCoseHex",
+  policyMember: "witnessPolicy",
+};
+
+/**
+ * Establishes that the witness signed this envelope with both halves of its
+ * pair: the hybrid form of `verifyInclusionEnvelope`. Like it, this does not
+ * establish that the receipt covers a statement the caller holds.
+ *
+ * The pair is the caller's `witnessPolicy`, `receipt` role. The 0.23.0 member
+ * `issuerPublicKeyPem` does not decide. Trust carried on the receipt is
+ * refused by name as `pq-suite-mismatch` / `wrapper-members`: an own member
+ * `policy`, `witnessPolicy`, `receiptPairs`, `checkpointPairs`, `ed25519Spki`,
+ * or `mlDsa87Spki`, or a `HybridPolicy` under any name. A receipt without `witnessPqCoseHex`
+ * is the 0.23.0 classic form and is `pq-signature-missing` / `legacy-object`;
+ * the member as the empty string is `pq-signature-missing` / `pq-absent`.
+ * Both halves must verify under one pinned pair, and the classic half must
+ * then pass `verifyInclusionEnvelope` under that pair's Ed25519 key, or the
+ * result is `classic-signature-bad` / `classic-record`. Each member is read
+ * once as own data; no getter is called. Returns a result and does not throw.
+ */
+export function verifyHybridInclusionEnvelope(receipt: unknown, witnessPolicy: HybridPolicy): HybridVerifyResult {
+  try {
+    const opened = openHybridSibling(receipt, WITNESSED_FORM, witnessPolicy, CTY_INCLUSION);
+    if (!opened.ok) return opened;
+    if (!verifyInclusionEnvelope(opened.members as InclusionReceipt, opened.classicPem)) {
+      return { ok: false, code: "classic-signature-bad", detail: "classic-record" };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, code: "pq-signature-bad", detail: "pq-verify" };
   }
 }
 

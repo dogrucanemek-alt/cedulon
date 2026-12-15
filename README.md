@@ -18,7 +18,7 @@ npm run demo:bypasses
 - **Default-deny spend policy.** A spend the policy does not allow is refused, with a reason such as `limit-amount`.
 - **Signed, chained receipts** with epoch checkpoints.
 - **Reconciliation.** `npm run audit` runs it on a mock rail it builds itself; `npm run demo:live -- --address <address> --from <block> --to <block>`, with an RPC URL in `CEDULON_RPC_URL`, reads a real Base Sepolia USDC window, read-only, with no wallet, key or transaction. The report states whether its completeness guarantee is conditional; both demos give a conditional guarantee.
-- **Check it without us:** [docs/RUN_AS_VERIFIER.md](docs/RUN_AS_VERIFIER.md).
+- **Check it without us:** [docs/RUN_AS_VERIFIER.md](docs/RUN_AS_VERIFIER.md). Independent verifiers in Python, Go, Rust and Java check the shared vectors without the `@cedulon` packages ([cedulon-verifiers](https://github.com/dogrucanemek-alt/cedulon-verifiers)); sealed disclosure is verified in Go, Rust and Java, and is pending in Python.
 - **Specified in IETF Internet-Drafts.** draft-dogru-cedulon-pq-hybrid-01 (December 2026) adds an optional ML-DSA-87 signature beside Ed25519 on spend receipts and epoch checkpoints.
 
 What it is not: Cedulon is **not** a payment rail. It sits above x402 and AP2. It holds no wallet and sends no transaction: `cedulon_spend` settles on a mock rail and says so in its own description.

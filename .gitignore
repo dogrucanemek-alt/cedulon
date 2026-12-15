@@ -58,3 +58,7 @@ tests/_probe_*
 
 .vercel
 .env*
+
+# go build output of tools/pq-interop
+/tools/pq-interop/pq-interop
+/tools/pq-interop/pq-interop.exe

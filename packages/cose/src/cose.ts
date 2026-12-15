@@ -51,6 +51,13 @@ export const CTY_DISCLOSURE_RECORD = "application/cedulon-disclosure-record";
 export const CTY_ERASURE_RECORD = "application/cedulon-erasure-record";
 /** Recipient retention statement. */
 export const CTY_RECIPIENT_RETENTION = "application/cedulon-recipient-retention";
+/**
+ * Content type of the ML-DSA-87 half of a hybrid rail extract. The classic
+ * half stays a raw Ed25519 signature over the RFC 8785 body and has none.
+ */
+export const CTY_RAIL_EXTRACT = "application/cedulon-rail-extract+json";
+/** Content type of the ML-DSA-87 half of a hybrid effect extract. */
+export const CTY_EFFECT_EXTRACT = "application/cedulon-effect-extract+json";
 
 export type CoseSign1 = {
   protectedHeader: Uint8Array;

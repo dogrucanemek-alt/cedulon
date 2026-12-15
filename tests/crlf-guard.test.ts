@@ -896,6 +896,7 @@ describe("crlf-guard", () => {
     for (const expected of [
       "draft-dogru-cedulon-resolution-00.md",
       "draft-dogru-cedulon-10.md",
+      "draft-dogru-cedulon-pq-hybrid-02.md",
     ]) {
       assert.ok(
         names.includes(expected),

@@ -115,15 +115,35 @@ import {
   withIntentionalThrowScope,
 } from "./intentional-throw.ts";
 import {
+  countedFindingTotal,
+  findingsCountedOnce,
+  registerWindowFindingCopy,
   runWindows,
   windowsConditionReason,
+  withPqGuarantee,
   type WindowInput,
   type WindowTimeAnchorNotes,
   type WindowsInput,
   type WindowsReport,
 } from "./windows.ts";
 import { coveredSlots } from "./coverage.ts";
-import { prepareHybridLayer, type HybridAuditInput, type HybridFinding } from "./hybrid-audit.ts";
+import {
+  inclusionBodiesForWindow,
+  orderRunFindings,
+  prepareHybridLayer,
+  prepareHybridWindowsLayer,
+  readHybridRecordOptions,
+  registerRecordsAudit,
+  registerWindowsPrecheck,
+  type HybridAuditInput,
+  type HybridFinding,
+  type HybridRecordPairs,
+  type HybridRecordOptions,
+  type HybridWindowsBounds,
+  type HybridWindowsInput,
+  type HybridWindowsLayer,
+  type HybridWindowsPrecheck,
+} from "./hybrid-audit.ts";
 
 export { DEFAULT_CLOCK_SKEW_MS };
 export {
@@ -137,8 +157,19 @@ export { DECISION_PROFILE } from "./profiles/decision.ts";
 export { checkHybridPresentedForm, checkPresentedForm, type PresentedFormProblem } from "./presented-form.ts";
 export {
   HYBRID_AUDIT_HEX_BUDGET,
+  auditHybrid,
   type HybridAuditInput,
   type HybridInclusionReceipt,
+  type HybridCounterSignedReceipt,
+  type HybridWitnessedInclusionReceipt,
+  type HybridPresentedExtract,
+  type HybridRecordOptions,
+  type HybridRecordReceipt,
+  type HybridRecordsAuditInput,
+  type HybridSpendCheckpoint,
+  type HybridSpendReceipt,
+  type HybridWindowInput,
+  type HybridWindowsInput,
 } from "./hybrid-audit.ts";
 export {
   verifyDispute,
@@ -147,6 +178,14 @@ export {
   type DisputeStructuredResult,
   type DisputeVerified,
 } from "./dispute.ts";
+export {
+  verifyDisputeHybrid,
+  verifyDisputeHybridStructured,
+  type HybridDisputeInput,
+  type HybridDisputeStructuredResult,
+  type HybridDisputeTrust,
+  type HybridDisputeVerified,
+} from "./dispute-hybrid.ts";
 
 export const FINDING_CODES = [
   "settlement-without-receipt",
@@ -2649,6 +2688,8 @@ export const AUDIT_MAX_SETTLEMENTS = 4_096;
 export const AUDIT_MAX_CHECKPOINTS = 256;
 /** Inclusion receipts; case 79 uses 51. */
 export const AUDIT_MAX_INCLUSIONS = 4_096;
+/** The window count of one hybrid run. `auditWindows(input)` has no such bound. */
+export const AUDIT_MAX_WINDOWS = 256;
 
 function throwAuditTooLarge(axis: string, count: number, max: number): never {
   const err = new Error(`audit-too-large: ${axis} ${count} > ${max}; split the window`) as Error & {
@@ -2895,7 +2936,12 @@ function refusedReport(finding: Finding): AuditReport {
  * finding the classic report is returned as it is: the hybrid audit of
  * evidence whose every PQ half verifies is the classic audit of that evidence.
  */
-function withHybridFindings(report: AuditReport, pq: HybridFinding[], submittedReceipts: number): AuditReport {
+function withHybridFindings(
+  report: AuditReport,
+  pq: HybridFinding[],
+  submittedReceipts: number,
+  profile: { words: ProfileWords; codes: { rowWithoutRecord: string } },
+): AuditReport {
   if (pq.length === 0) return report;
   const findings: Finding[] = [...pq, ...report.findings];
   return {
@@ -2903,9 +2949,22 @@ function withHybridFindings(report: AuditReport, pq: HybridFinding[], submittedR
     ok: false,
     findings,
     guarantee: "conditional",
-    summary: reportSummary(findings, SPEND_PROFILE.words, SPEND_PROFILE.codes.rowWithoutRecord),
+    summary: reportSummary(findings, profile.words, profile.codes.rowWithoutRecord),
     counts: { ...report.counts, receipts: { ...report.counts.receipts, submitted: submittedReceipts } },
   };
+}
+
+/** `createHybridPolicy` once, each refusal as the finding of a refused report. */
+function createdHybridPolicy(policy: unknown): { ok: true; policy: HybridPolicy } | { ok: false; finding: Finding } {
+  const created = createHybridPolicy(policy as HybridPolicyConfig);
+  if (created.ok) return { ok: true, policy: created.policy };
+  if (created.code === "hybrid-pin-invalid") {
+    return { ok: false, finding: { code: "trust-key-unreadable", id: "issuer", detail: "hybrid-pin-invalid" } };
+  }
+  if (created.code === "pq-unsupported-runtime") {
+    return { ok: false, finding: { code: "pq-unsupported-runtime", id: "runtime", detail: "pq-unsupported-runtime" } };
+  }
+  return { ok: false, finding: { code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" } };
 }
 
 /**
@@ -2914,20 +2973,25 @@ function withHybridFindings(report: AuditReport, pq: HybridFinding[], submittedR
  * one to the classic audit pinned to the policy's Ed25519 keys, leaves the
  * refused ones out, and puts its findings in front of the classic report.
  */
-function runHybridAudit(input: unknown, policy: unknown): AuditReport {
-  const created = createHybridPolicy(policy as HybridPolicyConfig);
-  if (!created.ok) {
-    if (created.code === "hybrid-pin-invalid") {
-      return refusedReport({ code: "trust-key-unreadable", id: "issuer", detail: "hybrid-pin-invalid" });
-    }
-    if (created.code === "pq-unsupported-runtime") {
-      return refusedReport({ code: "pq-unsupported-runtime", id: "runtime", detail: "pq-unsupported-runtime" });
-    }
-    return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
+function runHybridAudit(input: unknown, policy: unknown, records?: { value: unknown }): AuditReport {
+  const created = createdHybridPolicy(policy);
+  if (!created.ok) return refusedReport(created.finding);
+  // Only `auditHybrid` passes record pairs. They are read once, after the
+  // policy and before the input.
+  let pairs: HybridRecordPairs | undefined;
+  if (records !== undefined) {
+    const read = readHybridRecordOptions(records.value);
+    if (!read.ok) return refusedReport(read.finding);
+    pairs = read.pairs;
   }
-  const layer = prepareHybridLayer(input, created.policy, assertAuditBounds);
+  const layer = prepareHybridLayer(input, created.policy, assertAuditBounds, pairs);
   if (!layer.ok) return refusedReport(layer.finding);
-  return withHybridFindings(auditDetailed(layer.classic).report, layer.findings, layer.submittedReceipts);
+  // The summary of `auditHybrid` is in the words of the profile the classic
+  // stage ran. `audit(input, policy)` keeps the spend words of 0.23.0, also
+  // when the classic stage reads a profile through `Object.prototype`.
+  const profile =
+    records !== undefined && layer.classic.profile === DECISION_PROFILE ? DECISION_PROFILE : SPEND_PROFILE;
+  return withHybridFindings(auditDetailed(layer.classic).report, layer.findings, layer.submittedReceipts, profile);
 }
 
 /**
@@ -2950,6 +3014,305 @@ export function audit(input: AuditInput | HybridAuditInput, policy?: unknown): A
     } catch (err) {
       if (isIntentionalThrow(err)) throw err;
       return safetyNetReport();
+    }
+  });
+}
+
+/**
+ * The body of `auditHybrid(input, policy, records)`: the hybrid audit of
+ * `audit(input, policy)` with the caller's record pairs as its third argument.
+ * `policy` is a `HybridPolicyConfig` only; the classic mode is not one. It is
+ * registered with the module that declares the typed `auditHybrid`, which
+ * this entry exports.
+ */
+function auditRecords(input: unknown, policy: unknown, records: unknown): AuditReport {
+  return withIntentionalThrowScope(() => {
+    try {
+      if (policy === undefined || policy === null || typeof policy !== "object") {
+        return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
+      }
+      return runHybridAudit(input, policy, { value: records });
+    } catch (err) {
+      if (isIntentionalThrow(err)) throw err;
+      return safetyNetReport();
+    }
+  });
+}
+registerRecordsAudit(auditRecords);
+
+/** The count checks of a hybrid run over windows, each the check `assertAuditBounds` makes for one audit. */
+const HYBRID_WINDOWS_BOUNDS: HybridWindowsBounds = {
+  windows: (count) => {
+    if (count > AUDIT_MAX_WINDOWS) throwAuditTooLarge("windows", count, AUDIT_MAX_WINDOWS);
+  },
+  evidence: (receipts, checkpoints) => assertAuditBounds({ receipts, checkpoints } as unknown as AuditInput),
+  extractRows: (extract, decision) =>
+    assertAuditBounds({
+      receipts: [],
+      checkpoints: [],
+      extract,
+      ...(decision ? { profile: DECISION_PROFILE } : {}),
+    } as unknown as AuditInput),
+  members: (copy, inclusionReceipts) => {
+    assertAuditBounds({
+      receipts: [],
+      checkpoints: [],
+      ...(inclusionReceipts !== undefined ? { inclusionReceipts } : {}),
+      timeAnchor: ownField(copy, "timeAnchor"),
+    } as unknown as AuditInput);
+    if (extractOptionsAsked(copy)) assertExtractAnchorBound(copy.extractAnchors as AuditInput["extractAnchors"]);
+  },
+};
+
+/** A run refused before any window: the refusal of one audit, with no window report. */
+function refusedWindowsReport(finding: Finding): WindowsReport {
+  const one = refusedReport(finding);
+  return {
+    ok: false,
+    guarantee: one.guarantee,
+    summary: one.summary,
+    windows: [],
+    findings: one.findings,
+    warnings: [],
+    resolved: 0,
+  };
+}
+
+/**
+ * A run that a deferred feature ends after the hybrid verdicts: the run
+ * findings, each window finding with its `window`, then the deferrals. No
+ * window report exists, so each finding is in the report once. The rule of
+ * `refusedReport`, over the list.
+ */
+function deferredWindowsReport(
+  findings: Array<Finding & { window?: number }>,
+  profile: { words: ProfileWords; codes: { rowWithoutRecord: string } },
+): WindowsReport {
+  const guarantee =
+    findings.some((finding) => finding.code.startsWith("pq-")) || reportGuarantee([], findings) === "conditional"
+      ? "conditional"
+      : "unconditional";
+  return {
+    ok: false,
+    guarantee,
+    summary: reportSummary(findings, profile.words, profile.codes.rowWithoutRecord),
+    windows: [],
+    findings,
+    warnings: [],
+    resolved: 0,
+  };
+}
+
+/**
+ * Phases (a) and (b) of the hybrid audit over windows. `policy` and `records`
+ * are read once, as `auditHybrid` reads
+ * them. Registered with the module that declares the typed entry point; the
+ * package entry does not export it.
+ */
+function precheckWindows(input: unknown, policy: unknown, records: unknown): HybridWindowsPrecheck {
+  const ended = (report: WindowsReport): HybridWindowsPrecheck => ({ ended: true, report });
+  return withIntentionalThrowScope(() => {
+    try {
+      if (policy === undefined || policy === null || typeof policy !== "object") {
+        return ended(
+          refusedWindowsReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" }),
+        );
+      }
+      const created = createdHybridPolicy(policy);
+      if (!created.ok) return ended(refusedWindowsReport(created.finding));
+      const read = readHybridRecordOptions(records);
+      if (!read.ok) return ended(refusedWindowsReport(read.finding));
+      const layer = prepareHybridWindowsLayer(input, created.policy, read.pairs, HYBRID_WINDOWS_BOUNDS);
+      if (!layer.ok) return ended(refusedWindowsReport(layer.finding));
+      if (layer.deferrals.length === 0) return { ended: false, layer };
+      const findings: Array<Finding & { window?: number }> = [...orderRunFindings(layer.findings, layer.findingRoles)];
+      layer.windows.forEach((window, index) => {
+        for (const finding of window.findings) {
+          findings.push({ code: finding.code, id: finding.id, detail: finding.detail, window: index });
+        }
+      });
+      findings.push(...layer.deferrals);
+      return ended(deferredWindowsReport(findings, layer.decision ? DECISION_PROFILE : SPEND_PROFILE));
+    } catch (err) {
+      if (isIntentionalThrow(err)) throw err;
+      return ended(safetyNetWindowsReport());
+    }
+  });
+}
+registerWindowsPrecheck(precheckWindows);
+
+/** A frozen copy of one window finding, with `window` set, recorded for the single count. */
+function copyWindowFinding(finding: Finding, window: number): Finding & { window: number } {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(finding)) {
+    Object.defineProperty(copy, key, {
+      value: (finding as unknown as Record<string, unknown>)[key],
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  Object.defineProperty(copy, "window", {
+    value: window,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+  const frozen = Object.freeze(copy) as Finding & { window: number };
+  registerWindowFindingCopy(frozen, finding);
+  return frozen;
+}
+
+function withInclusionList(draft: AuditInput, list: unknown): AuditInput {
+  if (list === draft.inclusionReceipts) return draft;
+  const next: AuditInput = { ...draft };
+  if (list === undefined) {
+    delete next.inclusionReceipts;
+    return next;
+  }
+  Object.defineProperty(next, "inclusionReceipts", {
+    value: list,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+  return next;
+}
+
+/** The classic COSE hex of window i's anchor, from the hex read when that checkpoint was accepted. */
+function carriedAnchorHex(
+  layer: Extract<HybridWindowsLayer, { ok: true }>,
+  index: number,
+  anchor: unknown,
+): string | undefined {
+  if (anchor === undefined) return undefined;
+  if (index === 0) return layer.anchorHex;
+  const previous = layer.windows[index - 1];
+  if (previous === undefined) return undefined;
+  const at = previous.checkpoints.indexOf(anchor);
+  return at >= 0 ? previous.checkpointHexes[at] : undefined;
+}
+
+/**
+ * Phases (c), (d) and (e). The accepted classic sets are what the tiling
+ * check, the neighbours and the time anchors read. Window i > 0 anchors on
+ * the previous window's last accepted checkpoint. An inclusion body's use is
+ * decided for that window after the anchor is known.
+ */
+function walkHybridWindows(layer: Extract<HybridWindowsLayer, { ok: true }>): WindowsReport {
+  const ordered = orderRunFindings(layer.findings, layer.findingRoles);
+  const copies: Array<Finding & { window: number }> = [];
+  layer.windows.forEach((window, index) => {
+    for (const finding of window.findings) copies.push(copyWindowFinding(finding, index));
+  });
+  const runInput = {
+    ...layer.classic,
+    windows: layer.windows.map((window) => ({
+      receipts: window.receipts,
+      checkpoints: window.checkpoints,
+      extract: window.extract,
+    })),
+    issuerTrust: { publicKeyPem: [...layer.issuerKeys] },
+    ...(layer.anchor !== undefined ? { anchorCheckpoint: layer.anchor } : {}),
+    ...(layer.inclusionReceipts !== undefined ? { inclusionReceipts: layer.inclusionReceipts } : {}),
+  } as WindowsInput;
+  const records = ownField(runInput, "erasureRecords");
+  let erasureFindings: Finding[] = [];
+  let erasureRun: ErasureRun | undefined;
+  if (!erasureListAbsent(records)) {
+    Object.defineProperty(runInput, "erasurePolicy", {
+      value: layer.policy,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    const anchorNotes = timeAnchorsForRun(runInput);
+    const clock = erasureClock(ownField(runInput, "trustedNowMs"));
+    const pins = runInput.issuerTrust
+      ? pinPemsOf(runInput.issuerTrust.publicKeyPem).filter((pem) => toSpkiDer(pem) !== null)
+      : [];
+    const reviewed = reviewPresentedErasure(records, pins, layer.policy, clock.upperMs);
+    erasureFindings = reviewed.findings;
+    erasureRun = {
+      usable: reviewed.usable,
+      boundMs: clock.upperMs,
+      clockMs: clock.clockMs,
+      blockTimesMs: anchorNotes.blockTimesMs,
+      scope: new Set(),
+      deferUnmatched: true,
+    };
+  }
+  let cursor = 0;
+  const profile = layer.decision ? DECISION_PROFILE : SPEND_PROFILE;
+  const report = runWindows(runInput, {
+    initialFindings: [...ordered, ...copies],
+    gapAware: true,
+    prepareHybridWindow: (index, anchor, draft) =>
+      withInclusionList(
+        draft,
+        inclusionBodiesForWindow(
+          layer.inclusionReceipts,
+          layer.inclusionOrigins,
+          layer.windows[index]?.checkpointHexes ?? [],
+          carriedAnchorHex(layer, index, anchor),
+          layer.wrapperHexes,
+        ),
+      ),
+    auditDetailed: (windowInput) => {
+      if (erasureRun) bindErasureRun(windowInput, erasureRun);
+      const index = cursor;
+      cursor += 1;
+      const walked = auditDetailedWalk(windowInput);
+      const window = layer.windows[index];
+      return {
+        ...walked,
+        report: withHybridFindings(
+          walked.report,
+          window?.findings ?? [],
+          window?.submittedReceipts ?? walked.report.counts.receipts.submitted,
+          profile,
+        ),
+      };
+    },
+    guarantee: (warnings, hard) => withPqGuarantee(reportGuarantee(warnings, hard), hard),
+    summary: reportSummary,
+    defaultProfile: profile,
+    nonceClashes: findReceiptNonceClashes,
+    refClashes: findReceiptRefClashes,
+    issuerPinUsable: (issuerTrust) =>
+      issuerTrust !== undefined && pinnedKeys(issuerTrust.publicKeyPem).usable.length > 0,
+    timeAnchors: timeAnchorsForRun,
+  });
+  if (!erasureRun) return report;
+  return appendErasureRun(
+    report,
+    erasureFindings,
+    unmatchedErasureWarnings(erasureRun.usable, erasureRun.scope),
+    (warnings, hard) => withPqGuarantee(reportGuarantee(warnings, hard), hard),
+    profile,
+  );
+}
+
+/**
+ * Consecutive windows audited with the hybrid layer. `policy` and `records`
+ * are those of `auditHybrid`, read once for the run. `auditWindows(input)` is
+ * unchanged. The decision profile joins as it does through `auditHybrid`:
+ * receipts are decision records, extracts follow `records.effect`, and the
+ * window reports and the run summary use the decision words.
+ */
+export function auditWindowsHybrid(
+  input: HybridWindowsInput,
+  policy: HybridPolicyConfig,
+  records: HybridRecordOptions,
+): WindowsReport {
+  const pre = precheckWindows(input, policy, records);
+  if (pre.ended) return pre.report;
+  return withIntentionalThrowScope(() => {
+    try {
+      return walkHybridWindows(pre.layer);
+    } catch (err) {
+      if (isIntentionalThrow(err)) throw err;
+      return safetyNetWindowsReport();
     }
   });
 }
@@ -5793,7 +6156,7 @@ function printedWindowReason(report: WindowsReport): string | undefined {
 /** Top line of a consecutive-window run. A conditional run does not print `audit: balanced`. */
 export function formatWindows(report: WindowsReport): string {
   const reason = printedWindowReason(report);
-  const hard = report.findings.length + report.windows.reduce((sum, window) => sum + window.findings.length, 0);
+  const hard = countedFindingTotal(report.findings, report.windows);
   const summary =
     report.summary === "audit: balanced" && report.guarantee === "conditional"
       ? reason !== undefined
@@ -5891,22 +6254,32 @@ export function presentedInRange(
 
 export type { WindowInput, WindowsInput, WindowsReport };
 
-function appendErasureRun(report: WindowsReport, findings: Finding[], warnings: Finding[]): WindowsReport {
+/**
+ * The erasure review's run findings, after the classic walk. The guarantee
+ * defaults to `reportGuarantee`. The hybrid run passes the post-quantum rule.
+ */
+function appendErasureRun(
+  report: WindowsReport,
+  findings: Finding[],
+  warnings: Finding[],
+  guarantee: (warnings: Finding[], hard: Finding[]) => AuditReport["guarantee"] = reportGuarantee,
+  profile: { words: ProfileWords; codes: { rowWithoutRecord: string } } = SPEND_PROFILE,
+): WindowsReport {
   if (findings.length === 0 && warnings.length === 0) return report;
   const nextFindings = [...report.findings, ...findings];
   const nextWarnings = [...report.warnings, ...warnings];
-  const hard = [...nextFindings, ...report.windows.flatMap((window) => window.findings)];
+  const hard = findingsCountedOnce(nextFindings, report.windows);
   const allWarnings = [...nextWarnings, ...report.windows.flatMap((window) => window.warnings)];
   return {
     ...report,
     ok: report.windows.every((window) => window.ok) && nextFindings.length === 0,
     findings: nextFindings,
     warnings: nextWarnings,
-    guarantee: reportGuarantee(allWarnings, hard),
+    guarantee: guarantee(allWarnings, hard),
     summary: reportSummary(
       hard,
-      SPEND_PROFILE.words,
-      SPEND_PROFILE.codes.rowWithoutRecord,
+      profile.words,
+      profile.codes.rowWithoutRecord,
       windowsConditionReason(report.windows, [
         ...nextWarnings,
         ...nextFindings.filter((finding) => finding.severity === "warn"),

@@ -12,10 +12,8 @@ privilege the four symbolic-link cases skip with a stated reason rather
 than returning silently, so a local green run names what it did not
 cover. The CI sentence above is the last hosted count; it is not restated
 as a new total here. Between a version bump and its publish,
-`npm run test:all` also carries deliberate reds - the gate that refuses
-to call a prepared version published, and, for 0.23.0, the same gate for
-`@cedulon/disclosure-hpke` until npm's `latest` for it is 0.23.0 (a
-first publish by hand of a prerelease does not end it); `npm run
+`npm run test:all` also carries one deliberate red - the gate that
+refuses to call a prepared version published; `npm run
 test:pre-release` is the green one until the publish. `docs/RUN_AS_VERIFIER.md`
 carries the exact output of each demo, and part of the suite checks that file
 against what the commands actually print.
@@ -54,19 +52,40 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
-`0.23.0` is prepared in this tree and is not a published npm release; the tag
+`0.24.0` is prepared in this tree and is not a published npm release; the tag
 publishes it, and this paragraph is brought up to what was published once the
-registry answers. It adds erasure records and disclosure encryption. This
-tree's finding list is 103; published 0.22.1 packages still report 99.
-`@cedulon/disclosure-hpke` is public in this tree. Its first publish is a
-prerelease by hand, and the tag then publishes `0.23.0` of all ten packages.
-The launchers `cedulon` and `cedulon-mcp` move to 1.10.0 and depend on
-`^0.23.0`. The difference is listed in the
-0.23.0 section of `docs/UPGRADING.md`.
+registry answers. It adds the hybrid records beside a hybrid bundle
+(`auditHybrid`, `auditWindowsHybrid`), the hybrid decision record, the hybrid
+dispute opening and recipient retention, the hybrid countersignature and
+witness envelope, the hybrid rail extract, effect extract and trade manifest,
+and the hybrid holder key, and `createHybridPolicy` refuses an `issuerId`
+that holds a lone UTF-16 surrogate. This tree's finding list is 103, as in
+0.23.0. The tag publishes the same ten packages. The launchers `cedulon` and
+`cedulon-mcp` move to 1.11.0 and depend on `^0.24.0`; on 15 December 2026
+npm's `latest` for both is 1.8.0, which depends on `^0.21.0`, and 1.9.0,
+1.10.0 and 1.11.0 are not published. A launcher release is a separate
+publish. The difference is listed in the 0.24.0 section of
+`docs/UPGRADING.md`.
+
+`0.23.0` is published on npm across all ten packages, each with a SLSA v1
+provenance attestation and reporting `gitHead` `53ccc08`, and it is what an
+installed package now answers. Measured from the published packages rather
+than from this tree, on 15 December 2026: a clean install of
+`@cedulon/mcp-server@0.23.0` in an empty folder pulls nine `@cedulon`
+packages, all at `0.23.0`, and `FINDING_CODES` has 103 entries.
+`@cedulon/disclosure-hpke` is the tenth published package, at `0.23.0`
+(`latest`), with dist-tag `bootstrap` at `0.23.0-bootstrap.0`, and that
+install does not pull it. A clean install of `@cedulon/mcp-server@0.23.0` answers `initialize` reporting `0.23.0`. The MCP Registry lists `0.23.0`
+with `isLatest` true, and the GitHub release carries the desktop bundle
+with its SHA-256 in the notes; the bundle downloaded from the release
+hashes to that value. It adds erasure records and disclosure encryption.
+The launchers `cedulon` and `cedulon-mcp` at 1.10.0 depend on `^0.23.0`
+and are not published. The difference is listed in the 0.23.0 section of
+`docs/UPGRADING.md`.
 
 `0.22.1` is published on npm across all nine packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `f019a81`, and it is what an
-installed package now answers. Measured from the published packages rather
+installed package answered until 0.23.0. Measured from the published packages rather
 than from this tree, on 14 December 2026: a clean install of
 `@cedulon/mcp-server@0.22.1` in an empty folder pulls nine `@cedulon`
 packages, all at `0.22.1`, and `FINDING_CODES` has 99 entries, as in 0.22.0.
@@ -758,7 +777,7 @@ false` for a departure the pinned key does attest. A clean install of
 `@cedulon/core@0.6.0` returns a 64-character lowercase hex digest from
 `requestHashOf`, matching the value the conformance run records.
 
-Nine packages are published on npm at `0.22.1`, so the server runs without a
+Ten packages are published on npm at `0.23.0`, so the server runs without a
 clone: `npx -y @cedulon/mcp-server`. 0.5.0 carries `MUST-T4-17` and
 `MUST-T8-9`, and it breaks: an audit that used to return a clean
 unconditional result over a receipt carrying the hash of terms it departs from
@@ -857,7 +876,15 @@ this sentence staying true. Both build to `dist` like the other packages;
 they are packable and unpublished. `demo:live` imports `base-extract`.
 
 `npm run mcpb` packs the released package into an `.mcpb` bundle for one-click
-desktop install. The 0.22.1 bundle was built and unpacked: its manifest states
+desktop install. The 0.23.0 bundle was built and unpacked: its manifest states
+`0.23.0` and the server inside it installs `@cedulon/mcp-server@^0.23.0`. Every
+`@cedulon` package inside it reads `0.23.0`, nine of them, with no older copy left beside them.
+It is attached to the GitHub release `v0.23.0` as `cedulon-0.23.0.mcpb`,
+4,194,940 bytes, SHA-256
+`cbfae7a0e5a6b7fd4c38132a7590e1d6b92e3bdac91d3ae0f4d42dd364d9056a`, and the
+release notes carry that digest; on 15 December it was downloaded back
+through the GitHub CLI, hashed the same, and unpacked for the counts above.
+The 0.22.1 bundle was built and unpacked: its manifest states
 `0.22.1` and the server inside it installs `@cedulon/mcp-server@^0.22.1`. Every
 `@cedulon` package inside it reads `0.22.1`, nine of them, with no older copy left beside them.
 It is attached to the GitHub release `v0.22.1` as `cedulon-0.22.1.mcpb`,
@@ -933,11 +960,13 @@ checking before a build and not after. The 0.5.0 build ran against `5b080e6`,
 started, and listed five tools.
 
 The server is listed in the MCP Registry as `io.github.dogrucanemek-alt/cedulon`,
-where `0.22.1` is the current version (`isLatest`), read back from the registry
-API rather than from the publish command's own output, on 14 December 2026.
-That entry was pushed by the tagged run's own registry step through its OIDC
-login, on 12 December at 10:12 UTC, in the same run that published the nine packages to npm
-and read them back. The `0.21.1` entry before it was pushed the same way on
+where `0.23.0` is the current version (`isLatest`), read back from the registry
+API rather than from the publish command's own output, on 15 December 2026.
+That entry's `publishedAt` is 14 December 2026 at 15:53 UTC. The `0.22.1`
+entry before it has `publishedAt` 14 December 2026 at 00:51 UTC, and the
+`0.22.0` entry before that was pushed by the tagged run's own registry step
+through its OIDC login, on 12 December at 10:12 UTC, in the same run that
+published the nine packages to npm and read them back. The `0.21.1` entry before it was pushed the same way on
 11 December at 23:11 UTC, the `0.21.0` entry on 8 December at 14:26 UTC, the `0.20.1` entry on 6 December at 14:18 UTC, the `0.20.0` entry on 5 December at 12:37 UTC, the `0.19.0` entry on 28 November at 22:19 UTC, the `0.18.0` entry on
 12 November at 10:45 UTC, the `0.17.0` entry on
 31 October at 13:26 UTC, the `0.16.0` entry on
@@ -1259,5 +1288,7 @@ distinction back from a Linux run after the text claimed otherwise, and
 a reader re-running the frozen claims pointed out that an earlier
 wording, "the whole suite", counted a post-release job that the
 pre-release run deliberately excludes.
+
+Independent verifiers in Python, Go, Rust and Java check the shared vectors without the `@cedulon` packages (<https://github.com/dogrucanemek-alt/cedulon-verifiers>); sealed disclosure is verified in Go, Rust and Java, and is pending in Python.
 
 To reproduce any of the above, see `docs/RUN_AS_VERIFIER.md`.

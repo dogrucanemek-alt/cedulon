@@ -314,4 +314,52 @@ describe("auditWindows: consecutive windows audited as one run", () => {
     assert.ok(report.findings.some((f) => f.code === "extract-scope-mismatch" && f.id === "windows"), JSON.stringify(report.findings));
     assert.equal(report.ok, false);
   });
+
+  it("a row deferred at an inner closing edge stays settlement-without-receipt when the next window has no extract", () => {
+    // The stated start is 1 ms before the first window, so the tiling check
+    // stops at window 0 and never reads window 1's missing extract. The
+    // classic run still treats the closing edge as inner: the row is a finding.
+    const cp0 = checkpoint(1, [], S0, S1, null);
+    const cp1 = checkpoint(2, [], S1, S2, cp0);
+    const report = auditWindows!({
+      ...pins(S0 - 1, S2),
+      windows: [
+        { receipts: [], checkpoints: [cp0], extract: extract(S0, S1, [{ ref: "ref-z", timestampMs: S1 - 100 }]) },
+        { receipts: [], checkpoints: [cp1] } as unknown as WindowInput,
+      ],
+    });
+    assert.deepEqual(
+      report.findings.map((f) => [f.code, f.id, f.window ?? null]),
+      [
+        ["extract-scope-mismatch", "windows", null],
+        ["settlement-without-receipt", "ref-z", 0],
+      ],
+    );
+    const formatWindows = (cedulonAudit as unknown as { formatWindows: (r: WindowsReport) => string }).formatWindows;
+    assert.match(formatWindows(report), /^result\tfail findings=2$/m);
+  });
+
+  it("the classic run reads a window's extract four times", () => {
+    const cp0 = checkpoint(1, [], S0, S1, null);
+    const cp1 = checkpoint(2, [], S1, S2, cp0);
+    const e1 = extract(S1, S2, []);
+    let reads = 0;
+    const w1 = { receipts: [], checkpoints: [cp1] } as unknown as WindowInput;
+    Object.defineProperty(w1, "extract", {
+      enumerable: true,
+      get() {
+        reads += 1;
+        return e1;
+      },
+    });
+    const report = auditWindows!({
+      ...pins(),
+      windows: [{ receipts: [], checkpoints: [cp0], extract: extract(S0, S1, [{ ref: "ref-z", timestampMs: S1 - 100 }]) }, w1],
+    });
+    assert.deepEqual(
+      report.findings.map((f) => [f.code, f.id, f.window]),
+      [["settlement-without-receipt", "ref-z", 0]],
+    );
+    assert.equal(reads, 4);
+  });
 });

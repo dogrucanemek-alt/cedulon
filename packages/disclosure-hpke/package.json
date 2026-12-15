@@ -1,6 +1,6 @@
 {
   "name": "@cedulon/disclosure-hpke",
-  "version": "0.23.0",
+  "version": "0.24.0",
   "description": "Disclosure encryption for Cedulon: COSE_Encrypt0 with HPKE MLKEM1024-P384 / HKDF-SHA384 / AES-256-GCM.",
   "license": "Apache-2.0",
   "type": "module",
@@ -42,9 +42,9 @@
     "access": "public"
   },
   "dependencies": {
-    "@cedulon/audit": "^0.23.0",
-    "@cedulon/cose": "^0.23.0",
-    "@cedulon/receipts": "^0.23.0",
+    "@cedulon/audit": "^0.24.0",
+    "@cedulon/cose": "^0.24.0",
+    "@cedulon/receipts": "^0.24.0",
     "hpke": "1.1.10"
   }
 }

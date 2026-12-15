@@ -1,0 +1,56 @@
+{
+  "expected": {
+    "code": "pq-signature-missing",
+    "verdict": "refused"
+  },
+  "input": {
+    "caller": {
+      "issuerRoots": [
+        "issuer"
+      ],
+      "policy": {
+        "issuerId": "cedulon-pq-v2 issuer",
+        "pins": [
+          "issuer"
+        ]
+      }
+    },
+    "evidence": {
+      "record": {
+        "hybrid": 1,
+        "receipt": {
+          "claims": {
+            "basis": "subject-request",
+            "claims": [
+              {
+                "claims": [
+                  "amount",
+                  "payee"
+                ],
+                "receiptHash": "82bf6cd771f028857cf22e39430f3a5b8ff843c0ed5c158db5c133c2babca318"
+              },
+              {
+                "claims": [
+                  "amount"
+                ],
+                "receiptHash": "e229b11e67cdbea8ae8c563f96b382590291a3d9f24ba2eab9bf6ed2ead2e715"
+              }
+            ],
+            "erasedAtMs": 1767225600000,
+            "receiptHashes": [
+              "82bf6cd771f028857cf22e39430f3a5b8ff843c0ed5c158db5c133c2babca318",
+              "e229b11e67cdbea8ae8c563f96b382590291a3d9f24ba2eab9bf6ed2ead2e715"
+            ],
+            "signer": "89e02ccc36bcb23aa043ba4e6a055fb5566d039626da01495eac146b91e5e596"
+          },
+          "coseHex": "845832a301320378226170706c69636174696f6e2f636564756c6f6e2d657261737572652d7265636f7264044889e02ccc36bcb23aa0590197a53a000114f4827840383262663663643737316630323838353763663232653339343330663361356238666638343363306564356331353864623563313333633262616263613331387840653232396231316536376364626561386165386335363366393662333832353930323931613364396632346261326561623962663665643265616432653731353a000114f582827840383262663663643737316630323838353763663232653339343330663361356238666638343363306564356331353864623563313333633262616263613331388266616d6f756e74657061796565827840653232396231316536376364626561386165386335363366393662333832353930323931613364396632346261326561623962663665643265616432653731358166616d6f756e743a000114f61b0000019b76daa8003a000114f76f7375626a6563742d726571756573743a000114f87840383965303263636333366263623233616130343362613465366130353566623535363664303339363236646130313439356561633134366239316535653539365840d59730a0592f14bfd5dd26b2a2afe171551060c95568e89e54680a4fef0b1970228d243e203852417caf8902f2cce9304aba46e55e73d1067d00e469a5c84b04",
+          "encoding": "cose",
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEATm/FTBUyb60QsbXyl+gErJ8h9O3BYx2A9GTEUD0P404=\n-----END PUBLIC KEY-----\n",
+          "signature": "1ZcwoFkvFL/V3Sayoq/hcVUQYMlVaOieVGgKT+8LGXAijSQ+IDhSQXyviQLyzOkwSrpG5V5z0QZ9AORppchLBA=="
+        }
+      }
+    }
+  },
+  "record": "erasure-record",
+  "verify": "verifyErasureRecord"
+}

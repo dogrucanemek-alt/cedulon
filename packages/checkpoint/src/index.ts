@@ -57,6 +57,7 @@ export {
   verifyInclusion,
   verifyInclusionDetailed,
   verifyInclusionEnvelope,
+  verifyHybridInclusionEnvelope,
   type InclusionProof,
   type InclusionReceipt,
   type InclusionVerifyResult,

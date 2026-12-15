@@ -363,6 +363,56 @@ describe("disclosure record and recipient retention", () => {
     if (!stripped.ok) assert.equal(stripped.code, "pq-signature-missing");
   });
 
+  it("refuses a disclosure with a wrapper member other than hybrid, receipt and pqCoseHex", () => {
+    if (!armPq()) return;
+    const opening = signedOpening();
+    const policy = policyFor();
+    const signed = signDisclosure(disclosureBody(opening));
+    const code = (record: unknown): string | undefined => {
+      const result = verifyDisclosureRecord(record as typeof signed, opening, policy, roots, [HASH_A]);
+      return result.ok ? undefined : result.code;
+    };
+    assert.equal(code(signed), undefined);
+    assert.equal(code({ ...signed, displayName: "shown" }), "pq-suite-mismatch");
+    assert.equal(code({ ...signed, checkpoint: signed.receipt }), "pq-suite-mismatch");
+    // A required member missing is a shape refusal, whether or not another member is there.
+    const { pqCoseHex: _pq, ...noPq } = signed;
+    assert.equal(code(noPq), "dispute-shape");
+    assert.equal(code({ ...noPq, displayName: "shown" }), "dispute-shape");
+    // A non-enumerable member is not in Object.keys, as pq-hybrid-01 reads a wrapper.
+    const hidden = { ...signed };
+    Object.defineProperty(hidden, "displayName", { value: "shown", enumerable: false });
+    assert.equal(code(hidden), undefined);
+    const symbolKeyed = { ...signed, [Symbol("note")]: "shown" };
+    assert.equal(code(symbolKeyed), undefined);
+    // An enumerable accessor beside the members is an extra member; it is not called.
+    let calls = 0;
+    const accessor = { ...signed };
+    Object.defineProperty(accessor, "displayName", {
+      get: () => {
+        calls += 1;
+        return "shown";
+      },
+      enumerable: true,
+    });
+    assert.equal(code(accessor), "pq-suite-mismatch");
+    assert.equal(calls, 0);
+    // A JSON `__proto__` member is an own key, and an extra one.
+    const parsed = JSON.parse(`{"__proto__":{"x":1},${JSON.stringify(signed).slice(1)}`) as unknown;
+    assert.equal(Object.hasOwn(parsed as object, "__proto__"), true);
+    assert.equal(code(parsed), "pq-suite-mismatch");
+    const report = verifyDispute({
+      opening,
+      disclosure: { ...signed, displayName: "shown" } as typeof signed,
+      pins: roots,
+      heldReceiptHashes: [HASH_A],
+      policy,
+    });
+    assert.equal(report.ok, false);
+    assert.equal(report.refused, "pq-suite-mismatch");
+    assert.equal(report.guarantee, "conditional");
+  });
+
   it("accepts a matching retention statement and refuses a mismatched id, thumbprint, or record hash", () => {
     if (!armPq()) return;
     const opening = signedOpening();

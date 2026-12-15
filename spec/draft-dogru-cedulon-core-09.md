@@ -42,6 +42,7 @@ normative:
   RFC8949:
   RFC9052:
   RFC9053:
+  RFC9180:
   RFC9864:
   RFC9942:
   RFC9943:
@@ -54,6 +55,9 @@ normative:
     seriesinfo:
       Internet-Draft: draft-dogru-cedulon-checkpoint-02
     target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-checkpoint/02/
+  I-D.ietf-cose-hpke:
+  I-D.ietf-hpke-pq:
+  I-D.ietf-spice-sd-cwt:
 informative:
   RFC7942:
   RFC9110:
@@ -769,8 +773,23 @@ The protected header MUST be a deterministic CBOR map containing
   `application/cedulon-checkpoint+cbor`,
   `application/cedulon-manifest+cbor`,
   `application/cedulon-decision+cbor`,
-  `application/cedulon-countersign+cbor`, or
-  `application/cedulon-inclusion+cbor`
+  `application/cedulon-countersign+cbor`,
+  `application/cedulon-inclusion+cbor`, or, for the records of
+  {{erasure-record}}, {{dispute-records}} and {{sealed-disclosure}},
+  `application/cedulon-erasure-record`,
+  `application/cedulon-dispute-opening`,
+  `application/cedulon-disclosure-record`,
+  `application/cedulon-recipient-retention`,
+  `application/cedulon-sealed-disclosure`,
+  `application/cedulon-kem-key`,
+  `application/cedulon-kem-key-status`, or
+  `application/cedulon-kem-key-pop`. The list is closed. The last
+  eight carry no `+cbor` suffix and are not registered media types
+  ({{iana}}). The list does not cover the SD-CWT presentation that a
+  sealed plaintext carries: its two content types,
+  `application/cedulon-receipt+sd-cwt` and `application/kb+cwt`,
+  belong to the profile of {{sd-cwt-presentation}}, which is used
+  only there
 - `4` (kid) = bstr, mandatory. The profile computes `kid` as the
   first eight bytes of SHA-256 over the issuer's SubjectPublicKeyInfo
   DER, in the Ed25519 SubjectPublicKeyInfo encoding of {{RFC8410}}. A
@@ -793,9 +812,23 @@ message whose unprotected header is not an empty map, by the name
 `cose-sign1-unprotected`, rather than verify the signature and ignore
 the header (`MUST-T4-21`): every digest in {{hash-inputs}} is
 computed over octets that include the unprotected header, which the
-signature does not cover. The payload MUST be
-the CBOR encoding of the claim map. The signature is Ed25519
-{{RFC8032}} over the COSE `Sig_structure`
+signature does not cover. The one exception is the issued receipt
+inside the SD-CWT presentation of {{sd-cwt-presentation}}, whose
+unprotected header carries `sd_claims` when disclosures are present.
+The payload MUST be
+the CBOR encoding of the claim map. The one exception is the sealed
+disclosure, whose payload is the encoded COSE_Encrypt0
+({{sealed-envelope}}). A record that is hybrid by definition carries
+an ML-DSA-87 COSE_Sign1 beside this one, as {{CEDULON-PQ}} states;
+the classic COSE_Sign1 still follows this section. {{CEDULON-PQ}}
+defines the classic half only for the receipt and checkpoint content
+types. For the hybrid records of {{erasure-record}},
+{{dispute-records}} and {{sealed-disclosure}}, this document defines
+it: the classic half is the COSE_Sign1 of this section, with alg -19
+(Ed25519), the signer's `kid`, the record's own content type from the
+list above, and an empty unprotected header, and the ML-DSA-87 half
+carries the same content type. The signature is Ed25519 {{RFC8032}}
+over the COSE `Sig_structure`
 `["Signature1", protected, h'', payload]`.
 
 ## How a signed object is presented {#presentation}
@@ -2775,7 +2808,11 @@ identifiers are not an interoperability surface.
 
 ## Finding codes
 
-The identifiers are listed in Appendix B. They are for
+The identifiers of the core algorithm are listed in Appendix B. The
+erasure findings and warnings are listed in {{erasure-audit}}, the
+dispute finding codes in {{recipient-retention}}, and the refusals of
+the dispute records and the sealed disclosure in {{dispute-records}}
+and {{sealed-refusals}}. They are for
 diagnostic output. They are not an
 interoperability surface. A finding object that can be carried on
 the wire is outside the scope of this document and may be defined
@@ -2885,6 +2922,707 @@ list, not an absent one. The empty list alone is
 was made or that the log is empty. The same empty list beside a
 tier-2 pair does not raise that warning; the pair is
 `witness-inclusion-invalid` when it fails (`MUST-T11-19`).
+
+# Erasure Record {#erasure-record}
+
+An erasure record states that its signer destroyed named claims of
+named receipts. A check that would have read such a claim can then
+say that it could not be done, rather than that it was not done.
+There is no query. A sender hands the record over.
+
+## Envelope and claims {#erasure-claims}
+
+The record MUST be a hybrid object: a COSE_Sign1 of {{cose-profile}}
+and an ML-DSA-87 COSE_Sign1 over the same payload, bound to it as
+{{CEDULON-PQ}} states. The classic half is the Ed25519 (alg -19)
+COSE_Sign1 that {{cose-profile}} defines for these records, since
+{{CEDULON-PQ}} defines it only for receipts and checkpoints. It is
+presented as the hybrid wrapper of {{CEDULON-PQ}},
+`{ hybrid: 1, receipt, pqCoseHex }`, whose `receipt` carries
+`claims`, `coseHex`, `publicKeyPem`, `encoding` (`"cose"`) and
+`signature`, and no other member. Both halves MUST carry the content
+type `application/cedulon-erasure-record`.
+
+The payload MUST be one deterministic CBOR map with exactly these
+five labels:
+
+| Claim | Label | Content |
+|---|---|---|
+| `receiptHashes` | -70901 | 1 to 256 receipt hashes, 64 lowercase hex, sorted, no repeats |
+| `claims` | -70902 | One row `[receiptHash, [claim names]]` per receipt hash, sorted by hash; 1 to 32 names per row, sorted, no repeats |
+| `erasedAtMs` | -70903 | Non-negative safe integer, milliseconds |
+| `basis` | -70904 | `retention-ended` or `subject-request` |
+| `signer` | -70905 | Thumbprint of the signing key |
+{: title="Erasure record claims"}
+
+A thumbprint is the SHA-256, as 64 lowercase hex, of the key's
+SubjectPublicKeyInfo DER. A claim name MUST be one of `payer`,
+`payee`, `amount`, `currency` and `x402PaymentRef`. The presented
+`claims` MUST equal the signed ones.
+
+## Signature and verification {#erasure-verification}
+
+The signer MUST be a key the verifier pins as an issuer root
+({{issuer-root}}). The key the record carries MUST NOT be the trust
+decision. A verifier:
+
+1. Reads the wrapper and its `receipt` once, as own data members. A
+   missing `hybrid`, a member of the wrong type, an accessor, a
+   non-enumerable or inherited member, or any other member is
+   `erasure-shape`, and a getter is not called.
+2. Refuses a classic `coseHex` longer than 131072 characters as
+   `cbor-too-large` before it is decoded. A content type other than
+   the one above on the classic half is `erasure-shape`.
+3. Decodes the payload. A wrong label set, a wrong type, an unsorted
+   or repeated entry, an empty list, a name outside the five above,
+   or a bound exceeded is `erasure-shape`.
+4. Verifies the classic half under each pinned issuer root in turn.
+   When none verifies it, the record is `unpinned-signer`. That name
+   covers a key outside the pins and a signature that no pin
+   verifies.
+5. Compares `signer` with the thumbprint of the pin that verified.
+   A difference is `signer-mismatch`.
+6. Verifies both halves under the caller's hybrid policy, as
+   {{CEDULON-PQ}} states. An absent or empty `pqCoseHex` is
+   `pq-signature-missing`. This step runs only after steps 4 and 5
+   pass.
+
+A verifier MUST NOT throw on a presented record. A failure it does
+not otherwise name is `erasure-shape`.
+
+The record's own refusals are `erasure-shape`, `unpinned-signer`,
+`signer-mismatch` and `pq-signature-missing`. The hybrid layer of
+step 6 adds the refusals of {{CEDULON-PQ}}, passed on by code:
+`hybrid-policy-invalid`, `pq-unsupported-runtime`,
+`pq-suite-mismatch` (including a content type other than the one
+above on the ML-DSA-87 half), `pq-signature-bad`,
+`issuer-key-mismatch` and `classic-signature-bad`. A decoder bound
+is `cbor-too-large`.
+
+## What may be erased {#erasure-scope}
+
+`payer` and `payee` MAY be erased at any time. `amount`, `currency`
+and `x402PaymentRef` MAY be erased only when `erasedAtMs` is at or
+after the signed `retentionUntilMs` of a verified checkpoint whose
+signed window contains the receipt's signed `timestampMs`.
+
+The decision uses trusted time: the auditor's own clock, or a
+verified block time. It MUST NOT be taken from the presented package.
+A financial erasure is allowed only when that time is at or after
+the signed `retentionUntilMs`. Overlapping verified checkpoint windows
+that hold one receipt and sign different retention times are
+ambiguous.
+
+## Findings and warnings {#erasure-audit}
+
+An audit that is given erasure records reports the following.
+
+- `erasure-record-invalid` (finding): a presented record failed
+  verification. The refusal name is in the detail, and the record
+  is not dropped. The same finding covers an `erasedAtMs` later than
+  the auditor's clock plus five minutes, an `erasedAtMs` earlier than
+  the receipt's `timestampMs`, and a `retention-ended` basis before
+  the signed `retentionUntilMs`, with no signed retention, or with an
+  ambiguous one. Each failing copy of a repeated record is its own
+  finding. This finding takes precedence: a record that is
+  `erasure-record-invalid` for its `erasedAtMs` against a receipt's
+  `timestampMs` or for its `retention-ended` basis makes no
+  `erasure-of-financial-claim` finding, so an early `retention-ended`
+  that erases `amount` is `erasure-record-invalid` and not
+  `erasure-of-financial-claim`.
+- `erasure-of-financial-claim` (finding): `amount`, `currency` or
+  `x402PaymentRef` was erased before the signed retention ended, with
+  no signed retention, with an ambiguous one, or with no trusted time
+  (detail `no trusted time`), including when the claim is still
+  disclosed. The five-minute skew is not part of that comparison.
+- `window-coverage` (finding): verified checkpoint windows that hold
+  one receipt sign different retention times.
+- `presented-object-malformed` (finding): one presented record
+  verifies twice in one audit with two different sets of signed
+  values; the erasure review stops there.
+- `claim-erased` (warning): it replaces a `disclosure-absent` that an
+  existing check produced for that receipt and claim, when a verified
+  record names the receipt, the claim and the basis. An aborted
+  receipt whose hidden `amount` or `currency` was erased at or after
+  retention warns `claim-erased` for `totals`. When the only erasure
+  that covers a `disclosure-absent` is refused as
+  `erasure-of-financial-claim`, that finding takes its place.
+- `erasure-record-unmatched` (warning): a verified record names a
+  receipt the audit did not verify.
+
+A warning leaves the guarantee conditional. A report with either
+warning MUST NOT read as balanced and unconditional.
+
+Two verified records for the same receipt and claim report the
+lexicographically earlier `basis`, then the earlier `erasedAtMs`. A
+repeated identical record that verifies changes nothing. Each record
+is verified once per audit. Chain, count and checkpoint checks still
+run on the signed digests, and reconciliation still matches on
+`x402PaymentRef` and `amount` when `payer` and `payee` are erased.
+
+The erasure policy comes from the caller. On a hybrid audit it is the
+policy argument; an `erasurePolicy` member of the input is
+`presented-object-malformed` with detail `erasure-policy-not-input`.
+On a classic audit, records require a hybrid policy instance of
+{{CEDULON-PQ}}. A missing or other policy is
+`presented-object-malformed` with detail `erasure-policy-invalid` when
+records are present, and is ignored when they are not. An empty list
+needs no policy. More than 256 records, or more than 4096 receipts in
+a window, is refused as `audit-too-large` before an index is read.
+
+# Dispute Records {#dispute-records}
+
+A disclosure stays what the blinded receipt made it: a selected
+claim, not a copy of the receipt. Three records decide who may
+receive which claim in a dispute, and record that decision. A dispute
+opening names the dispute, its receipts, its parties, the claims
+requested and the checks the dispute runs. A disclosure record
+answers one opening for one recipient. A recipient retention
+statement says what the recipient keeps. There is no query. A sender
+hands the records to a recipient. {{sealed-disclosure}} encrypts the
+disclosed claims.
+
+In all three records a thumbprint is the SHA-256, as 64 lowercase
+hex, of the key's SubjectPublicKeyInfo DER, and a receipt hash is 64
+lowercase hex. A list holds at most 256 entries, sorted and without
+repeats. A row is `[receiptHash, [claim names]]`, with one row per
+receipt hash, sorted by hash, and at most 32 claim names, sorted and
+without repeats. A claim name starts with an ASCII letter, holds only
+ASCII letters and ASCII digits (`[A-Za-z][A-Za-z0-9]*`), and is at
+most 64 characters. A `disputeId` is
+well-formed text of 1 to 256 UTF-16 code units with no control
+character. Each payload MUST be one deterministic CBOR map with
+exactly its own labels, and the claims a caller presents MUST equal
+the signed ones.
+
+A check name MUST be an own row of the reference implementation's
+control-field table. The table has 39 rows. These read business
+claims:
+
+| Check | Business claims it reads |
+|---|---|
+| `totals` | `amount`, `currency` |
+| `manifest-terms` | `amount`, `currency`, `payee` |
+| `ref-sieve` | `x402PaymentRef` |
+| `boundary` | `amount`, `currency`, `x402PaymentRef` |
+| `duplicate-ref` | `x402PaymentRef` |
+| `duplicate-nonce` | `x402PaymentRef` |
+| `step-8-match` | `amount`, `currency`, `x402PaymentRef` |
+| `step-8-completeness` | `x402PaymentRef` |
+| `repeated-ref` | `amount`, `currency`, `x402PaymentRef` |
+| `beneficiary` | `payee` |
+| `countersign` | `payee` |
+| `receipt-payload` | `amount`, `currency`, `payee`, `payer`, `x402PaymentRef` |
+{: title="Checks that read business claims"}
+
+The other 27 rows read none: `chain`, `window`, `count`,
+`checkpoint-head`, `checkpoint-chain`, `equivocation`,
+`manifest-cover`, `manifest-pin`, `manifest-body`, `hash-grammar`,
+`counterparty-unbound`, `delivery`, `aborted`, `extract-rows`,
+`extract-signature`, `extract-scope`, `issuer-pin`,
+`retention-audience`, `checkpoint-time-anchor`,
+`extract-time-anchor`, `witness`, `decision-match`,
+`decision-expects-row`, `decision-duplicate-ref`,
+`decision-aggregate`, `decision-chain` and `decision-window`.
+`__proto__`, `constructor` and `toString` are not rows.
+`step-8-completeness` reads `x402PaymentRef` only: the amount and
+currency of that check are the reconciliation row, not the receipt.
+The structural claims `policyHash`, `manifestHash`,
+`noManifest`, `timestampMs`, `nonce`, `prevReceiptHash` and `outcome`
+MUST NOT be disclosed.
+
+## Dispute opening {#dispute-opening}
+
+The opening MUST be a COSE_Sign1 of {{cose-profile}}, signed with
+Ed25519 only, whose content type is
+`application/cedulon-dispute-opening`.
+
+| Claim | Label | Content |
+|---|---|---|
+| `disputeId` | -70601 | The dispute |
+| `receiptHashes` | -70602 | At least one receipt hash |
+| `opener` | -70603 | Thumbprint of the signing key |
+| `parties` | -70604 | Thumbprints the opening names; may be empty |
+| `claims` | -70605 | One row per receipt hash: the claims requested |
+| `checks` | -70606 | Check names the dispute runs |
+{: title="Dispute opening claims"}
+
+The signer MUST be a key the verifier pins ({{trust-roots}}): the
+issuer root, then the payee root, then a pinned arbiter key, in that
+order. The key the opening carries MUST NOT be the trust decision.
+A verifier of the opening refuses:
+
+- an opening or retention hex longer than twice the CBOR byte cap,
+  before the hex is scanned, as `cbor-too-large`;
+- a `disputeId` that is absent, not text, or empty as
+  `missing-dispute-id`;
+- a signature that no pin verifies as `unpinned-signer`;
+- an `opener` that is not the thumbprint of the pin that verified as
+  `opener-mismatch`;
+- a receipt hash the verifier does not hold as `receipt-unheld`;
+- a check name that is not a row of the table as `unknown-check`,
+  without reading the object's prototype;
+- any other shape fault, including a list that is not an array of
+  text, an unsorted or repeated entry, a wrong content type, and a
+  payload that decodes and is not a map, as `dispute-shape`, without
+  throwing.
+
+A refusal of the hex, CBOR or COSE_Sign1 decoder of {{refusals}} on
+the opening's bytes is not folded into `dispute-shape`: it keeps its
+name, as it does for the recipient retention statement
+({{recipient-retention}}).
+A `coseHex` of `"a"` is `hex-odd`, and one of `"a0"` is
+`cbor-not-array`.
+
+The opening verifier also returns two names the record family adds
+for a malformed value: `malformed-receipt-hash` for a receipt hash or
+row hash that is not 64 lowercase hex, and `malformed-thumbprint` for
+an `opener` or party that is not a thumbprint. Inside a dispute
+({{disclosure-record}}) each refusal of the opening is reported as
+`opening-unverified`.
+
+## Disclosure record {#disclosure-record}
+
+The disclosure record MUST be a hybrid object, Ed25519 and ML-DSA-87
+bound as {{CEDULON-PQ}} states, with the classic half that
+{{cose-profile}} defines for these records (alg -19), presented as
+the hybrid wrapper
+`{ hybrid: 1, receipt, pqCoseHex }`. Both halves MUST carry the
+content type `application/cedulon-disclosure-record`. The verifier
+takes the pair from the caller's hybrid policy by the key identifiers
+of the two halves; the dispute pins and the carried key do not choose
+it.
+
+| Claim | Label | Content |
+|---|---|---|
+| `disputeId` | -70701 | The dispute this record answers |
+| `recipient` | -70702 | Thumbprint of the recipient key |
+| `receiptHashes` | -70703 | The receipts whose claims are disclosed |
+| `claims` | -70704 | One row per receipt hash: the claims disclosed |
+| `createdMs` | -70705 | When the record was made, a non-negative safe integer of milliseconds |
+| `retentionUntilMs` | -70706 | Until when the recipient may keep it, a non-negative safe integer of milliseconds |
+| `openingHash` | -70707 | SHA-256 of the opening COSE_Sign1 octets |
+{: title="Disclosure record claims"}
+
+A verifier of a dispute reads the disclosure, the opening, the
+policy, the pins, the held receipt hashes and the retention statement
+once each, and MUST NOT throw. It:
+
+1. Refuses an input that is not an object, a wrapper without
+   `hybrid` = 1, an absent or non-text `pqCoseHex`, an accessor, or a
+   wrong member as `dispute-shape`.
+2. Verifies both halves under the caller's policy, as {{CEDULON-PQ}}
+   states, and passes the hybrid layer's code on: a policy not built
+   for it is `hybrid-policy-invalid`, a key pair the policy does not
+   pin is `issuer-key-mismatch`, an empty `pqCoseHex` is
+   `pq-signature-missing`, and a profile, decoding or claim-shape
+   fault of the record, including presented claims that differ from
+   the signed ones, is `pq-suite-mismatch`.
+3. Refuses an empty `disputeId` as `missing-dispute-id`.
+4. Verifies the opening under the same pins and the same held
+   receipts, and checks that `openingHash` is its hash. Any failure
+   is `opening-unverified`.
+5. Refuses a `disputeId` that is not the opening's as
+   `dispute-id-mismatch`, and a recipient that is not one of the
+   opening's parties, the opener, or a pinned arbiter as
+   `recipient-not-party`.
+6. For each row, refuses a receipt hash that is not in the opening
+   or not held as `receipt-unheld`. An empty claim list is still a
+   row and does not skip that test. Then it refuses a structural
+   claim as `structural-claim`, including when a check reads it, a
+   claim the opening did not request for that receipt as
+   `claim-not-requested`, and a claim none of the opening's checks
+   reads as `claim-outside-check`. The first of those three that
+   applies is the refusal.
+
+The hybrid layer can also pass on `pq-unsupported-runtime`,
+`pq-signature-bad` (including a throw inside that layer) and
+`classic-signature-bad`.
+
+## Recipient retention statement {#recipient-retention}
+
+The recipient SHOULD state what it keeps. The statement MUST be a
+COSE_Sign1 of {{cose-profile}}, signed with Ed25519 only by the
+recipient key, whose content type is
+`application/cedulon-recipient-retention`.
+
+| Claim | Label | Content |
+|---|---|---|
+| `thumbprint` | -70801 | Thumbprint of the recipient key |
+| `disputeId` | -70802 | The dispute |
+| `claims` | -70803 | Claim names received |
+| `retentionUntilMs` | -70804 | Until when the recipient keeps them, a non-negative safe integer of milliseconds |
+| `checks` | -70805 | The checks those claims were needed for |
+| `disclosureHash` | -70806 | SHA-256 of the disclosure record's classic COSE_Sign1 octets |
+{: title="Recipient retention statement claims"}
+
+The verifier binds the statement to the disclosure record it already
+verified, to those bytes and claims, and MUST NOT read the disclosure
+again. It refuses:
+
+- a `disclosureHash` that is not the hash of that record as
+  `retention-record-hash`;
+- a `disputeId` that is absent, empty, or not the record's as
+  `retention-dispute-mismatch`;
+- a `thumbprint` that is not the record's `recipient`, or not the
+  thumbprint of the key that signed, as
+  `retention-thumbprint-mismatch`;
+- a signature that does not verify as `retention-signature`;
+- a `retentionUntilMs` later than the record's as
+  `retention-until-exceeded` (an earlier instant is not that
+  refusal);
+- a claim the record did not disclose as
+  `retention-claim-undisclosed`;
+- a check the opening does not name as `retention-check-not-opened`,
+  after every other check;
+- a shape fault, or a throw during verification, as `dispute-shape`.
+
+The claims a statement may list are the claims the opening's checks
+read, not the checks the statement names. A statement that lists a
+claim none of the opening's checks reads is the finding
+`recipient-claims-exceed-check`, and the guarantee for it is
+unconditional. That finding is the result also when the claim is
+undisclosed or the retention is later than the record's. A dispute
+handed over without a statement is the warning
+`recipient-retention-unstated`: the result is accepted and the
+guarantee is conditional. These two names are finding codes. The
+refusal names above are not.
+
+On the statement's bytes, a check name outside the table is
+`unknown-check`, a thumbprint that is not a thumbprint is
+`malformed-thumbprint`, an oversized hex is `cbor-too-large`, and a
+decoder refusal of {{refusals}} keeps its name.
+
+# Sealed Disclosure {#sealed-disclosure}
+
+A sealed disclosure encrypts what a disclosure record
+({{disclosure-record}}) authorizes: one sealed object per receipt the
+record lists, to that record's recipient. The record decides who may
+receive which claim. The sealed object hides the values. There is no
+query. A sender hands the sealed objects over with the record.
+
+The encryption is HPKE {{RFC9180}} Base mode, with an empty `info`
+and no `psk_id`, in one suite: the KEM MLKEM1024-P384 (0x0051), the
+KDF HKDF-SHA384 (0x0002) and the AEAD AES-256-GCM (0x0002), the suite
+of {{I-D.ietf-hpke-pq}} Appendix A.6. No other suite is accepted. The
+KEM public key and `ek` are 1665 octets. The private key the opener
+holds is the 32-octet seed. A runtime that does not provide the suite
+returns `pq-unsupported-runtime`.
+
+HPKE Base mode does not authenticate the sender. Three rules close
+that: the content is a presentation the issuer signed, the
+recipient's KEM key is bound to the recipient's pinned key pair
+({{kem-key-statement}}), and the envelope is signed by the pair that
+verified the disclosure record.
+
+## Envelope {#sealed-envelope}
+
+The sealed object MUST be a hybrid COSE_Sign1, content type
+`application/cedulon-sealed-disclosure`, whose payload is one
+COSE_Encrypt0. Its Ed25519 and ML-DSA-87 halves, bound as
+{{CEDULON-PQ}} states, MUST both verify under the pair that verified
+the disclosure record. A matching classic thumbprint is not enough:
+both halves are compared.
+
+The COSE_Encrypt0 is the integrated encryption of
+{{I-D.ietf-cose-hpke}} Section 3.2: an untagged array of the protected
+header as a bstr, the unprotected header, and the ciphertext, which
+is carried in the structure.
+
+- The protected header holds exactly `alg` (1) = -65601, `kid` (4),
+  `kemStatementHash` (-71001) and `receiptHash` (-71002). `kid` is the
+  UTF-8 octets of the record's `recipient`. `kemStatementHash` is the
+  SHA-256 of the classic COSE_Sign1 octets of the recipient's KEM key
+  statement, taken after both halves of the statement verify.
+  `receiptHash` is the hash of the one receipt inside, as 32 octets.
+- The unprotected header holds exactly `ek` (-4), the encapsulated
+  key.
+- `external_aad` is `disclosureRecordHash`: the SHA-256 of the
+  classic COSE_Sign1 octets of the disclosure record, as 32 octets,
+  taken after both halves of the record verify. The HPKE `aad` is the
+  Enc_structure `["Encrypt0", protected, external_aad]` {{RFC9052}}.
+  An object moved under another record does not open.
+
+A hash that a record carries as lowercase hex is carried here as the
+32 octets it encodes, and compared as octets. Every CBOR item is in
+the deterministic encoding of {{cose-profile}}; the outer array and
+the protected-header bstr are checked separately.
+
+## Sealed plaintext {#sealed-plaintext}
+
+The plaintext MUST be a deterministic CBOR map of exactly two labels.
+-71011 holds `[presentation, pqHalf]`: the SD-CWT presentation of the
+issued blinded receipt, with the disclosures for the authorized
+claims that are redacted and a Key Binding Token whose `aud` is the
+recipient, and the octets of that receipt's ML-DSA-87 half. -71012 is
+`pad`, a bstr of zero octets of the smallest length that makes the
+whole plaintext a multiple of 1024 octets. A padded plaintext is at
+most 14336 octets.
+
+The business claims the recipient sees, in the clear and disclosed,
+counted as a list, MUST equal the record's authorized row for that
+receipt. The structural claims of {{disclosure-record}} are left out
+of that comparison. The sender checks it before sealing, and the
+recipient checks it again after opening.
+
+A record lists at most 256 receipts. Across the objects presented for
+one record there is exactly one object per listed receipt, matched by
+the protected `receiptHash`, not by order. When more than one object
+is refused, the refusal returned is that of the first refused object
+in the order presented, at the earliest stage.
+
+## SD-CWT presentation {#sd-cwt-presentation}
+
+The presentation in a sealed plaintext is an SD-CWT presentation
+{{I-D.ietf-spice-sd-cwt}} of a blinded receipt. It has its own
+profile, used only inside a sealed plaintext: the content-type list
+and the empty unprotected header of {{cose-profile}} do not apply to
+its two COSE_Sign1 structures, and this section applies instead.
+
+- The presentation is the Key Binding Token, a COSE_Sign1 signed by
+  the holder the issuer bound. Its protected header carries `1` (alg)
+  = -19, `3` (content type) = `application/kb+cwt`, `4` (kid) of the
+  holder's key, `16` (typ) = 294, and `13` (kcwt), the issued receipt
+  as a four-element COSE_Sign1 array. Its own unprotected header is
+  the empty map; a token with any other unprotected header does not
+  verify (`kbt-cnf`).
+- The issued receipt is a COSE_Sign1 signed by the issuer. Its
+  protected header carries `1` (alg) = -19, `3` (content type) =
+  `application/cedulon-receipt+sd-cwt`, `4` (kid) of the issuer's
+  key, `16` (typ) = 293, and `170` (sd_alg) = -16 (SHA-256).
+- The issued receipt's unprotected header is the empty map when no
+  disclosure is presented. When disclosures are present, it carries
+  `17` (`sd_claims`), the array of disclosures as byte strings. An
+  `sd_claims` that is present and empty is `sd-claims-empty`. This is
+  the one exception to the empty unprotected header of
+  {{cose-profile}}. The issuer's signature does not cover that header:
+  the verifier checks the signature, and computes the receipt hash,
+  over the issued COSE_Sign1 with an empty unprotected header, and
+  each disclosure MUST match a salted digest the issuer signed
+  (`disclosure-digest-mismatch`).
+
+The payload of the Key Binding Token MUST be a CBOR map. After the
+issued receipt verifies, a verifier checks that payload in this
+order:
+
+1. A payload that does not decode as a CBOR map, or a map that
+   carries `iss` (1) or `sub` (2), is `kbt-claims`.
+2. An `aud` (3) that is absent or is not the recipient is `kbt-aud`.
+3. The map MUST carry exactly one of `iat` (6) and `cti` (7). Both
+   present, or neither, is `kbt-time`, and so is an `iat` that is not
+   a non-negative safe integer or a `cti` that is not a byte string.
+   A valid `cti` without `iat` verifies, and so does a valid `iat`
+   without `cti`.
+
+The holder's signature on the token is checked after these
+(`kbt-cnf`).
+
+## Opening {#sealed-opening}
+
+An opener takes the record's verified facts, the policy the record
+verified under, the policy that pins the receipts' issuer, the hash
+of the recipient's KEM key statement, and the 32-octet private key.
+For each object it:
+
+1. Verifies the outer hybrid COSE_Sign1 under the record's pair, for
+   every object before any value comparison. An absent or empty
+   ML-DSA-87 half is `pq-signature-missing`, a runtime without the
+   suite is `pq-unsupported-runtime`, and any other failure, including
+   another pair, is `disclosure-envelope-unsigned`.
+2. Decodes the COSE_Encrypt0. A shape or encoding fault is
+   `disclosure-encoding`. An object over 65536 octets, a ciphertext
+   over 14352 octets, or an octet length past the decoder bound is
+   `disclosure-too-large`.
+3. Names an absent or malformed `kid` (including an empty protected
+   header), `kemStatementHash`, `receiptHash` or `ek` under its own
+   refusal, then any other header fault as `disclosure-header`, then
+   an `alg` that is absent or not an integer as `disclosure-header`
+   and any other `alg` as `disclosure-alg`.
+4. Compares `kid`, `kemStatementHash` and `receiptHash` with the
+   caller's values, then opens. A failed open is
+   `disclosure-open-failed`.
+5. Decodes the plaintext (`disclosure-padding`, `disclosure-encoding`,
+   `pq-signature-missing`), verifies the presentation under the issuer
+   pin, and compares the claims with the authorized row.
+
+## Refusals {#sealed-refusals}
+
+A refusal is a code and a detail. The detail is for people and is
+not parsed. Sealing and opening return one of these codes, and do not
+throw it:
+
+| Code | What it names |
+|---|---|
+| `disclosure-encoding` | Not the deterministic CBOR this profile writes, or not its shape; also a status window wider than its default |
+| `disclosure-kid` | `kid` absent, malformed, or not the recipient |
+| `disclosure-statement-hash` | `kemStatementHash` absent, malformed, or not the statement |
+| `disclosure-receipt-set` | A header `receiptHash`, or the objects against the record's receipts |
+| `disclosure-ek` | `ek` absent, not a bstr, or not 1665 octets |
+| `disclosure-header` | A header label outside the allowed set, in the wrong bucket, or of the wrong type |
+| `disclosure-alg` | `alg` other than -65601 |
+| `disclosure-open-failed` | HPKE open failed, or the private key is not the 32-octet seed |
+| `disclosure-too-large` | A size bound of {{sealed-opening}} or {{sealed-plaintext}} |
+| `disclosure-padding` | The pad is not the smallest, not all zero, the total is not a multiple of 1024, or a key is missing or extra |
+| `pq-signature-missing` | An ML-DSA-87 half is missing or empty |
+| `kem-key-length` | The KEM public key is not 1665 octets, or `kemSuite` is not 0x0051 |
+| `pq-unsupported-runtime` | The runtime does not have the suite, or has no ML-DSA-87 |
+| `kem-key-unpinned` | The statement verifies under none of the caller's pinned pairs |
+| `disclosure-thumbprint` | The verifying key, `thumbprint`, and `recipient` are not all equal |
+| `kem-key-expired` | now > `notAfterMs` |
+| `kem-key-dispute` | The statement names another `disputeId` or another opening |
+| `kem-key-destroy-passed` | now >= `destroyByMs` |
+| `kem-key-destroy-late` | `destroyByMs` is later than a retention it must not outlive |
+| `disclosure-retention-unstated` | The sender holds no recipient retention statement; sealing is refused |
+| `kem-key-status-missing` | No status for this key and pair |
+| `kem-key-status-stale` | `checkedAtMs` is older than now minus the maximum age |
+| `kem-key-status-future` | `checkedAtMs` is later than now plus the skew |
+| `kem-key-revoked` | The key is revoked, by a status presented now or by a revocation the history holds |
+| `kem-key-status-unsigned` | The status does not verify under the statement's pair |
+| `kem-key-pop-failed` | The proof-of-possession MAC or its bound hashes do not verify, or no proof has passed for this key and pair |
+| `kem-key-pop-unsigned` | The proof-of-possession answer does not verify under the statement's pair |
+| `kem-key-pop-replayed` | The challenge was never issued, is already used, or is expired |
+| `kem-key-reused` | The KEM key is already bound to another (`disputeId`, `openingHash`) |
+| `kem-key-statement-conflict` | A second statement, or a second signing identity, for a KEM key already seen |
+| `dispute-id-ambiguous` | A `disputeId` already sealed under another `openingHash` |
+| `kem-key-sign-failed` | A signer failed while signing a statement, a status, or an answer |
+| `disclosure-clear-claim-unauthorized` | A claim is in the clear and the record's row does not authorize it |
+| `disclosure-claim-set` | A claim is missing, extra, or repeated against the authorized row, counted as a list, including a repeated disclosure |
+| `disclosure-envelope-unsigned` | The outer hybrid COSE_Sign1 is missing, fails, or is signed by a pair other than the record's; also a failure of the sender's signer on it |
+{: title="Sealed disclosure refusals"}
+
+When the presentation reader or the presentation's hybrid envelope
+refuses, sealing and opening return the cause as the code, not the
+wrapper's `pq-suite-mismatch`:
+
+| Cause passed on | Where it comes from |
+|---|---|
+| `missing-kbt` | The bytes are not a presentation, or the Key Binding Token is missing |
+| `kbt-aud` | The audience is missing or is not the recipient |
+| `kbt-claims` | The Key Binding Token's payload is not a CBOR map, or it carries `iss` (1) or `sub` (2) ({{sd-cwt-presentation}}) |
+| `kbt-time` | The Key Binding Token does not carry exactly one of `iat` (6) and `cti` (7), or its `iat` is not a non-negative safe integer, or its `cti` is not a byte string ({{sd-cwt-presentation}}) |
+| `kbt-cnf` | The Key Binding Token is not signed by the holder the issuer bound |
+| `issuer-signature` | The issued credential does not verify under the issuer pin |
+| `sd-claims-empty` | The disclosure array is present and empty |
+| `disclosure-digest-mismatch` | A disclosure does not match a salted digest the issuer signed |
+| `disclosure-structural` | A disclosure names a claim that is not redactable, or one that is also in the clear |
+| `hybrid-policy-invalid` | The receipt policy is not a pinned hybrid policy |
+| `pq-unsupported-runtime` | The runtime has no ML-DSA-87 |
+| `pq-signature-missing` | The presentation has no ML-DSA-87 half |
+| `pq-suite-mismatch` | The presentation's envelope is not the hybrid receipt profile |
+| `pq-signature-bad` | The presentation's ML-DSA-87 signature does not verify |
+| `issuer-key-mismatch` | The presentation's key identifiers match no pinned pair |
+| `classic-signature-bad` | The presentation's Ed25519 signature does not verify |
+{: title="Causes passed on from the presentation"}
+
+`pq-signature-missing` and `pq-unsupported-runtime` are in both
+tables, so the two tables hold 49 names. A repeated disclosure, which
+the presentation reader names `duplicate-disclosure`, is returned as
+`disclosure-claim-set`.
+
+A verifier that checks a dispute together with its sealed objects
+returns the report of {{dispute-records}} for the same input. When
+that report fails, nothing is opened. Otherwise the result carries the
+first refusal of the options, the KEM key statement, or the sealed
+objects. A missing recipient retention statement leaves the report
+conditional, with the warning `recipient-retention-unstated`, and
+opening continues.
+
+## KEM key statement {#kem-key-statement}
+
+A KEM key statement MUST be a hybrid COSE_Sign1, content type
+`application/cedulon-kem-key`, signed by the party's own pinned key
+pair. The payload is one deterministic CBOR map of exactly seven
+labels: `thumbprint` (-71021, tstr), `kemSuite` (-71022, uint 0x0051),
+`kemPublicKey` (-71023, bstr of 1665 octets), `disputeId` (-71024,
+tstr), `openingHash` (-71025, bstr of 32 octets), `notAfterMs`
+(-71026, uint) and `destroyByMs` (-71027, uint). One KEM key serves
+one dispute, the pair (`disputeId`, `openingHash`).
+
+A verifier refuses a statement with no ML-DSA-87 half as
+`pq-signature-missing`, and one that verifies under none of the
+caller's pinned pairs as `kem-key-unpinned`. A key carried only
+inside the statement is not a pin. Then a wrong key length or suite
+is `kem-key-length`. The thumbprint of the verifying key,
+`thumbprint` and the record's `recipient` MUST be equal
+(`disclosure-thumbprint`). The statement is expired when now is
+greater than `notAfterMs` (`kem-key-expired`). Another dispute or
+opening is `kem-key-dispute`. Now at or after `destroyByMs` is
+`kem-key-destroy-passed`. The sender MUST hold a recipient retention
+statement for the record (`disclosure-retention-unstated`), and
+`destroyByMs` MUST NOT be later than the record's or that statement's
+`retentionUntilMs` (`kem-key-destroy-late`).
+
+The sender keeps one history for all parties, keyed by the SHA-256 of
+the KEM public key. Sealing a record checks and writes it in one
+atomic transaction (`commitSeal`) per receipt the record lists, in
+the record's order, before that receipt is encrypted and signed. A
+refused `commitSeal` call writes nothing. A successful call may also
+leave the history unchanged when the same bindings already exist. A later refusal does
+not undo a transaction that has committed: when a later receipt, or
+the encryption or signing of the same receipt, is refused, sealing
+returns the refusal and no sealed object, and the history keeps what
+the earlier transactions wrote. A
+revocation the history holds is `kem-key-revoked`. Then another
+dispute for the same key is `kem-key-reused`. Another statement
+hash, or another signing identity (both keys of the pair), for a key
+already seen is `kem-key-statement-conflict`. Then another opening of
+a `disputeId` already sealed is `dispute-id-ambiguous`. The same
+values again are allowed. The recipient generates a fresh KEM key per
+dispute and keeps its own history.
+
+## KEM key status {#kem-key-status}
+
+A KEM key status MUST be a hybrid COSE_Sign1 by the statement's pair,
+content type `application/cedulon-kem-key-status`. The payload holds
+`kemKeyHash` (-71031, the SHA-256 of the KEM public key, 32 octets),
+`status` (-71032, 0 for valid and 1 for revoked) and `checkedAtMs`
+(-71033, uint). A revocation covers every statement that names the
+key. A revoked key stays revoked; a later valid status does not undo
+it.
+
+A missing status, or one for another key, is
+`kem-key-status-missing`. One with no ML-DSA-87 half is
+`pq-signature-missing`. One that does not verify under the
+statement's pair is `kem-key-status-unsigned`. A revoked status is
+recorded and refused as `kem-key-revoked`, whatever its time. A
+status is accepted only when now - maximum age <= `checkedAtMs` <=
+now + skew: older is `kem-key-status-stale`, later is
+`kem-key-status-future`. The defaults are 300000 ms and 60000 ms. A
+caller may shorten either; a wider value is `disclosure-encoding`.
+The seal transaction reads now once and applies the window,
+`notAfterMs` and `destroyByMs` again.
+
+## Proof of possession {#kem-key-pop}
+
+Before the first seal to a KEM key, the sender encapsulates to it and
+sends the encapsulated key `enc` with a fresh 32-octet challenge that
+expires 300000 ms after the sender records it. The party
+decapsulates, derives a 48-octet confirmation key with HKDF-SHA384
+(empty salt, info "cedulon kem key confirmation"), and returns an
+HMAC-SHA-384 over the deterministic CBOR array
+
+`["cedulon kem key confirmation v1", senderThumbprint, recipientThumbprint, enc, challenge, statementHash, openingHash]`
+
+in a hybrid COSE_Sign1 by its pair, content type
+`application/cedulon-kem-key-pop`. The payload holds `challenge`
+(-71041), `statementHash` (-71042), `openingHash` (-71043), each 32
+octets, and `mac` (-71044, 48 octets). The party answers only for a
+statement verified under its own pin and for a key its history holds
+under that dispute: another pair is `kem-key-reused`, and a key it
+does not hold is `kem-key-pop-failed`.
+
+The sender refuses a challenge it never issued as
+`kem-key-pop-replayed`. Then an answer with no ML-DSA-87 half is
+`pq-signature-missing`, and one not signed by the statement's pair,
+or for a challenge issued to another pair, is `kem-key-pop-unsigned`.
+Thumbprints that are not all equal are `disclosure-thumbprint`. Bound
+hashes or a MAC that do not verify are `kem-key-pop-failed`. A
+challenge already used, or not accepted while now < its expiry, is
+`kem-key-pop-replayed`. The sender marks the challenge used in the
+transaction that checks it. A seal requires that a proof has passed
+for that key and pair (`kem-key-pop-failed`). The proof ties
+possession to the party. It does not stop a party from sharing a key
+on purpose.
 
 # Policy Semantics {#policy-semantics}
 
@@ -3020,7 +3758,7 @@ Narrative: {{CEDULON-THREATS}}.
 | SHOULD-T4-5 | Receipts SHOULD form a hash chain (`prevReceiptHash`) so omission is detectable within one issuer stream. |
 | MAY-T4-6 | Parties MAY register the signed receipt as a SCITT statement to obtain a COSE receipt. |
 | MUST-T4-7 | A Spend Receipt MUST include `outcome` (`settled` or `aborted`). A settled receipt MUST have a non-null rail ref. Aborted receipts MUST NOT enter checkpoint totals. |
-| MUST-T4-8 | COSE_Sign1 protected headers MUST use alg -19 (Ed25519), a mandatory `kid`, and a payload-specific content type. Verifiers MUST reject a `kid` that does not match the configured issuer key. |
+| MUST-T4-8 | COSE_Sign1 protected headers MUST use alg -19 (Ed25519), a mandatory `kid`, and a payload-specific content type. Verifiers MUST reject a `kid` that does not match the configured issuer key. For a hybrid record of {{erasure-record}}, {{dispute-records}} or {{sealed-disclosure}}, this applies to the classic half, with the record's own content type from {{cose-profile}}; {{CEDULON-PQ}} defines the classic half only for the receipt and checkpoint content types. |
 | MUST-T4-9 | A verifier MUST obtain the issuer public key out of band and MUST verify Spend Receipt and epoch checkpoint signatures against that key. A key carried by the object MUST NOT be treated as the signer's identity and MUST NOT be used as a fallback where no key was obtained (`MUST-T4-11`). A verifier without such a key that is presented with any Spend Receipt or epoch checkpoint MUST report the completeness guarantee as conditional. An audit presented with neither rests on the extract alone and is not made conditional by this requirement. |
 | MUST-T4-10 | A receipt that does not verify against the pinned issuer key MUST NOT count as coverage for the settlement it names, and that settlement MUST still be reported as uncovered. Reporting the mismatch is not sufficient on its own. |
 | MUST-T4-11 | Pinned issuer keys MUST be compared by SubjectPublicKeyInfo DER encoding. A pinned key that cannot be decoded MUST be reported as a verifier configuration fault rather than as a mismatch, and where no pinned key decodes, the verifier MUST NOT fall back to the keys the objects carry. |
@@ -3033,7 +3771,7 @@ Narrative: {{CEDULON-THREATS}}.
 | MUST-T4-18 | A decoder MUST refuse a CBOR map that carries a duplicate encoded key. |
 | MUST-T4-19 | A decoder MUST impose a bound on encoded size, nesting depth, and the number of elements it will decode from an audit input, and MUST refuse an input that exceeds a bound with a named refusal rather than by exhausting memory or the stack. It SHOULD document the bounds it applies. An otherwise conforming input within the floor fixed in {{presented-form}} (65536 encoded octets, 16 levels of nesting, 4096 elements, 16384 octets in a string) MUST NOT be refused solely because of resource bounds, so that two conforming verifiers do not differ over the same input on size alone. |
 | MUST-T4-20 | A verifier that receives a JSON document as text MUST refuse a text in which any object repeats a member name, by name (`json-duplicate-key`), before parsing it. A verifier handed an object rather than text cannot apply this rule and MUST NOT report that it did. |
-| MUST-T4-21 | A decoder MUST refuse a COSE_Sign1 message whose unprotected header is not an empty map, by name (`cose-sign1-unprotected`), rather than verifying the signature and ignoring the header. |
+| MUST-T4-21 | A decoder MUST refuse a COSE_Sign1 message whose unprotected header is not an empty map, by name (`cose-sign1-unprotected`), rather than verifying the signature and ignoring the header. The one exception is the inner receipt of an SD-CWT presentation, whose unprotected header carries `sd_claims` as {{sd-cwt-presentation}} defines. |
 
 ## T5: Policy bypass via direct rail access
 
@@ -3251,6 +3989,81 @@ registry {{RFC8392}}, integer values less than -65536, and this
 document requests no assignment for them. A later Standards Track
 revision that moves them into the assigned range will request new
 labels then, without reinterpreting these.
+
+The records of {{erasure-record}}, {{dispute-records}} and
+{{sealed-disclosure}} carry eight content type strings in the COSE
+content type header parameter (label 3):
+`application/cedulon-erasure-record`,
+`application/cedulon-dispute-opening`,
+`application/cedulon-disclosure-record`,
+`application/cedulon-recipient-retention`,
+`application/cedulon-sealed-disclosure`,
+`application/cedulon-kem-key`,
+`application/cedulon-kem-key-status`, and
+`application/cedulon-kem-key-pop`. They have no `+cbor` suffix. This
+revision requests no media type registration for them. Outside a
+closed deployment they are placeholders that a later registration
+may change.
+
+Those records also use the private-use values below. Each is less
+than -65536: the claim labels and payload labels lie in the range
+the claim labels above use, the COSE_Encrypt0 header labels in the
+Private Use range of the "COSE Header Parameters" registry, and `alg`
+in the Private Use range of the "COSE Algorithms" registry
+({{RFC9052}}, {{RFC9053}}). This document requests no assignment for
+them. A registration replaces a value; it does not reinterpret it.
+
+| Value | Where | Name |
+|---|---|---|
+| -70601 | dispute opening | `disputeId` |
+| -70602 | dispute opening | `receiptHashes` |
+| -70603 | dispute opening | `opener` |
+| -70604 | dispute opening | `parties` |
+| -70605 | dispute opening | `claims` |
+| -70606 | dispute opening | `checks` |
+| -70701 | disclosure record | `disputeId` |
+| -70702 | disclosure record | `recipient` |
+| -70703 | disclosure record | `receiptHashes` |
+| -70704 | disclosure record | `claims` |
+| -70705 | disclosure record | `createdMs` |
+| -70706 | disclosure record | `retentionUntilMs` |
+| -70707 | disclosure record | `openingHash` |
+| -70801 | recipient retention statement | `thumbprint` |
+| -70802 | recipient retention statement | `disputeId` |
+| -70803 | recipient retention statement | `claims` |
+| -70804 | recipient retention statement | `retentionUntilMs` |
+| -70805 | recipient retention statement | `checks` |
+| -70806 | recipient retention statement | `disclosureHash` |
+| -70901 | erasure record | `receiptHashes` |
+| -70902 | erasure record | `claims` |
+| -70903 | erasure record | `erasedAtMs` |
+| -70904 | erasure record | `basis` |
+| -70905 | erasure record | `signer` |
+| -71001 | COSE_Encrypt0 protected header | `kemStatementHash` |
+| -71002 | COSE_Encrypt0 protected header | `receiptHash` |
+| -71011 | sealed plaintext | `presentation` |
+| -71012 | sealed plaintext | `pad` |
+| -71021 | KEM key statement | `thumbprint` |
+| -71022 | KEM key statement | `kemSuite` |
+| -71023 | KEM key statement | `kemPublicKey` |
+| -71024 | KEM key statement | `disputeId` |
+| -71025 | KEM key statement | `openingHash` |
+| -71026 | KEM key statement | `notAfterMs` |
+| -71027 | KEM key statement | `destroyByMs` |
+| -71031 | KEM key status | `kemKeyHash` |
+| -71032 | KEM key status | `status` |
+| -71033 | KEM key status | `checkedAtMs` |
+| -71041 | proof of possession | `challenge` |
+| -71042 | proof of possession | `statementHash` |
+| -71043 | proof of possession | `openingHash` |
+| -71044 | proof of possession | `mac` |
+| -65601 | COSE_Encrypt0 protected header, `alg` | HPKE MLKEM1024-P384 / HKDF-SHA384 / AES-256-GCM |
+{: title="Private-use values of the erasure, dispute and sealed records"}
+
+The unprotected header label `ek` is not a private-use value. It is
+"TBD11, assumed -4": revision 27 of {{I-D.ietf-cose-hpke}}, Section
+7.3.1, leaves the value to IANA and assumes -4. This document uses -4 and changes with that
+registration.
 
 No other IANA action is requested.
 
@@ -3534,11 +4347,14 @@ This tree has no authenticated external-rail path that would run it.
 The extract-indeterminate path is implemented.
 
 Checkpoint and witness finding codes live in {{CEDULON-CHECKPOINT}}.
-The codes of Appendix B are the core algorithm's.
+The codes of Appendix B are the core algorithm's. The erasure record,
+the dispute records and the sealed disclosure name theirs in
+{{erasure-audit}}, {{recipient-retention}} and {{sealed-refusals}}.
 
 # Changes since -08 {#changes-08}
 
-- The local Windows measurement in Implementation Status is 3444 cases, 4 skipped. The ten workspace packages are prepared at 0.23.0 as this revision is written and are not a published npm release; npm serves those nine at 0.22.1. The 0.23.0 and 0.22.1 sections of the companion repository's `docs/UPGRADING.md` list the changes.
+- The local Windows measurement in Implementation Status is 4416 cases, 4 skipped. The ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0. The 0.24.0 and 0.23.0 sections of the companion repository's `docs/UPGRADING.md` list the changes.
+- New sections specify the records of release 0.23.0 that no posted revision carries: the erasure record ({{erasure-record}}), the dispute opening, disclosure record and recipient retention statement ({{dispute-records}}), and the sealed disclosure with its KEM key statement, status and proof of possession ({{sealed-disclosure}}). Their eight content types join the closed list of COSE_Sign1 headers, and IANA Considerations lists their private-use values. This revision requests no new media type registration.
 - Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
 - In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
 
@@ -3689,7 +4505,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  3444 cases, 4 skipped with a stated reason rather than passing
+  4416 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -3717,13 +4533,13 @@ ought to announce.
 Note on distribution: the posted series {{CEDULON-DT}} is not all in
 the packages at version 0.9.0. That series itself places the extended
 `MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
-and the ten workspace packages are prepared at 0.23.0 as this
+and the ten workspace packages are prepared at 0.24.0 as this
 revision is written and are not a published npm release; npm serves
-those nine at 0.22.1. Private packages
+those ten at 0.23.0. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those ten
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: every change the 0.23.0 section of
+working tree, with one limit: every change the 0.24.0 section of
 the companion repository's `docs/UPGRADING.md` lists as new is in this
 working tree and in no published version yet. That section is the
 list. This sentence does not repeat it.
@@ -4001,7 +4817,10 @@ ae447dc74ccb0f13383f0f43f0f67f288d61a6395e95e2038e320d
 | malformed-policy-hash (and its family: malformed-acceptance-criteria-hash, malformed-manifest-hash, malformed-prev-receipt-hash, malformed-chain-head-hash, malformed-prev-checkpoint-hash, malformed-ap-two-mandate-hash) | audit fails | A hash-shaped claim does not match the 64-lowercase-hex grammar of {{receipt-labels}}; the claim is named in the code. On a receipt, text whose only defect is the spelling stays in the match set. A missing hash or a number under a usable issuer pin is still this code and covering is 0. On a checkpoint the same grammar's effect under each pin state is the generated table in {{CEDULON-CHECKPOINT}}. On a Trade Manifest the grammar is the signed payload, and it is not read when that payload does not decode or a stated publisher pin refuses the manifest. `malformed-request-hash` and `malformed-receipt-hash` name claims the audit does not read |
 | presented-object-malformed | audit fails | the audit input or its configuration could not be read; no report could be computed |
 
-The codes beginning `pq-` are defined in {{CEDULON-PQ}}.
+The codes beginning `pq-` are defined in {{CEDULON-PQ}}. This table
+does not list the names of the erasure record, the dispute records or
+the sealed disclosure: they are in {{erasure-audit}},
+{{dispute-records}}, {{recipient-retention}} and {{sealed-refusals}}.
 
 ## Refusals {#refusals}
 

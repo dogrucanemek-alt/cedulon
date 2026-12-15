@@ -1,0 +1,909 @@
+{
+  "tag": "v0.23.0",
+  "node": "24.22.3",
+  "formatWindowsSites": [
+    "tests/blinded-receipt.test.ts:479:24",
+    "tests/consecutive-windows.test.ts:339:18",
+    "tests/erasure-match.test.ts:333:21",
+    "tests/erasure-match.test.ts:351:21",
+    "tests/hybrid-windows-holder-decision.test.ts:642:18",
+    "tests/hybrid-windows-holder-decision.test.ts:701:18",
+    "tests/hybrid-windows-walk.test.ts:753:18",
+    "tests/hybrid-windows-walk.test.ts:760:18",
+    "tests/hybrid-windows-walk.test.ts:775:18",
+    "tests/hybrid-windows-walk.test.ts:776:18",
+    "tests/hybrid-windows-walk.test.ts:781:18",
+    "tests/hybrid-windows-walk.test.ts:781:40",
+    "tests/hybrid-windows-walk.test.ts:783:18",
+    "tests/scope-timing.test.ts:1613:21",
+    "tests/time-anchor.test.ts:949:19",
+    "tests/time-anchor.test.ts:969:21"
+  ],
+  "sites": [
+    { "site": "tests/audit-duplicate-nonce.test.ts:363:20", "text": "auditWindows({", "cases": [
+      {"test":"duplicate-nonce across a run of windows > a nonce clash inside one window of a run is reported once","ordinal":0},
+      {"test":"duplicate-nonce across a run of windows > the same two windows without an issuer pin report duplicate-nonce as a warning and stay conditional","ordinal":0},
+      {"test":"duplicate-nonce across a run of windows > the same two windows without an issuer pin report duplicate-ref as a warning","ordinal":0},
+      {"test":"duplicate-nonce across a run of windows > two windows, one receipt each, same nonce and different refs, fail the run under a usable issuer pin","ordinal":0},
+      {"test":"duplicate-nonce across a run of windows > two windows, one settled receipt each, same nonce and same ref, fail the run under a usable issuer pin","ordinal":0}
+    ] },
+    { "site": "tests/audit-safety-net.test.ts:701:27", "text": "auditWindows({ windows: [null as never] })", "cases": [
+      {"test":"audit safety net > returns the fixed report for crashing evidence shapes","ordinal":0}
+    ] },
+    { "site": "tests/audit-safety-net.test.ts:838:9", "text": "auditWindows({", "cases": [
+      {"test":"audit safety net > audit-too-large still throws on four axes with the same message and code","ordinal":0}
+    ] },
+    { "site": "tests/audit-safety-net.test.ts:1076:26", "text": "auditWindows({ windows: [], issuerTrust: {} } as never)", "cases": [
+      {"test":"audit safety net > matches master reports for wrong-typed inputs that already returned a report","ordinal":0}
+    ] },
+    { "site": "tests/audit-safety-net.test.ts:1109:20", "text": "auditWindows({", "cases": [
+      {"test":"audit safety net > auditWindows fails the whole run with the fixed report when one window is unreadable","ordinal":0}
+    ] },
+    { "site": "tests/audit-safety-net.test.ts:1283:24", "text": "auditWindows({ windows: [], inclusionReceipts: bad } as never)", "cases": [
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":0},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":1},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":2},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":3},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":4},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":5},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":6},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":7}
+    ] },
+    { "site": "tests/audit-safety-net.test.ts:1290:24", "text": "auditWindows({ windows: [], inclusionReceipts: absent } as never)", "cases": [
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":0},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":1},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":2}
+    ] },
+    { "site": "tests/audit-safety-net.test.ts:1305:25", "text": "auditWindows({", "cases": [
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":0},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":1},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":2},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":3},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":4},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":5},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":6},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":7},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":8},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":9},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":10},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":11},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":12},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":13},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":14},
+      {"test":"audit safety net > a presented collection that is neither absent nor a list fails the audit","ordinal":15}
+    ] },
+    { "site": "tests/blinded-receipt.test.ts:464:17", "text": "auditWindows({", "cases": [
+      {"test":"SD-CWT blinded receipt > audits a fully disclosed receipt as balanced and leaves amount checks open when amount is hidden","ordinal":0}
+    ] },
+    { "site": "tests/blinded-receipt.test.ts:487:19", "text": "auditWindows({", "cases": [
+      {"test":"SD-CWT blinded receipt > audits a fully disclosed receipt as balanced and leaves amount checks open when amount is hidden","ordinal":0}
+    ] },
+    { "site": "tests/checkpoint-strict.test.ts:340:16", "text": "auditWindows({", "cases": [
+      {"test":"audit does not throw when checkpointHash would refuse dirty coseHex > auditWindows does not throw for the dirty presented checkpoint and returns the hard finding","ordinal":0}
+    ] },
+    { "site": "tests/checkpoint-strict.test.ts:364:16", "text": "auditWindows({", "cases": [
+      {"test":"audit does not throw when checkpointHash would refuse dirty coseHex > auditWindows with a dirty witness body and a valid presented checkpoint does not throw and yields no signature finding","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:101:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > a receipt at the inner edge whose row is in the next window resolves the row: no warning, no finding","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:123:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > a row at the inner edge with no receipt in either bag is settlement-without-receipt in the run","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:145:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > a receipt at the run's outer closing edge keeps its warning, and the guarantee stays conditional","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:167:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > window i > 0 is anchored on window i-1's last checkpoint, so a chain that began before it does not break","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:185:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > without a usable issuer root, window i > 0 is not anchored on the prior window","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:208:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > one settlement row cannot cover a receipt in its own window and be carried for one in the previous window","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:236:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > a row inside both bands of a short window is resolved by the inner neighbour's carry","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:256:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > resolving an inner row does not silence a receipt's outer-edge warning that happens to share the string","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:277:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > window i > 0 is anchored on the last checkpoint the issuer pin attests, not on a foreign one with a higher epoch","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:292:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > windows that do not tile the stated run are extract-scope-mismatch on id windows, and the run fails","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:307:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > a run whose first window does not start at the stated start is refused the same way","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:324:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > a row deferred at an inner closing edge stays settlement-without-receipt when the next window has no extract","ordinal":0}
+    ] },
+    { "site": "tests/consecutive-windows.test.ts:355:20", "text": "auditWindows!({", "cases": [
+      {"test":"auditWindows: consecutive windows audited as one run > the classic run reads a window's extract four times","ordinal":0}
+    ] },
+    { "site": "tests/core06-c11.test.ts:223:18", "text": "auditWindows({ windows, trust: pin(0, 20), issuerTrust: ia })", "cases": [
+      {"test":"core-06 c11 narrow check > B8: an empty neighbour hardens, a neighbour whose rows are outside its window stays deferred, and [0, 20) does not cover [0, 19)","ordinal":0}
+    ] },
+    { "site": "tests/core06-c11.test.ts:224:21", "text": "auditWindows({ windows, trust: pin(0, 19), issuerTrust: ia })", "cases": [
+      {"test":"core-06 c11 narrow check > B8: an empty neighbour hardens, a neighbour whose rows are outside its window stays deferred, and [0, 20) does not cover [0, 19)","ordinal":0}
+    ] },
+    { "site": "tests/core06-c12.test.ts:177:18", "text": "auditWindows({ windows, trust: pin(0, 20), issuerTrust: { publicKeyPem: issuer.publicKeyPem } })", "cases": [
+      {"test":"core-06 c12 > MUST-T10-17: each listed case has one outcome, in the row's order of precedence","ordinal":0}
+    ] },
+    { "site": "tests/core06-c12.test.ts:183:19", "text": "auditWindows({", "cases": [
+      {"test":"core-06 c12 > MUST-T10-17: each listed case has one outcome, in the row's order of precedence","ordinal":0}
+    ] },
+    { "site": "tests/core06-c12.test.ts:197:18", "text": "auditWindows({ windows, trust: pin(0, 19), issuerTrust: { publicKeyPem: issuer.publicKeyPem } })", "cases": [
+      {"test":"core-06 c12 > MUST-T10-17: each listed case has one outcome, in the row's order of precedence","ordinal":0}
+    ] },
+    { "site": "tests/erasure-inherited-field.test.ts:97:23", "text": "auditWindows(inputFor(row, \"auditWindows\", row.receipts) as never)", "cases": [
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasurePolicy list","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasurePolicy null","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasurePolicy read-only data","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasurePolicy throwing getter","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasurePolicy throwing setter","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasureRecords list","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasureRecords null","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasureRecords read-only data","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasureRecords throwing getter","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows erasureRecords throwing setter","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows trustedNowMs list","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows trustedNowMs null","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows trustedNowMs read-only data","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows trustedNowMs throwing getter","ordinal":0},
+      {"test":"inherited erasure fields match the 0.22.0 report > auditWindows trustedNowMs throwing setter","ordinal":0}
+    ] },
+    { "site": "tests/erasure-inherited-field.test.ts:281:20", "text": "auditWindows(runInput!() as never)", "cases": [
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > a run with its own record and policy is ok and matches the record","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-inherited-field.test.ts:291:23", "text": "auditWindows(runInput!() as never)", "cases": [
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasurePolicy read-only data does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasurePolicy throwing getter does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasurePolicy throwing setter does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasureRecords read-only data does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasureRecords throwing getter does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasureRecords throwing setter does not change a run with its own record and policy","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-inherited-field.test.ts:293:28", "text": "auditWindows(runInput!() as never)", "cases": [
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasurePolicy read-only data does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasurePolicy throwing getter does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasurePolicy throwing setter does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasureRecords read-only data does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasureRecords throwing getter does not change a run with its own record and policy","ordinal":0,"needs":"pq"},
+      {"test":"a window run attaches its own erasure fields whatever the prototype holds > an inherited erasureRecords throwing setter does not change a run with its own record and policy","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:217:12", "text": "auditWindows({", "cases": [
+      {"test":"erasure match uses the verified bytes > a window's early coseHex read does not replace the verified receipt","ordinal":0,"needs":"pq"},
+      {"test":"erasure match uses the verified bytes > a window's late coseHex read does not replace the verified receipt","ordinal":0,"needs":"pq"},
+      {"test":"erasure match uses the verified bytes > a window's late coseHex read does not replace the verified receipt","ordinal":1,"needs":"pq"},
+      {"test":"erasure match uses the verified bytes > matches a receipt only in the second window","ordinal":0,"needs":"pq"},
+      {"test":"erasure match uses the verified bytes > warns once when the receipt is in no window","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:341:20", "text": "auditWindows({", "cases": [
+      {"test":"erasure match uses the verified bytes > warns once when a run has zero windows","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:592:19", "text": "auditWindows(withRecord(windowInput(receipt, receipt), recordFor(receipt)) as never)", "cases": [
+      {"test":"erasure match indexes only receipts whose verification succeeded > matches a receipt that verifies under the issuer pin in a window run","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:599:22", "text": "auditWindows(withRecord(input, recordFor(receipt)) as never)", "cases": [
+      {"test":"erasure match indexes only receipts whose verification succeeded > does not match a receipt whose presented timestamp fails verification in a window run","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:599:84", "text": "auditWindows(input as never)", "cases": [
+      {"test":"erasure match indexes only receipts whose verification succeeded > does not match a receipt whose presented timestamp fails verification in a window run","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:618:19", "text": "auditWindows(withRecord(windowInput(issued, presentation, AUD), recordFor(presentation)) as never)", "cases": [
+      {"test":"erasure match indexes only receipts whose verification succeeded > matches a blinded presentation verified for its audience in a window run","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:625:22", "text": "auditWindows(withRecord(input, recordFor(presentation)) as never)", "cases": [
+      {"test":"erasure match indexes only receipts whose verification succeeded > does not match a refused blinded presentation in a window run","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:625:89", "text": "auditWindows(input as never)", "cases": [
+      {"test":"erasure match indexes only receipts whose verification succeeded > does not match a refused blinded presentation in a window run","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:789:14", "text": "auditWindows({ ...shared, windows: [{ receipts: [receipt], checkpoints: [checkpoint], extract }] } as never)", "cases": [
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint signed with countAudience set to undefined is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint signed with disputePeriodMs set to undefined is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint signed with identifierScope set to undefined is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint signed with retentionUntilMs set to undefined is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint signed with timingAudience set to undefined is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure after its own signed retention is allowed while Object.prototype holds a later retention","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure at or after the signed retention is allowed when the presented retention is absent","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure at or after the signed retention is allowed when the presented retention is earlier","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure at or after the signed retention is allowed when the presented retention is later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure before the signed retention is refused when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure before the signed retention is refused, naming the signed retention, when the presented retention is absent","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure before the signed retention is refused, naming the signed retention, when the presented retention is later","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure with no signed retention is refused when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure with no signed retention is refused while Object.prototype holds an earlier retention","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a financial erasure with no signed retention is refused, saying none is signed, when the presented retention is later","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a hidden amount erased at or after the signed retention is claim-erased when the presented retention is later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a hidden amount erased before the signed retention is refused, not claim-erased, when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a hidden amount with no signed retention is refused, not claim-erased, when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a receipt whose chain verification gives a different hash is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a receipt whose direct verification gives a different hash is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a receipt whose third attestation gives a different hash is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a receipt whose verifications give hash A, then B, then A is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a receipt whose verifications give the same hash is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a setter for retentionUntilMs and the window bounds does not invalidate an ended retention-ended basis","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a setter for retentionUntilMs and the window bounds does not refuse an ended financial erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a setter for retentionUntilMs and the window bounds does not remove a financial refusal","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a setter for retentionUntilMs and the window bounds does not remove a retention-ended refusal","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed endMs at the receipt leaves no signed retention, although the presented endMs holds the receipt","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed endMs at the receipt leaves no signed retention, although the presented endMs holds the receipt","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed endMs that holds the receipt gives the signed retention, although the presented endMs does not","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed endMs that holds the receipt gives the signed retention, although the presented endMs does not","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed receipt time inside the signed window gives the signed retention, although the presented time is outside","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed receipt time inside the signed window gives the signed retention, although the presented time is outside","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed receipt time outside the signed window leaves no signed retention, although the presented time is inside","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed receipt time outside the signed window leaves no signed retention, although the presented time is inside","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed startMs after the receipt leaves no signed retention, although the presented startMs holds the receipt","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed startMs after the receipt leaves no signed retention, although the presented startMs holds the receipt","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed startMs that holds the receipt gives the signed retention, although the presented startMs does not","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed startMs that holds the receipt gives the signed retention, although the presented startMs does not","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a signed window that holds the receipt keeps that retention when Array.prototype[0] would refuse it","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an aborted hidden amount erased at or after the signed retention is claim-erased for totals when the presented retention is later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an aborted hidden amount erased before the signed retention is not claim-erased for totals when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an aborted hidden amount with no signed retention is not claim-erased for totals when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an empty signed-window match ignores a retention stored on Array.prototype[0]","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an erasure after the signed receipt time is valid while Object.prototype holds a later timestampMs","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an erasure at or after the signed receipt time is valid when the presented time is earlier","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an erasure at or after the signed receipt time is valid when the presented time is later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an erasure earlier than the signed receipt time is invalid when the presented time is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an erasure earlier than the signed receipt time is invalid while Object.prototype holds an earlier timestampMs","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an erasure earlier than the signed receipt time is invalid, naming the signed time, when the presented time is later","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended after its own signed retention is valid while Object.prototype holds a later retention","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended at or after the signed retention is valid when the presented retention is absent","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended at or after the signed retention is valid when the presented retention is earlier","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended at or after the signed retention is valid when the presented retention is later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended before the signed retention is invalid when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended before the signed retention is invalid, naming the signed retention, when the presented retention is absent","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended before the signed retention is invalid, naming the signed retention, when the presented retention is later","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended on a financial claim at or after the signed retention is allowed when the presented retention is later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended on a financial claim with no signed retention is invalid, not a financial finding, when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended with no signed retention is invalid when the presented retention is not later than the erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended with no signed retention is invalid while Object.prototype holds an earlier retention","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: basis retention-ended with no signed retention is invalid, saying none is signed, when the presented retention is later","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: signed retention 16500 with presented 57000 and erasure 28000 is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: signed retention 46000 with presented 14000 and erasure 28000 is a financial refusal","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: signed time 5000 with presented 1800 and erasure 3900 is an invalid record","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: signed time 5000 with presented 7400 and erasure 6100 is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: the erasure review reads no presented checkpoint field and verifies no checkpoint again","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: the erasure review reads no presented checkpoint field and verifies no checkpoint again","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: the erasure review reads no presented receipt claim","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: the erasure review reads no presented receipt claim","ordinal":1,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:845:14", "text": "auditWindows({ ...shared, windows: [window] } as never)", "cases": [
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a second receipt whose first verified hash is already stored, and later hashes differ, is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a second receipt whose verifications all repeat an already stored hash is accepted","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-match.test.ts:1340:16", "text": "auditWindows({ ...shared, windows: [window] } as never)", "cases": [
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint that disagrees only in the direct verification beside the attestation helper is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint whose first verification signs an ended retention and later ones a running retention is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint whose verifications all sign the same ended retention is accepted","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: a checkpoint whose verifications sign the same retention over different window bounds is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an anchor checkpoint that disagrees only in its direct verification is refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: an anchor checkpoint whose verifications agree is not refused","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows that differ only in their bounds allow a financial erasure in both orders while the audit still fails","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows that differ only in their bounds allow a financial erasure in both orders while the audit still fails","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows where only one signs a retention refuse a financial erasure in both orders","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows where only one signs a retention refuse a financial erasure in both orders","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows with different signed retentions do not touch a payer erasure that needs no retention","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows with different signed retentions do not touch a payer erasure that needs no retention","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows with different signed retentions make basis retention-ended invalid in both orders","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows with different signed retentions make basis retention-ended invalid in both orders","ordinal":1,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows with different signed retentions refuse a financial erasure in both orders","ordinal":0,"needs":"pq"},
+      {"test":"erasure decisions read the signed values verification kept > auditWindows: overlapping windows with different signed retentions refuse a financial erasure in both orders","ordinal":1,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-read-matrix.test.ts:67:75", "text": "auditWindows(input as never)", "cases": [
+      {"test":"nested receipt reads match 0.22.0 > blinded/aborted-hidden-amount/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/aborted-hidden-amount/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/hidden-currency/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/hidden-currency/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/hidden-payee-countersign/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/hidden-payee-countersign/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/one-hidden-amount/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/one-hidden-amount/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/two-hidden-amount/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/two-hidden-amount/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/visible/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > blinded/visible/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/aborted-hidden-amount/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/aborted-hidden-amount/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/hidden-currency/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/hidden-currency/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/hidden-payee-countersign/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/hidden-payee-countersign/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/one-hidden-amount/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/one-hidden-amount/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/two-hidden-amount/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/two-hidden-amount/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/visible/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > classic/visible/auditWindows/outcome-throw","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > mixed/one-hidden-amount/auditWindows","ordinal":0},
+      {"test":"nested receipt reads match 0.22.0 > mixed/one-hidden-amount/auditWindows/outcome-throw","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:161:13", "text": "auditWindows({ windows: [{ receipts: receipts as never, checkpoints: [], extract: { body: {} } as never }] })", "cases": [
+      {"test":"erasure record bounds > auditWindows checks the receipt bound before reading receipts","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:188:43", "text": "auditWindows(input as never)", "cases": [
+      {"test":"erasure record bounds > reads an own enumerable erasureRecords getter once and does not read a hidden one","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:189:44", "text": "auditWindows(input as never)", "cases": [
+      {"test":"erasure record bounds > reads an own enumerable erasureRecords getter once and does not read a hidden one","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:214:13", "text": "auditWindows({ windows: [window as never] })", "cases": [
+      {"test":"erasure record bounds > does not read receipt elements behind a getter before the receipt bound","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:257:13", "text": "auditWindows({ windows: [window as never], timeAnchor: { otsProofHex: \"aa\" } })", "cases": [
+      {"test":"erasure record bounds > does not read a checkpoint element before refusing 257 checkpoints","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1098:17", "text": "auditWindows({", "cases": [
+      {"test":"erasure record > still reconciles the worked example when payer and payee are erased","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1322:5", "text": "auditWindows({", "cases": [
+      {"test":"erasure record > verifies one erasure record once across three windows","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1342:20", "text": "auditWindows({", "cases": [
+      {"test":"erasure record > verifies an erasure record once when a run has no windows","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1381:19", "text": "auditWindows({ ...shared, windows: [window] })", "cases": [
+      {"test":"erasure record > keeps prototype window fields when no erasure records are given","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1383:22", "text": "auditWindows({ ...shared, windows: [ghost] })", "cases": [
+      {"test":"erasure record > keeps prototype window fields when no erasure records are given","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1396:19", "text": "auditWindows({ ...shared, windows: [window] })", "cases": [
+      {"test":"erasure record > keeps a non-enumerable checkpoints field when no erasure records are given","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1404:17", "text": "auditWindows({ ...shared, windows: [hidden as never] })", "cases": [
+      {"test":"erasure record > keeps a non-enumerable checkpoints field when no erasure records are given","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1566:17", "text": "auditWindows({", "cases": [
+      {"test":"erasure record > a later block does not raise the erasedAt ceiling","ordinal":0,"needs":"pq"},
+      {"test":"erasure record > an old checkpoint anchor is not an upper bound on a payer erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure record > an old checkpoint anchor is not an upper bound on a payer erasure","ordinal":1,"needs":"pq"},
+      {"test":"erasure record > an old checkpoint anchor is not an upper bound on an amount erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure record > an old checkpoint anchor is not an upper bound on an amount erasure","ordinal":1,"needs":"pq"},
+      {"test":"erasure record > an old extract anchor is not an upper bound on a payer erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure record > an old extract anchor is not an upper bound on a payer erasure","ordinal":1,"needs":"pq"},
+      {"test":"erasure record > an old extract anchor is not an upper bound on an amount erasure","ordinal":0,"needs":"pq"},
+      {"test":"erasure record > an old extract anchor is not an upper bound on an amount erasure","ordinal":1,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1786:17", "text": "auditWindows(windowInput as never)", "cases": [
+      {"test":"erasure record > reads trustedNowMs once","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1802:19", "text": "auditWindows({ ...shared, windows: [window] })", "cases": [
+      {"test":"erasure record > a frozen input and a getter-only windows list match the report with no erasure records","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1810:10", "text": "auditWindows(Object.freeze({ ...shared, windows: [{ ...window }] }) as never)", "cases": [
+      {"test":"erasure record > a frozen input and a getter-only windows list match the report with no erasure records","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1811:10", "text": "auditWindows({ ...shared, windows: [Object.freeze({ ...window })] })", "cases": [
+      {"test":"erasure record > a frozen input and a getter-only windows list match the report with no erasure records","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1822:10", "text": "auditWindows(viaGetter as never)", "cases": [
+      {"test":"erasure record > a frozen input and a getter-only windows list match the report with no erasure records","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1932:19", "text": "auditWindows({", "cases": [
+      {"test":"erasure record > auditWindows reads private checkpoints and extract as 0.22.0 does and matches that result","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1940:20", "text": "auditWindows({ ...shared, windows: [window as never] })", "cases": [
+      {"test":"erasure record > auditWindows reads private checkpoints and extract as 0.22.0 does and matches that result","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1959:20", "text": "auditWindows({", "cases": [
+      {"test":"erasure record > auditWindows refuses a private extract getter that does not return an extract","ordinal":0}
+    ] },
+    { "site": "tests/erasure-record.test.ts:1964:18", "text": "auditWindows({", "cases": [
+      {"test":"erasure record > auditWindows refuses a private extract getter that does not return an extract","ordinal":0}
+    ] },
+    { "site": "tests/erasure-refusal-order.test.ts:67:9", "text": "auditWindows({", "cases": [
+      {"test":"refusal order > auditWindows refuses 257 erasure records before 4097 receipts","ordinal":0}
+    ] },
+    { "site": "tests/erasure-refusal-order.test.ts:78:9", "text": "auditWindows({", "cases": [
+      {"test":"refusal order > auditWindows refuses 257 extract anchors before 257 erasure records","ordinal":0}
+    ] },
+    { "site": "tests/extract-anchor.test.ts:428:13", "text": "auditWindows({ windows: [], extractAnchors })", "cases": [
+      {"test":"audit extract anchors > uses the same hex grammar and the same 256-item bound","ordinal":0}
+    ] },
+    { "site": "tests/extract-anchor.test.ts:452:17", "text": "auditWindows({ ...input, extractAnchors: [...extracts].reverse().map((extract) => anchorOf(extract)) })", "cases": [
+      {"test":"audit extract anchors > many windows with one proof each stay linear in the extract coverage pass","ordinal":0}
+    ] },
+    { "site": "tests/extract-anchor.test.ts:460:18", "text": "auditWindows({ ...input, extractAnchors: extracts.slice(1).map((extract) => anchorOf(extract)) })", "cases": [
+      {"test":"audit extract anchors > many windows with one proof each stay linear in the extract coverage pass","ordinal":0}
+    ] },
+    { "site": "tests/extract-anchor.test.ts:482:19", "text": "auditWindows(windows)", "cases": [
+      {"test":"audit extract anchors > a window run anchors each window's extract, including the neighbour used at the boundary","ordinal":0}
+    ] },
+    { "site": "tests/extract-anchor.test.ts:483:20", "text": "auditWindows({ ...windows, extractAnchors: undefined, requireExtractAnchor: undefined })", "cases": [
+      {"test":"audit extract anchors > a window run anchors each window's extract, including the neighbour used at the boundary","ordinal":0}
+    ] },
+    { "site": "tests/extract-anchor.test.ts:491:17", "text": "auditWindows({", "cases": [
+      {"test":"audit extract anchors > a window run anchors each window's extract, including the neighbour used at the boundary","ordinal":0}
+    ] },
+    { "site": "tests/extract-anchor.test.ts:745:20", "text": "auditWindows({ windows: [], requireExtractAnchor: true })", "cases": [
+      {"test":"empty window run > requireExtractAnchor on no windows does not put a warn into findings","ordinal":0}
+    ] },
+    { "site": "tests/extract-anchor.test.ts:752:20", "text": "auditWindows({ windows: [], requireTimeAnchor: true })", "cases": [
+      {"test":"empty window run > requireTimeAnchor on no windows does not put a warn into findings","ordinal":0}
+    ] },
+    { "site": "tests/hybrid-windows-gaps.test.ts:569:20", "text": "auditWindows({", "cases": [
+      {"test":"hybrid windows: the post-quantum guarantee survives an erasure finding > leaves a classic custom profile unconditional when the erasure record is invalid","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/hybrid-windows-holder-decision.test.ts:684:20", "text": "auditWindows({", "cases": [
+      {"test":"the decision profile over windows > keeps the classic auditWindows run summary in the spend words when erasure findings are appended","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/hybrid-windows-walk.test.ts:537:31", "text": "auditWindows({ windows: classic } as unknown as WindowsInput)", "cases": [
+      {"test":"hybrid windows: the public entry > refuses more than 256 windows before a window is verified, and the classic audit has no window bound","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/hybrid-windows-walk.test.ts:717:20", "text": "auditWindows({", "cases": [
+      {"test":"hybrid windows: the report > leaves the classic run's guarantee to reportGuarantee when a custom profile names a pq-* code","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/hybrid-windows-walk.test.ts:778:19", "text": "auditWindows(input)", "cases": [
+      {"test":"hybrid windows: the report > counts an unregistered copy in a classic report, and two classic runs stringify equal","ordinal":0}
+    ] },
+    { "site": "tests/hybrid-windows-walk.test.ts:779:20", "text": "auditWindows(input)", "cases": [
+      {"test":"hybrid windows: the report > counts an unregistered copy in a classic report, and two classic runs stringify equal","ordinal":0}
+    ] },
+    { "site": "tests/input-snapshot.test.ts:78:52", "text": "auditWindows(input as never)", "cases": [
+      {"test":"snapshot compatibility edge cases > windows outer anchorCheckpoint own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer anchorCheckpoint own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer anchorCheckpoint prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer checkpoints own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer checkpoints own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer checkpoints prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer disputePeriodMs own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer disputePeriodMs own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer disputePeriodMs prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer empty lists anchorCheckpoint own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer empty lists anchorCheckpoint prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer empty lists issuerTrust own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer empty lists issuerTrust prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer empty lists presentationAudience own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer empty lists presentationAudience prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer erasurePolicy own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer erasurePolicy own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer erasurePolicy prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer erasureRecords own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer erasureRecords own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer erasureRecords prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer extract own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer extract own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer extract prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer extractAnchors own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer extractAnchors own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer extractAnchors prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer foo own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer foo own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer foo prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer frozen input","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer inclusionReceipts own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer inclusionReceipts own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer inclusionReceipts prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer issuerTrust own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer issuerTrust own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer issuerTrust prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer manifest own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer manifest own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer manifest prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer manifestTrust own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer manifestTrust own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer manifestTrust prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer nextExtract own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer nextExtract own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer nextExtract prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer null-prototype input","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer oversized timeAnchor and extract getter throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer payeeTrust own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer payeeTrust own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer payeeTrust prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer presentationAudience own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer presentationAudience own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer presentationAudience prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer previousExtract own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer previousExtract own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer previousExtract prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer profile own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer profile own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer profile prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on anchorCheckpoint","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on checkpoints","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on disputePeriodMs","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on erasurePolicy","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on erasureRecords","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on extract","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on extractAnchors","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on foo","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on inclusionReceipts","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on issuerTrust","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on manifest","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on manifestTrust","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on nextExtract","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on payeeTrust","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on presentationAudience","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on previousExtract","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on profile","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on receipts","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on requireCountAudience","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on requireExtractAnchor","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on requireIdentifierScope","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on requireRetention","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on requireTimeAnchor","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on settlements","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on timeAnchor","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on trust","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on trustedNowMs","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on verifierRole","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on windows","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy get throws on witnessTrust","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy getOwnPropertyDescriptor reports an unlisted name","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy getOwnPropertyDescriptor throws on an unlisted name","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy getOwnPropertyDescriptor throws on trust","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy getPrototypeOf trap throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy has no own keys","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy has trap throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy ownKeys throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target anchorCheckpoint is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target checkpoints is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target disputePeriodMs is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target erasurePolicy is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target erasureRecords is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target extract is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target extractAnchors is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target foo is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target inclusionReceipts is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target issuerTrust is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target manifest is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target manifestTrust is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target nextExtract is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target payeeTrust is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target presentationAudience is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target previousExtract is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target profile is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target receipts is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target requireCountAudience is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target requireExtractAnchor is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target requireIdentifierScope is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target requireRetention is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target requireTimeAnchor is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target settlements is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target timeAnchor is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target trust is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target trustedNowMs is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target verifierRole is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target windows is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer proxy target witnessTrust is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer receipts own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer receipts own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer receipts prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireCountAudience own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireCountAudience own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireCountAudience prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireExtractAnchor own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireExtractAnchor own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireExtractAnchor prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireIdentifierScope own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireIdentifierScope own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireIdentifierScope prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireRetention own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireRetention own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireRetention prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireTimeAnchor own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireTimeAnchor own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer requireTimeAnchor prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer settlements own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer settlements own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer settlements prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer symbol own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer symbol own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer symbol prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer timeAnchor own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer timeAnchor own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer timeAnchor prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer trust own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer trust own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer trust prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer trustedNowMs own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer trustedNowMs own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer trustedNowMs prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer verifierRole own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer verifierRole own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer verifierRole prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer windows forEach getter throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer windows index has trap throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer windows own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer windows own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer windows prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer witnessTrust own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer witnessTrust own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows outer witnessTrust prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows receipt encoding throws on read 1","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows receipt encoding throws on read 2","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows receipt encoding throws on read 3","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows receipt encoding throws on read 4","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window 0 oversized receipts and window 1 extract getter throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window checkpoints array proxy returns index 0","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window checkpoints index getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window checkpoints index has trap throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window checkpoints map getter throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window checkpoints own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window checkpoints own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window checkpoints prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window extract own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window extract own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window extract prototype throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy get throws on checkpoints","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy get throws on extract","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy get throws on receipts","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy getOwnPropertyDescriptor throws on extract","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy has no own keys","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy ownKeys throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy target checkpoints is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy target extract is absent and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window proxy target receipts is empty list and get returns the real value","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window receipts array proxy returns index 0","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window receipts index getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window receipts index has trap throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window receipts map getter throws","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window receipts own-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window receipts own-non-enumerable throwing getter","ordinal":0},
+      {"test":"snapshot compatibility edge cases > windows window receipts prototype throwing getter","ordinal":0}
+    ] },
+    { "site": "tests/input-snapshot.test.ts:100:36", "text": "auditWindows(made.input as never)", "cases": [
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer anchorCheckpoint own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer anchorCheckpoint own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer anchorCheckpoint own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer anchorCheckpoint own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer anchorCheckpoint prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer anchorCheckpoint prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer checkpoints own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer checkpoints own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer checkpoints own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer checkpoints own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer checkpoints prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer checkpoints prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer disputePeriodMs own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer disputePeriodMs own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer disputePeriodMs own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer disputePeriodMs own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer disputePeriodMs prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer disputePeriodMs prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extract own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extract own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extract own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extract own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extract prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extract prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extractAnchors own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extractAnchors own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extractAnchors own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extractAnchors own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extractAnchors prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer extractAnchors prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer inclusionReceipts own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer inclusionReceipts own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer inclusionReceipts own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer inclusionReceipts own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer inclusionReceipts prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer inclusionReceipts prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer issuerTrust own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer issuerTrust own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer issuerTrust own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer issuerTrust own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer issuerTrust prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer issuerTrust prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifest own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifest own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifest own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifest own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifest prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifest prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifestTrust own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifestTrust own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifestTrust own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifestTrust own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifestTrust prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer manifestTrust prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer nextExtract own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer nextExtract own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer nextExtract own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer nextExtract own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer nextExtract prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer nextExtract prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer payeeTrust own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer payeeTrust own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer payeeTrust own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer payeeTrust own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer payeeTrust prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer payeeTrust prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer presentationAudience own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer presentationAudience own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer presentationAudience own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer presentationAudience own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer presentationAudience prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer presentationAudience prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer previousExtract own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer previousExtract own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer previousExtract own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer previousExtract own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer previousExtract prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer previousExtract prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer profile own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer profile own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer profile own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer profile own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer profile prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer profile prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer receipts own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer receipts own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer receipts own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer receipts own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer receipts prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer receipts prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireCountAudience own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireCountAudience own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireCountAudience own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireCountAudience own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireCountAudience prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireCountAudience prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireExtractAnchor own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireExtractAnchor own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireExtractAnchor own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireExtractAnchor own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireExtractAnchor prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireExtractAnchor prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireIdentifierScope own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireIdentifierScope own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireIdentifierScope own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireIdentifierScope own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireIdentifierScope prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireIdentifierScope prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireRetention own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireRetention own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireRetention own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireRetention own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireRetention prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireRetention prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireTimeAnchor own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireTimeAnchor own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireTimeAnchor own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireTimeAnchor own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireTimeAnchor prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer requireTimeAnchor prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer settlements own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer settlements own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer settlements own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer settlements own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer settlements prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer settlements prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer timeAnchor own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer timeAnchor own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer timeAnchor own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer timeAnchor own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer timeAnchor prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer timeAnchor prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer trust own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer trust own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer trust own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer trust own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer trust prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer trust prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer verifierRole own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer verifierRole own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer verifierRole own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer verifierRole own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer verifierRole prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer verifierRole prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer windows own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer windows own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer windows own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer windows own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer windows prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer windows prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer witnessTrust own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer witnessTrust own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer witnessTrust own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer witnessTrust own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer witnessTrust prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows outer witnessTrust prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window checkpoints own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window checkpoints own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window checkpoints own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window checkpoints own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window checkpoints prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window checkpoints prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window extract own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window extract own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window extract own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window extract own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window extract prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window extract prototype private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window receipts own-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window receipts own-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window receipts own-non-enumerable closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window receipts own-non-enumerable private","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window receipts prototype closure","ordinal":0},
+      {"test":"auditWindows input snapshot matches 0.22.0 > windows window receipts prototype private","ordinal":0}
+    ] },
+    { "site": "tests/input-snapshot.test.ts:150:23", "text": "auditWindows(outer as never)", "cases": [
+      {"test":"erasure fields are taken from the copy > auditWindows hidden erasurePolicy own-non-enumerable matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden erasurePolicy prototype matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden erasureRecords own-non-enumerable matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden erasureRecords prototype matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden trustedNowMs own-non-enumerable matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden trustedNowMs prototype matches the input without the field","ordinal":0}
+    ] },
+    { "site": "tests/input-snapshot.test.ts:151:24", "text": "auditWindows(hiddenThrow(outer, field, form) as never)", "cases": [
+      {"test":"erasure fields are taken from the copy > auditWindows hidden erasurePolicy own-non-enumerable matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden erasurePolicy prototype matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden erasureRecords own-non-enumerable matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden erasureRecords prototype matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden trustedNowMs own-non-enumerable matches the input without the field","ordinal":0},
+      {"test":"erasure fields are taken from the copy > auditWindows hidden trustedNowMs prototype matches the input without the field","ordinal":0}
+    ] },
+    { "site": "tests/input-snapshot.test.ts:245:26", "text": "auditWindows(windowBody as never)", "cases": [
+      {"test":"erasure fields are taken from the copy > an own enumerable erasureRecords list changes the auditWindows report","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/input-snapshot.test.ts:246:27", "text": "auditWindows({", "cases": [
+      {"test":"erasure fields are taken from the copy > an own enumerable erasureRecords list changes the auditWindows report","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/input-snapshot.test.ts:306:19", "text": "auditWindows({", "cases": [
+      {"test":"erasure fields are taken from the copy > with records presented, a window receipt index getter runs once and both passes see it","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/input-snapshot.test.ts:310:21", "text": "auditWindows({", "cases": [
+      {"test":"erasure fields are taken from the copy > with records presented, a window receipt index getter runs once and both passes see it","ordinal":0,"needs":"pq"}
+    ] },
+    { "site": "tests/refusal-names.test.ts:320:17", "text": "auditWindows({ windows: [null as never] })", "cases": [
+      {"test":"an input the verifier cannot read at all is not a refusal of one object > an unreadable input or configuration fails with that one finding","ordinal":0}
+    ] },
+    { "site": "tests/retention-audience.test.ts:201:33", "text": "auditWindows(input)", "cases": [
+      {"test":"retention and audience, existing checkpoints > a run of windows without the new options is byte-for-byte the base report","ordinal":0}
+    ] },
+    { "site": "tests/retention-audience.test.ts:204:9", "text": "auditWindows({", "cases": [
+      {"test":"retention and audience, existing checkpoints > a run of windows without the new options is byte-for-byte the base report","ordinal":0}
+    ] },
+    { "site": "tests/retention-audience.test.ts:634:20", "text": "auditWindows({ ...input, requireRetention: true, requireCountAudience: true })", "cases": [
+      {"test":"runWindows retention and audience > applies the absence warnings to every checkpoint in the run","ordinal":0}
+    ] },
+    { "site": "tests/retention-audience.test.ts:653:20", "text": "auditWindows(input)", "cases": [
+      {"test":"runWindows retention and audience > puts retention-short on the checkpoint that is one millisecond short, and not on the other","ordinal":0}
+    ] },
+    { "site": "tests/retention-audience.test.ts:667:20", "text": "auditWindows({ ...input, verifierRole: \"public\" })", "cases": [
+      {"test":"runWindows retention and audience > records count-audience-exceeded on the window whose audience excludes the role","ordinal":0}
+    ] },
+    { "site": "tests/scope-timing.test.ts:1084:20", "text": "auditWindows({", "cases": [
+      {"test":"timingAudience > records the warning and the skipped checks on the window that excludes the role","ordinal":0}
+    ] },
+    { "site": "tests/scope-timing.test.ts:1595:20", "text": "auditWindows({", "cases": [
+      {"test":"notes and finding codes > says conditional on the multi-window summary when a window's time checks did not run","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:934:19", "text": "auditWindows(input)", "cases": [
+      {"test":"auditWindows time anchor > without an anchor input, the run stays byte-for-byte the same","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:935:20", "text": "auditWindows({ ...input, timeAnchor: undefined, requireTimeAnchor: undefined })", "cases": [
+      {"test":"auditWindows time anchor > without an anchor input, the run stays byte-for-byte the same","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:946:20", "text": "auditWindows(unpinned as typeof input)", "cases": [
+      {"test":"auditWindows time anchor > a conditional run with no time reason ends with result conditional, not balanced","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:957:20", "text": "auditWindows({", "cases": [
+      {"test":"auditWindows time anchor > two consecutive windows with one anchor give exactly one time-anchor-missing warning","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:984:20", "text": "auditWindows({", "cases": [
+      {"test":"auditWindows time anchor > an early anchor in window 2 is a finding against the signed endMs","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:1009:20", "text": "auditWindows({", "cases": [
+      {"test":"auditWindows time anchor > an anchor matching no checkpoint in the run is a finding","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:1080:13", "text": "auditWindows({ windows: [], timeAnchor })", "cases": [
+      {"test":"FAZ-A time anchor fixes > FAZ-A one anchor over the checkpoint cap is audit-too-large","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:1106:33", "text": "auditWindows(windowsBaseline(\"otsProofHex\"))", "cases": [
+      {"test":"FAZ-A time anchor fixes > FAZ-A valid time-anchor reports stay byte-for-byte the base","ordinal":0}
+    ] },
+    { "site": "tests/time-anchor.test.ts:1146:21", "text": "auditWindows({", "cases": [
+      {"test":"FAZ-A time anchor fixes > treats an empty or non-text otsProofHex as a malformed presentation","ordinal":0}
+    ] }
+  ]
+}

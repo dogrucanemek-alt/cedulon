@@ -18,6 +18,7 @@ import {
   type DisputeRoots,
   type RecipientRetention,
   type RetentionClaims,
+  type RetentionVerifyResult,
 } from "@cedulon/receipts";
 
 export type DisputeItem = {
@@ -76,7 +77,7 @@ function keep<K extends keyof Kept>(kept: Kept, key: K, value: Kept[K]): void {
   Object.defineProperty(kept, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
-function refused(code: string): DisputeReport {
+export function refused(code: string): DisputeReport {
   return { ok: false, guarantee: "conditional", refused: code, findings: [], warnings: [] };
 }
 
@@ -106,18 +107,22 @@ export function verifyDisputeStructured(input: DisputeInput): DisputeStructuredR
     report = refused("dispute-shape");
   }
   if (report.ok !== true || kept.record === null) return { report, verified: null };
-  const record = kept.record;
+  return { report, verified: verifiedFacts(kept.record, kept.retention) };
+}
+
+/** What a verified record and retention statement established, as the structured twins return it. */
+export function verifiedFacts(
+  record: Extract<DisclosurePairResult, { ok: true }>,
+  retention: RetentionClaims | null,
+): DisputeVerified {
   return {
-    report,
-    verified: {
-      disclosure: record.claims,
-      opening: record.opening,
-      coseBytes: record.coseBytes,
-      disclosureRecordHash: record.disclosureHash,
-      disclosureRecordHashBytes: Uint8Array.from(Buffer.from(record.disclosureHash, "hex")),
-      retention: kept.retention,
-      pair: record.pair,
-    },
+    disclosure: record.claims,
+    opening: record.opening,
+    coseBytes: record.coseBytes,
+    disclosureRecordHash: record.disclosureHash,
+    disclosureRecordHashBytes: Uint8Array.from(Buffer.from(record.disclosureHash, "hex")),
+    retention,
+    pair: record.pair,
   };
 }
 
@@ -126,6 +131,25 @@ function readDisclosure(input: DisputeInput): unknown {
   if (desc !== undefined && desc.get !== undefined) return desc.get.call(input);
   if (desc !== undefined && "value" in desc) return desc.value;
   return input.disclosure;
+}
+
+/**
+ * Whether the presented disclosure has a wrapper member other than `hybrid`,
+ * `receipt` and `pqCoseHex`, as `verifyDisclosureRecord` reads it. The copy
+ * handed on keeps only the three, so the check runs on the presented object,
+ * after its shape is read.
+ */
+function hasExtraWrapperMember(record: object): boolean {
+  // An index loop and plain comparisons: no iterator, no Set method, nothing
+  // read from a prototype the caller may have changed.
+  const keys = Reflect.ownKeys(record);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (typeof key !== "string" || key === "hybrid" || key === "receipt" || key === "pqCoseHex") continue;
+    const desc = Reflect.getOwnPropertyDescriptor(record, key);
+    if (desc !== undefined && desc.enumerable === true) return true;
+  }
+  return false;
 }
 
 /** Own data only. A getter is not called, and the object is not spread. */
@@ -175,8 +199,10 @@ function readField(input: object, key: string): unknown {
 
 function verifyDisputeInner(input: DisputeInput, kept?: Kept): DisputeReport {
   if (input === null || typeof input !== "object") return refused("dispute-shape");
-  const disclosure = snapshotDisclosure(readDisclosure(input));
+  const presented = readDisclosure(input);
+  const disclosure = snapshotDisclosure(presented);
   if (disclosure === null) return refused("dispute-shape");
+  if (hasExtraWrapperMember(presented as object)) return refused("pq-suite-mismatch");
   const opening = readField(input, "opening") as DisputeInput["opening"];
   const policy = readField(input, "policy") as DisputeInput["policy"];
   const pins = readField(input, "pins") as DisputeInput["pins"];
@@ -191,26 +217,44 @@ function verifyDisputeInner(input: DisputeInput, kept?: Kept): DisputeReport {
     disclosed = withPair;
   }
   if (!disclosed.ok) return refused(disclosed.code);
-  if (retention === undefined) {
-    return {
-      ok: true,
-      guarantee: "conditional",
-      findings: [],
-      warnings: [
-        {
-          code: "recipient-retention-unstated",
-          detail: "the recipient did not hand over a retention statement",
-          id: disclosed.claims.disputeId,
-          severity: "warn",
-        },
-      ],
-    };
-  }
+  if (retention === undefined) return retentionUnstated(disclosed.claims);
   const stated = verifyRecipientRetentionBound(retention, {
     claims: disclosed.claims,
     coseBytes: disclosed.coseBytes,
     disclosureHash: disclosed.disclosureHash,
   });
+  return retentionReport(disclosed, stated, kept === undefined ? undefined : (statement) => keep(kept, "retention", statement));
+}
+
+/** A verified disclosure without a retention statement: accepted, conditional. */
+export function retentionUnstated(disclosure: DisclosureClaims): DisputeReport {
+  return {
+    ok: true,
+    guarantee: "conditional",
+    findings: [],
+    warnings: [
+      {
+        code: "recipient-retention-unstated",
+        detail: "the recipient did not hand over a retention statement",
+        id: disclosure.disputeId,
+        severity: "warn",
+      },
+    ],
+  };
+}
+
+/**
+ * The report for a verified disclosure and the retention verifier's result.
+ * A refusal is `refused`; a disclosure-bound refusal whose signed statement
+ * lists a claim no opened check reads is the finding
+ * `recipient-claims-exceed-check`. `accepted` receives the statement whose
+ * signature and binding verified.
+ */
+export function retentionReport(
+  disclosed: { claims: DisclosureClaims; opening: DisputeOpeningClaims },
+  stated: RetentionVerifyResult,
+  accepted?: (statement: RetentionClaims) => void,
+): DisputeReport {
   if (!stated.ok && (!BOUND_REFUSALS.has(stated.code) || stated.claims === undefined)) return refused(stated.code);
   const statement = stated.claims;
   if (statement === undefined) return refused("dispute-shape");
@@ -230,7 +274,7 @@ function verifyDisputeInner(input: DisputeInput, kept?: Kept): DisputeReport {
     return { ok: false, guarantee: "unconditional", findings, warnings: [] };
   }
   if (!stated.ok) return refused(stated.code);
-  if (kept !== undefined) keep(kept, "retention", statement);
+  if (accepted !== undefined) accepted(statement);
   const opened = new Set(disclosed.opening.checks);
   for (const check of statement.checks) {
     if (!opened.has(check)) return refused("retention-check-not-opened");

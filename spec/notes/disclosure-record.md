@@ -61,6 +61,15 @@ Ed25519 and ML-DSA-87, through the existing wrapper, and only after the
 runtime probe. The content type MUST be
 `application/cedulon-disclosure-record` on both halves. Removing the
 ML-DSA half MUST be refused as `pq-signature-missing`.
+A record whose shape reads (own data members `hybrid`, `receipt` and
+`pqCoseHex`) but whose `Object.keys` holds another member is refused as
+`pq-suite-mismatch`, as pq-hybrid-01 refuses an extra wrapper member;
+0.23.0 accepted it. `verifyDisclosureRecord` and `verifyDispute` read the
+key list once, after the shape. A record missing one of the three is still
+`dispute-shape`, with or without another member: `pqCoseHex` left out is
+`dispute-shape`, while `pqCoseHex: ""` is `pq-signature-missing`. A record
+whose `hybrid` is not 1 is `dispute-shape` before any extra member is looked
+at.
 
 | Claim | Label | Content |
 | --- | --- | --- |
@@ -149,6 +158,81 @@ When a claim is both undisclosed and unread by the opening's checks,
 the finding is the result. If verification throws, the verifier MUST
 return `dispute-shape` and MUST NOT propagate the exception. These two
 finding names are finding codes. The refusal names above are not.
+
+## Hybrid opening and retention statement
+
+The opening and the retention statement each have a hybrid form beside
+the classic one: the wrapper `{ hybrid: 1, receipt, pqCoseHex }`, whose
+`receipt` is the classic record and whose `pqCoseHex` is an ML-DSA-87
+COSE_Sign1. Both halves sign the same payload, and the ML-DSA-87 half
+binds the whole classic COSE_Sign1 octets through a SHA-384 pair digest
+in its protected header. Both halves carry the record's content type. `openingHash` and `disclosureHash` stay the
+hashes of the classic octets. `verifyHybridDisputeOpening` takes the
+roots as `{ issuer, payee?, arbiter? }`, each a policy built by
+`createHybridPolicy`. `verifyHybridRecipientRetention` takes the
+recipient's policy. Both read the `receipt` role pairs only.
+
+Roots that are not a plain object, lack `issuer`, carry another member,
+hold an accessor or a non-enumerable member, or hold a member that is
+not a built policy MUST be
+refused as `hybrid-policy-invalid` before any evidence is read, and a
+getter MUST NOT be called. The same holds for a recipient policy that is
+not a built policy. Both halves MUST verify under one pair of those
+policies. A pair no policy pins, or an Ed25519 half and an ML-DSA-87
+half from two different pairs, MUST be refused as
+`issuer-key-mismatch`. `opener`, and the statement's `thumbprint`, MUST
+be the thumbprint of the Ed25519 key of the pair that verified.
+
+A bare classic record presented to a hybrid verifier MUST be refused as
+`pq-signature-missing` with detail `legacy-object`. A wrapper whose
+`pqCoseHex` is absent or empty MUST be refused as `pq-signature-missing`
+with detail `pq-absent`. The wrapper and its classic half are read once,
+as own data. An accessor, a symbol key, or a non-enumerable member on
+the wrapper MUST be refused as `pq-suite-mismatch` with detail
+`wrapper-members`, and a wrapper that is not a plain object with detail
+`wrapper-type`; on the classic half it is `dispute-shape`. The other
+codes keep the names above, and a hybrid refusal also carries the
+hybrid layer's detail. `retention-until-exceeded` and
+`retention-claim-undisclosed` keep the signed claims, and only after
+both halves verified.
+
+The classic half's `publicKeyPem` and `signature` members are not
+signed. They are informative: the keys that decide are the pairs of the
+caller's policy, so a classic half whose `publicKeyPem` names another
+key gives the same result. The classic verifier does the same: it
+checks the opening under the caller's roots, not under the presented
+key.
+
+## Hybrid dispute report
+
+`verifyDisputeHybrid(input, trust)` and
+`verifyDisputeHybridStructured(input, trust)` give the dispute report for
+a hybrid opening, a disclosure record, and an optional hybrid retention
+statement. `input` holds the presented records and the caller's held
+receipt hashes. `trust` holds the pairs: `roots`, the sender's `policy`,
+and `recipientPolicy`.
+
+`trust` MUST be read once, before any evidence, and a getter on it or on
+`roots` MUST NOT be called. A `trust` or `roots` that is not a plain
+object, has another member, or holds an accessor or a non-enumerable
+member MUST be refused as `hybrid-policy-invalid`. So MUST an absent
+`roots.issuer` or `policy`, and any policy that `createHybridPolicy` did
+not build. An input member named `pins`, `roots`, `policy`, or
+`recipientPolicy`, own or inherited, MUST be refused as
+`dispute-trust-not-input` before any evidence is verified, whatever its
+value.
+
+The disclosure record MUST be bound to the classic opening inside the
+verified hybrid wrapper. Its `openingHash` MUST be the hash of those
+octets, or the dispute is refused as `opening-unverified`. The recipient
+may be the arbiter by the thumbprint of an Ed25519 key in the `receipt`
+role of `roots.arbiter`; a key that policy pins only in its `checkpoint`
+role is not the arbiter's, and the record is refused as
+`recipient-not-party`. An opening the
+hybrid verifier refuses gives that verifier's code. A retention
+statement without `trust.recipientPolicy`, or one signed by a pair that
+policy does not pin, MUST be refused as `retention-signature`. The other
+codes, findings, and warnings are the classic report's.
 
 ## What the list asked for
 

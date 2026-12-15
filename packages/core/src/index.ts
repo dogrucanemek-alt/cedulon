@@ -20,10 +20,13 @@ export {
   findDecisionRecordChainBreak,
   generateDecisionRecordKeys,
   signDecisionRecord,
+  signHybridDecisionRecord,
   verifyDecisionRecord,
+  verifyHybridDecisionRecord,
   type DecisionKind,
   type DecisionRecordChainBreak,
   type DecisionRecordClaims,
+  type HybridDecisionRecord,
   type SignedDecisionRecord,
 } from "./decision-record.ts";
 export { failClosedEvaluate, naivePayAlwaysAllow } from "./fail-closed.ts";

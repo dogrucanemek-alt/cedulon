@@ -65,6 +65,20 @@ export type WindowsDeps = {
    * asked for. Empty when the caller passed none of those inputs.
    */
   timeAnchors: (input: WindowsInput) => WindowTimeAnchorNotes;
+  /**
+   * Findings placed before the run-level findings. The hybrid run passes the
+   * run findings and each window finding's copy. The classic path passes none.
+   */
+  initialFindings?: Array<Finding & { window?: number }>;
+  /**
+   * After window i's anchor is chosen, the classic input that window walks.
+   * The hybrid run uses it to keep an inclusion body only in the windows whose
+   * checkpoint set contains it. The classic path leaves it unset and walks the
+   * input it built.
+   */
+  prepareHybridWindow?: (index: number, anchor: SignedCheckpoint | undefined, draft: AuditInput) => AuditInput;
+  /** The hybrid run: an edge that faces a window without an accepted extract is outer. The classic run leaves it unset. */
+  gapAware?: boolean;
 };
 
 export type WindowInput = {
@@ -95,6 +109,12 @@ export type WindowsReport = {
   warnings: Finding[];
   resolved: number;
 };
+
+/** The lowest window whose extract was refused or never presented. Classic runs do not ask this. */
+function missingAcceptedExtract(windows: readonly { extract?: unknown }[]): string | null {
+  const index = windows.findIndex((window) => window.extract === null || typeof window.extract !== "object");
+  return index === -1 ? null : `window ${index} has no accepted extract`;
+}
 
 function tilingDetail(windows: WindowInput[], trust?: RailTrustPin): string | null {
   if (windows.length === 0) {
@@ -198,10 +218,62 @@ function crossWindowRefClashes(
   });
 }
 
+/** A copy the hybrid run registered, and the window finding it copies. Nothing else writes this map. */
+const windowFindingCopies = new WeakMap<object, object>();
+
+/** Records that `copy` is the run's copy of `original`. The count reads this map and writes nothing. */
+export function registerWindowFindingCopy(copy: object, original: object): void {
+  windowFindingCopies.set(copy, original);
+}
+
+/**
+ * The run's findings and every window report's findings, less each run finding
+ * the map holds whose original is still in that window's report by object
+ * identity. A classic report holds no copy, so this is the sum of the two lists.
+ */
+export function findingsCountedOnce<T extends { code: string; window?: number }>(
+  runFindings: readonly T[],
+  windows: readonly { findings: readonly object[] }[],
+): T[] {
+  const kept = runFindings.filter((finding) => {
+    const original = windowFindingCopies.get(finding);
+    if (original === undefined) return true;
+    const index = finding.window;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= windows.length) return true;
+    return !windows[index]!.findings.includes(original);
+  });
+  return [...kept, ...windows.flatMap((window) => window.findings as readonly T[])];
+}
+
+/** The length `findingsCountedOnce` gives. `formatWindows` prints this count. */
+export function countedFindingTotal(
+  runFindings: readonly { code: string; window?: number }[],
+  windows: readonly { findings: readonly object[] }[],
+): number {
+  return findingsCountedOnce(runFindings, windows).length;
+}
+
+/**
+ * A `pq-*` finding leaves the guarantee conditional. `reportGuarantee` does not
+ * do that on its own. Only the hybrid run passes it as its `guarantee`; the
+ * classic run keeps `reportGuarantee`, so a custom profile's code is judged as
+ * at 0.23.0.
+ */
+export function withPqGuarantee<T extends "conditional" | "unconditional">(
+  guarantee: T,
+  findings: readonly { code: string }[],
+): T {
+  return findings.some((finding) => finding.code.startsWith("pq-")) ? ("conditional" as T) : guarantee;
+}
+
 export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsReport {
   const { auditDetailed } = deps;
-  const findings: Array<Finding & { window?: number }> = [];
-  const tile = tilingDetail(input.windows, input.trust);
+  const findings: Array<Finding & { window?: number }> = [...(deps.initialFindings ?? [])];
+  // Only the hybrid walk sets `prepareHybridWindow`. A classic window with no
+  // extract still reaches `tilingDetail`, which reads `.body` and throws into
+  // the safety net. A hybrid gap is named here, and no other comparison runs.
+  const gap = deps.prepareHybridWindow !== undefined ? missingAcceptedExtract(input.windows) : null;
+  const tile = gap ?? tilingDetail(input.windows, input.trust);
   const tilingOk = tile === null;
   if (tile !== null) {
     findings.push({
@@ -217,6 +289,16 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
   const erasurePolicy = ownField(input, "erasurePolicy");
   input.windows.forEach((window, i) => {
     const extract = window.extract;
+    // A neighbour that was not presented is left out. A neighbour past the end
+    // of the run stays present and undefined, which is what one window does.
+    const neighbour = (index: number): { include: true; extract: PresentedExtract | undefined } | { include: false } => {
+      if (index < 0 || index >= input.windows.length) return { include: true, extract: undefined };
+      const adjacent = input.windows[index]?.extract;
+      if (adjacent !== null && typeof adjacent === "object") return { include: true, extract: adjacent };
+      return { include: false };
+    };
+    const previous = neighbour(i - 1);
+    const next = neighbour(i + 1);
     const windowInput: AuditInput = {
       issuerTrust: input.issuerTrust,
       witnessTrust: input.witnessTrust,
@@ -229,8 +311,8 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
       receipts: window.receipts,
       checkpoints: window.checkpoints,
       extract,
-      previousExtract: input.windows[i - 1]?.extract,
-      nextExtract: input.windows[i + 1]?.extract,
+      ...(previous.include ? { previousExtract: previous.extract } : {}),
+      ...(next.include ? { nextExtract: next.extract } : {}),
       trust: trustForWindow(input.trust, extract, tilingOk),
       disputePeriodMs: input.disputePeriodMs,
       verifierRole: input.verifierRole,
@@ -262,7 +344,8 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
         configurable: true,
       });
     }
-    details.push(auditDetailed(windowInput));
+    const finalInput = deps.prepareHybridWindow ? deps.prepareHybridWindow(i, anchor, windowInput) : windowInput;
+    details.push(auditDetailed(finalInput));
   });
 
   // One settlement row covers one receipt. Within a window the audit already
@@ -318,7 +401,17 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
   const removed = new Set<string>();
   let resolved = 0;
   details.forEach((d, i) => {
-    const isInner = (edge: Edge) => (edge === "opening" ? i > 0 : i < details.length - 1);
+    const acceptedAt = (index: number) => {
+      const adjacent = input.windows[index]?.extract;
+      return adjacent !== null && typeof adjacent === "object";
+    };
+    // In the hybrid run an edge that faces a gap is outer: the adjacent window
+    // must exist and its extract must have been accepted. The classic run keeps
+    // its rule, so its reports stay those of 0.23.0.
+    const isInner = (edge: Edge) =>
+      deps.gapAware
+        ? edge === "opening" ? i > 0 && acceptedAt(i - 1) : i < input.windows.length - 1 && acceptedAt(i + 1)
+        : edge === "opening" ? i > 0 : i < details.length - 1;
     for (const row of d.deferredRows) {
       const inner = row.edges.filter(isInner);
       if (inner.length === 0) continue;
@@ -401,7 +494,7 @@ export function runWindows(input: WindowsInput, deps: WindowsDeps): WindowsRepor
       ),
     ),
   ];
-  const hard = [...findings, ...windows.flatMap((r) => r.findings)];
+  const hard = findingsCountedOnce(findings, windows);
   const profile = input.profile ?? deps.defaultProfile;
   return {
     ok: windows.every((r) => r.ok) && findings.length === 0,

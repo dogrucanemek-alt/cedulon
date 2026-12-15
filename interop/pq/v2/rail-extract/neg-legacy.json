@@ -1,0 +1,39 @@
+{
+  "expected": {
+    "code": "pq-signature-missing",
+    "detail": "legacy-object",
+    "verdict": "refused"
+  },
+  "input": {
+    "caller": {
+      "policy": {
+        "issuerId": "cedulon-pq-v2 issuer",
+        "pins": [
+          "rail"
+        ]
+      }
+    },
+    "evidence": {
+      "extract": {
+        "body": {
+          "accountId": "cedulon-pq-v2 account",
+          "railId": "cedulon-pq-v2 rail",
+          "settlements": [
+            {
+              "amount": "2",
+              "currency": "EUR",
+              "ref": "cedulon-pq-v2 settlement",
+              "timestampMs": 1767225601000
+            }
+          ],
+          "windowEndMs": 1767312000000,
+          "windowStartMs": 1767225600000
+        },
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAm7ntF6KhH5H/qTU8slVoP5a6d/g0QhJIF5fDBf55I1w=\n-----END PUBLIC KEY-----\n",
+        "signature": "G+tml1aao/W1UtS8JBiuciEVwrq0JLjP9M931DiNlgz1PQKg/KZferDL+cwL/kmtU9sKLMzcoxUg82ZQpMwaAw=="
+      }
+    }
+  },
+  "record": "rail-extract",
+  "verify": "verifyHybridRailExtract"
+}

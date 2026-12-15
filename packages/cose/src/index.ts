@@ -40,6 +40,8 @@ export {
   CTY_ERASURE_RECORD,
   CTY_DISPUTE_OPENING,
   CTY_RECIPIENT_RETENTION,
+  CTY_RAIL_EXTRACT,
+  CTY_EFFECT_EXTRACT,
   CTY_DECISION,
   CTY_DECISION_RECORD,
   CTY_INCLUSION,
@@ -80,6 +82,7 @@ export {
   isBlindedHybridClassic,
   signPqCoseSign1,
   verifyHybridEnvelope,
+  verifyHolderPqHalf,
   verifyHybridEnvelopeWithPair,
   verifyPqHalf,
   type BlindedClassicParse,
@@ -92,10 +95,18 @@ export {
   HYBRID_PAIR_MAX,
   createHybridPolicy,
   HybridPolicy,
+  isPinnedPolicy,
   type HybridPin,
   type HybridPolicyConfig,
   type HybridPolicyResult,
   type HybridRole,
 } from "./pq-policy.ts";
+export { openHybridSibling, type HybridSiblingForm, type HybridSiblingResult } from "./pq-sibling.ts";
 export { pqProbeStatus, pqRuntimeAccounting } from "./pq-probe.ts";
+export {
+  signPqExtractSign1,
+  verifyHybridExtractEnvelope,
+  type HybridExtractClassic,
+  type HybridExtractMembers,
+} from "./pq-extract.ts";
 export { readPresentedJson } from "./presented-json.ts";

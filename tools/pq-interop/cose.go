@@ -36,6 +36,25 @@ const (
 	mlDSA44SPKI   = 1334
 )
 
+// The record types of packages/cose/src/cose.ts. A dispute opening is
+// classic only; it is read inside a disclosure-record file.
+const (
+	ctyErasureRecord    = "application/cedulon-erasure-record"
+	ctyDisclosureRecord = "application/cedulon-disclosure-record"
+	ctyDisputeOpening   = "application/cedulon-dispute-opening"
+	ctySealedDisclosure = "application/cedulon-sealed-disclosure"
+	ctyBlindedReceipt   = "application/cedulon-receipt+sd-cwt"
+	ctyKBT              = "application/kb+cwt"
+	ctyKemKey           = "application/cedulon-kem-key"
+)
+
+// The content types of the records of parts A1, A3 and A5 that v2 covers.
+const (
+	ctyRecipientRetention = "application/cedulon-recipient-retention"
+	ctyManifest           = "application/cedulon-manifest+cbor"
+	ctyDecisionRecord     = "application/cedulon-decision-record+cbor"
+)
+
 var edSPKIPrefix = mustHex("302a300506032b6570032100")
 var mlDsa87SpkiPrefix = mustHex("30820a32300b060960864801650304031303820a2100")
 
@@ -277,6 +296,41 @@ func headerBstr(h cborVal, key int64) ([]byte, error) {
 	return v.bstr, nil
 }
 
+// contentTypeOf is the content type both halves of a record carry, by
+// record: `receipt` and `checkpoint` for the v1 roles, and the v2 records.
+func contentTypeOf(record string) (string, bool) {
+	switch record {
+	case "receipt":
+		return ctyReceipt, true
+	case "checkpoint":
+		return ctyCheckpoint, true
+	case "erasure-record":
+		return ctyErasureRecord, true
+	case "disclosure-record":
+		return ctyDisclosureRecord, true
+	case "dispute-opening":
+		return ctyDisputeOpening, true
+	case "recipient-retention":
+		return ctyRecipientRetention, true
+	case "manifest":
+		return ctyManifest, true
+	case "decision-record":
+		return ctyDecisionRecord, true
+	case "countersign":
+		return ctyCountersign, true
+	case "inclusion":
+		return ctyInclusion, true
+	case "rail-extract":
+		return ctyRailExtract, true
+	case "effect-extract":
+		return ctyEffectExtract, true
+	case "blinded-holder":
+		return ctyBlindedReceipt, true
+	default:
+		return "", false
+	}
+}
+
 // verifyHybrid checks the two presented envelopes. It rebuilds each
 // Sig_structure from the protected header bytes and payload bytes it just
 // parsed. A sigStructureHex field on the JSON is never read.
@@ -319,9 +373,9 @@ func verifyHybrid(classic, pq []byte, edRaw ed25519.PublicKey, pqKey *mldsa.Publ
 	if err != nil {
 		return err
 	}
-	wantCT := ctyReceipt
-	if role == "checkpoint" {
-		wantCT = ctyCheckpoint
+	wantCT, ok := contentTypeOf(role)
+	if !ok {
+		return errors.New("role")
 	}
 	if algL != algEd25519 || algR != algMLDSA87 {
 		return errors.New("algorithm")

@@ -9,13 +9,16 @@
 import assert from "node:assert/strict";
 import { createPublicKey } from "node:crypto";
 import { describe, it } from "node:test";
+import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA384, KEM_MLKEM1024_P384 } from "hpke";
 
 import { verifyDispute, type DisputeReport } from "@cedulon/audit";
-import { createHybridPolicy, pemPqSigner, pemSigner, type HybridPolicy } from "@cedulon/cose";
+import { createHybridPolicy, decodeCoseSign1, pemPqSigner, pemSigner, type HybridPolicy } from "@cedulon/cose";
 import {
   MemoryRecipientHistory,
   MemorySenderHistory,
   STRUCTURAL_CLAIMS,
+  openEncrypt0,
+  openSealedDisclosure,
   sealDisclosure,
   verifyDisputeSealed,
   type HybridRecord,
@@ -51,12 +54,30 @@ import {
   bytesOf,
   checkOptions,
   checked,
+  claimsFor,
+  hexOf,
   holder,
   provePossession,
+  sha256,
+  signStatement,
   type KeyHolder,
   type Party,
 } from "./helpers/disclosure-hpke-kem.ts";
 import { ed25519Pair, mlDsa87Pair, receiptClaims, requirePositiveRuntime } from "./pq-fixtures.ts";
+import {
+  V2_KEM_RECIPIENT_SEED,
+  VectorFileError,
+  buildCaller,
+  canonicalJson,
+  checkExpected,
+  readVectorFile,
+  referenceExpected,
+  sealedRecordFacts,
+  seedOf,
+  signerKeys,
+  type V2Signer,
+  type VectorFile,
+} from "./pq-v2-vectors.ts";
 
 /** The five claims a blinded receipt can redact, in the order the issuer writes their disclosures. */
 const HIDEABLE = ["payer", "payee", "amount", "currency", "x402PaymentRef"];
@@ -315,6 +336,280 @@ describe("verifyDisputeSealed: end to end", () => {
       ["recipient-retention-unstated"],
     );
     assertRowsOpened(opened(result));
+  });
+});
+
+/** A member whose keys are the v2 signer's, derived from its labels, so its pins are `interop/pq/v2/pins/<signer>.json`. */
+function v2Member(signer: V2Signer): Member {
+  const k = signerKeys(signer);
+  return {
+    ed: k.ed,
+    signer: pemSigner(k.ed.privateKeyPem, k.ed.publicKeyPem),
+    pqSigner: pemPqSigner(k.ml.privateKeyPem, k.ml.publicKeyPem),
+    pin: { ed25519Spki: k.ed.publicKeyPem, mlDsa87Spki: k.ml.publicKeyPem },
+    thumbprint: keyThumbprint(k.ed.publicKeyPem),
+  };
+}
+
+/** The recipient's MLKEM1024-P384 public key for the 32-octet private key the seed label names. */
+async function kemPublicKeyOf(privateKey: Uint8Array): Promise<Uint8Array> {
+  const suite = new CipherSuite(KEM_MLKEM1024_P384, KDF_HKDF_SHA384, AEAD_AES_256_GCM);
+  const priv = await suite.DeserializePrivateKey(privateKey, true);
+  const subtle = globalThis.crypto.subtle as SubtleCrypto & { getPublicKey(key: CryptoKey, usages: string[]): Promise<CryptoKey> };
+  return new Uint8Array(await suite.SerializePublicKey(await subtle.getPublicKey(priv as unknown as CryptoKey, ["encapsulateBits"]) as never));
+}
+
+type SealedVector = {
+  /** The vector file as JSON data, `expected` still to be set. */
+  file: Record<string, unknown>;
+  hashes: string[];
+  /** Each sealed object's plaintext, opened here from its classic payload with that object's own receipt hash. */
+  plaintexts: { receiptHash: string; plaintextHex: string }[];
+  /** The receipts verifyDisputeSealed opens from the same objects: their business claims. */
+  receipts: readonly OpenedReceipt[];
+  kemStatementHash: string;
+  record: DisclosureRecord;
+};
+
+let sealedVectorMade: Promise<SealedVector> | undefined;
+
+/**
+ * The world of the two-object test above, with v2 keys: the issuer signs the
+ * receipts, the opening, the record and the sealed objects; the recipient is
+ * the payee party and holds the KEM key of `cedulon-pq-v2 kem recipient seed`.
+ */
+function sealedVector(): Promise<SealedVector> {
+  sealedVectorMade ??= (async () => {
+    const issuer = v2Member("issuer");
+    const recipient = v2Member("recipient");
+    const holderKeys = ed25519Pair();
+    const receipt = (): Receipt => {
+      const signed = signHybridBlindedReceipt(receiptClaims(), issuer.signer, holderKeys.publicKeyPem, issuer.pqSigner);
+      return { hash: signed.receiptHash, issued: signed.issued, pqCoseHex: signed.pqCoseHex, disclosures: signed.disclosures };
+    };
+    const a = receipt();
+    const b = receipt();
+    const hashes = [a.hash, b.hash].sort();
+    const rows = hashes.map((hash) => ({ receiptHash: hash, claims: hash === a.hash ? ["payee", "amount"] : ["amount"] }));
+    const opening = signDisputeOpening(
+      { disputeId: DISPUTE, receiptHashes: hashes, opener: issuer.thumbprint, parties: [recipient.thumbprint], claims: rows, checks: ["manifest-terms"] },
+      issuer.ed.privateKeyPem,
+      issuer.ed.publicKeyPem,
+    );
+    const openingHash = disputeOpeningHash(opening);
+    const record = recordOf({ sender: issuer, recipient, hashes, rows, openingHash });
+    const receiptPolicy = policyOf([issuer.pin]);
+    const recordPolicy = policyOf([issuer.pin]);
+    const roots = { issuerRootPem: [issuer.ed.publicKeyPem], payeeRootPem: [recipient.ed.publicKeyPem], arbiterPem: [] };
+
+    const privateKey = seedOf(V2_KEM_RECIPIENT_SEED);
+    const publicKey = await kemPublicKeyOf(privateKey);
+    const openingBytes = bytesOf(openingHash);
+    const imported = MemoryRecipientHistory.importData({
+      version: 1,
+      keys: [{ kemKeyHash: hexOf(sha256(publicKey)), disputeId: DISPUTE, openingHash }],
+      revocations: [],
+    });
+    assert.ok(imported.ok, imported.ok ? "" : `${imported.code}: ${imported.detail}`);
+    if (!imported.ok) throw new Error("unreachable");
+    const key: KeyHolder = {
+      party: recipient,
+      publicKey,
+      privateKey,
+      statement: signStatement(recipient, claimsFor(recipient, publicKey, { disputeId: DISPUTE, openingHash: openingBytes })),
+    };
+    const history = new MemorySenderHistory();
+    const verified = checked(key.statement, checkOptions(recipient, { disputeId: DISPUTE, openingHash: openingBytes }));
+    await provePossession(history, imported.history, key, verified);
+    const status = await acceptedStatus(history, recipient, verified);
+    const byHash = new Map([a, b].map((r) => [r.hash, r]));
+    const sealedResult = await sealDisclosure(history, {
+      record: {
+        recipient: recipient.thumbprint,
+        disclosureRecordHash: disclosureRecordHash(record),
+        receiptHashes: hashes,
+        claims: rows,
+        retentionUntilMs: RETENTION_UNTIL,
+        pair: { edKey: createPublicKey(issuer.pin.ed25519Spki), pqKey: createPublicKey(issuer.pin.mlDsa87Spki) },
+      },
+      disputeId: DISPUTE,
+      openingHash,
+      recipientRetentionUntilMs: RETENTION_UNTIL,
+      receipts: rows.map((row) => {
+        const r = byHash.get(row.receiptHash)!;
+        return { receiptHash: r.hash, issued: r.issued, pqCoseHex: r.pqCoseHex, disclosures: row.claims.map((name) => r.disclosures[HIDEABLE.indexOf(name)]!) };
+      }),
+      receiptPolicy,
+      holder: pemSigner(holderKeys.privateKeyPem, holderKeys.publicKeyPem),
+      kemStatement: key.statement,
+      kemPins: [recipient.pin],
+      status,
+      signer: issuer.signer,
+      pqSigner: issuer.pqSigner,
+      clock: () => NOW,
+    });
+    assert.equal(sealedResult.ok, true, sealedResult.ok ? "" : `${sealedResult.code}: ${sealedResult.detail}`);
+    if (!sealedResult.ok) throw new Error("unreachable");
+    const sealed = sealedResult.sealed;
+    assert.equal(sealed.length, 2);
+
+    const kemStatementHash = hexOf(verified.kemStatementHash);
+    const plaintexts: SealedVector["plaintexts"] = [];
+    for (let i = 0; i < sealed.length; i += 1) {
+      const encrypt0 = decodeCoseSign1(Buffer.from(sealed[i]!.receipt.coseHex, "hex")).payload;
+      const plain = await openEncrypt0(encrypt0, {
+        recipientPrivateKey: seedOf(V2_KEM_RECIPIENT_SEED),
+        kid: recipient.thumbprint,
+        kemStatementHash: bytesOf(kemStatementHash),
+        receiptHash: bytesOf(hashes[i]!),
+        externalAad: bytesOf(disclosureRecordHash(record)),
+      });
+      assert.equal(plain.ok, true, plain.ok ? "" : `${plain.code}: ${plain.detail}`);
+      if (!plain.ok) throw new Error("unreachable");
+      plaintexts.push({ receiptHash: hashes[i]!, plaintextHex: hexOf(plain.plaintext) });
+    }
+    const disputed = await verifyDisputeSealed(
+      { opening, disclosure: record, pins: roots, heldReceiptHashes: hashes, policy: recordPolicy },
+      sealed,
+      { receiptPolicy, kemStatement: key.statement, kemPins: [recipient.pin], recipientPrivateKey: seedOf(V2_KEM_RECIPIENT_SEED) },
+    );
+    const receipts = opened(disputed);
+    const file = {
+      record: "sealed",
+      verify: "openSealedDisclosure",
+      input: {
+        evidence: { record, opening, sealed },
+        caller: {
+          recordPolicy: { issuerId: "cedulon-pq-v2 issuer", pins: ["issuer"] },
+          receiptPolicy: { issuerId: "cedulon-pq-v2 issuer", pins: ["issuer"] },
+          kemStatementHash,
+          recipientSeed: V2_KEM_RECIPIENT_SEED,
+          roots: { issuer: ["issuer"], payee: ["recipient"], arbiter: [] },
+          heldReceiptHashes: hashes,
+        },
+      },
+      expected: null as unknown,
+    };
+    return { file, hashes, plaintexts, receipts, kemStatementHash, record };
+  })();
+  return sealedVectorMade;
+}
+
+/** The file through JSON, as it would be read from disk, with this `expected`. */
+function sealedFile(v: SealedVector, expected: unknown, edit?: (file: Record<string, any>) => void): VectorFile {
+  const copy = JSON.parse(JSON.stringify({ ...v.file, expected })) as Record<string, any>;
+  edit?.(copy);
+  return readVectorFile(Buffer.from(JSON.stringify(copy)), "sealed/positive.json");
+}
+
+type StatedSealed = { verdict: string; receipts: { receiptHash: string; claims: { value: unknown }[] }[]; plaintexts: { receiptHash: string; plaintextHex: string }[] };
+
+/** The expected a positive sealed file states: the reference's receipts, and the plaintexts opened here object by object. */
+async function statedExpected(v: SealedVector): Promise<StatedSealed> {
+  const reference = (await referenceExpected(sealedFile(v, null))) as { receipts: unknown };
+  return JSON.parse(JSON.stringify({ verdict: "opened", receipts: reference.receipts, plaintexts: v.plaintexts }));
+}
+
+function flipHex(hex: string, at: number): string {
+  return hex.slice(0, at) + (hex[at] === "0" ? "1" : "0") + hex.slice(at + 1);
+}
+
+describe("v2 sealed form: a disclosure record listing two receipts, opened in two stages", () => {
+  it("opens both sealed objects: receipts equal verifyDisputeSealed's, and each plaintext equals its own object's opening with its own receipt hash", async () => {
+    if (!requirePositiveHpkeRuntime()) return;
+    const v = await sealedVector();
+    assert.notEqual(v.plaintexts[0]!.plaintextHex, v.plaintexts[1]!.plaintextHex);
+    const reference = (await referenceExpected(sealedFile(v, null))) as { verdict: string; receipts: OpenedReceipt[]; plaintexts: unknown };
+    assert.equal(reference.verdict, "opened");
+    assert.equal(canonicalJson(reference.plaintexts), canonicalJson(v.plaintexts));
+    assert.deepEqual(
+      reference.receipts.map((r) => r.receiptHash),
+      v.hashes,
+    );
+    const business = reference.receipts.map((r) => ({ receiptHash: r.receiptHash, claims: r.claims.filter((c) => !STRUCTURAL_CLAIMS.includes(c.name)) }));
+    assert.equal(canonicalJson(business), canonicalJson(JSON.parse(JSON.stringify(v.receipts))));
+    await checkExpected(sealedFile(v, await statedExpected(v)));
+  });
+
+  for (const [what, edit] of [
+    ["the first object's plaintext changed", (e: StatedSealed) => { e.plaintexts[0]!.plaintextHex = flipHex(e.plaintexts[0]!.plaintextHex, 0); }],
+    ["the second object's plaintext changed", (e: StatedSealed) => { e.plaintexts[1]!.plaintextHex = flipHex(e.plaintexts[1]!.plaintextHex, 10); }],
+    ["the plaintexts in the other order", (e: StatedSealed) => { e.plaintexts.reverse(); }],
+    ["the second object's plaintext under the first object's receiptHash", (e: StatedSealed) => { e.plaintexts[1]!.receiptHash = e.plaintexts[0]!.receiptHash; }],
+    ["the first object's plaintext only", (e: StatedSealed) => { e.plaintexts.pop(); }],
+    ["the second receipt's claims changed", (e: StatedSealed) => { e.receipts[1]!.claims[0]!.value = "changed"; }],
+    ["the receipts in the other order", (e: StatedSealed) => { e.receipts.reverse(); }],
+  ] as const) {
+    it(`fails a sealed file whose expected has ${what}`, async () => {
+      if (!requirePositiveHpkeRuntime()) return;
+      const v = await sealedVector();
+      const expected = await statedExpected(v);
+      edit(expected);
+      await assert.rejects(() => checkExpected(sealedFile(v, expected)), (err: unknown) => err instanceof VectorFileError && err.fault === "expected-mismatch");
+    });
+  }
+
+  it("refuses the parsed disclosure record in place of the facts verifyDisclosureRecordWithPair establishes (disclosure-encoding)", async () => {
+    if (!requirePositiveHpkeRuntime()) return;
+    const v = await sealedVector();
+    const file = sealedFile(v, null);
+    const c = buildCaller(file);
+    const result = await openSealedDisclosure({
+      record: file.evidence.record as never,
+      recordPolicy: c.recordPolicy as HybridPolicy,
+      receiptPolicy: c.receiptPolicy as HybridPolicy,
+      kemStatementHash: v.kemStatementHash,
+      recipientPrivateKey: seedOf(V2_KEM_RECIPIENT_SEED),
+      sealed: file.evidence.sealed as unknown[],
+    });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.code, "disclosure-encoding");
+  });
+
+  it("a JSON round trip of a built policy passed to openSealedDisclosure is refused: hybrid-policy-invalid as the receipt policy, and as the cause of disclosure-envelope-unsigned as the record policy", async () => {
+    if (!requirePositiveHpkeRuntime()) return;
+    const v = await sealedVector();
+    const file = sealedFile(v, null);
+    const c = buildCaller(file);
+    const facts = sealedRecordFacts(file.evidence, c);
+    // openSealedDisclosure names an envelope that does not verify disclosure-envelope-unsigned, with the cause in the detail.
+    const MEASURED = { recordPolicy: "disclosure-envelope-unsigned", receiptPolicy: "hybrid-policy-invalid" } as const;
+    for (const member of ["recordPolicy", "receiptPolicy"] as const) {
+      const result = await openSealedDisclosure({
+        record: facts as never,
+        recordPolicy: (member === "recordPolicy" ? JSON.parse(JSON.stringify(c.recordPolicy)) : c.recordPolicy) as HybridPolicy,
+        receiptPolicy: (member === "receiptPolicy" ? JSON.parse(JSON.stringify(c.receiptPolicy)) : c.receiptPolicy) as HybridPolicy,
+        kemStatementHash: v.kemStatementHash,
+        recipientPrivateKey: seedOf(V2_KEM_RECIPIENT_SEED),
+        sealed: file.evidence.sealed as unknown[],
+      });
+      assert.equal(result.ok, false, member);
+      if (!result.ok) {
+        assert.equal(result.code, MEASURED[member], `${member}: ${result.detail}`);
+        assert.match(result.detail, /hybrid-policy-invalid/);
+      }
+    }
+  });
+
+  it("states a stage-one refusal as { verdict: refused, code }: one of the two sealed objects alone", async () => {
+    if (!requirePositiveHpkeRuntime()) return;
+    const v = await sealedVector();
+    const reference = await referenceExpected(sealedFile(v, null, (f) => f.input.evidence.sealed.pop()));
+    assert.deepEqual(reference, { verdict: "refused", code: "disclosure-receipt-set" });
+  });
+
+  it("fails a file whose record does not verify under its own references, with the file's name; it is never a verdict", async () => {
+    if (!requirePositiveHpkeRuntime()) return;
+    const v = await sealedVector();
+    const file = sealedFile(v, null, (f) => {
+      f.input.caller.heldReceiptHashes = [v.hashes[0]];
+    });
+    await assert.rejects(() => referenceExpected(file), (err: unknown) => {
+      assert.ok(err instanceof VectorFileError);
+      assert.equal(err.fault, "reference-refused");
+      assert.equal(err.file, "sealed/positive.json");
+      return true;
+    });
   });
 });
 
