@@ -80,6 +80,18 @@ describe("posted drafts are frozen", () => {
   });
 });
 
+describe("the pq-hybrid working copy", () => {
+  it("pq-hybrid-02 has its source and no archive text, is not listed as posted, and follows the posted -01", () => {
+    const files = new Set(listed().map((e) => e.file));
+    assert.ok(existsSync(join(spec, "draft-dogru-cedulon-pq-hybrid-02.md")), "spec/draft-dogru-cedulon-pq-hybrid-02.md is missing");
+    assert.equal(existsSync(join(spec, "draft-dogru-cedulon-pq-hybrid-02.txt")), false, "pq-hybrid-02 carries an archive text, which means posted");
+    assert.equal(files.has("draft-dogru-cedulon-pq-hybrid-02.md"), false, "pq-hybrid-02 is listed as posted");
+    for (const posted of ["draft-dogru-cedulon-pq-hybrid-01.txt", "draft-dogru-cedulon-pq-hybrid-01.md"]) {
+      assert.ok(files.has(posted), `${posted} is not listed as posted`);
+    }
+  });
+});
+
 describe("the datatracker comparison (no network)", () => {
   const h = "0".repeat(64);
   const sample = [

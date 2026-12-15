@@ -9,6 +9,7 @@ import {
   AUDIT_MAX_INCLUSIONS,
   AUDIT_MAX_RECEIPTS,
   AUDIT_MAX_SETTLEMENTS,
+  AUDIT_MAX_WINDOWS,
 } from "@cedulon/audit";
 import {
   CBOR_MAX_BYTES,
@@ -46,6 +47,7 @@ const CODE: Record<string, { value: number; error: string; where: string }> = {
   "Audit time anchors": { value: AUDIT_MAX_CHECKPOINTS, error: "audit-too-large", where: "audit()" },
   "Audit extract anchors": { value: AUDIT_MAX_CHECKPOINTS, error: "audit-too-large", where: "audit()" },
   "Audit inclusion receipts": { value: AUDIT_MAX_INCLUSIONS, error: "audit-too-large", where: "audit()" },
+  "Hybrid windows": { value: AUDIT_MAX_WINDOWS, error: "audit-too-large", where: "auditWindowsHybrid()" },
 };
 
 function assertDocMatchesCode(md: string): void {

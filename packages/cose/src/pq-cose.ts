@@ -45,7 +45,7 @@ import { ensureSignProbe, type PqSigner } from "./signer.ts";
 
 /** COSE algorithm identifier for ML-DSA-87 (RFC 9964). */
 export const COSE_ALG_ML_DSA_87 = -50;
-const PAIR = "cedulon-pair";
+export const PAIR = "cedulon-pair";
 
 /** Each envelope, before any hex scan or CBOR decode. */
 export const HYBRID_HEX_MAX = 2 * CBOR_MAX_BYTES;
@@ -67,7 +67,7 @@ export type HybridVerifyResult =
     };
 
 /** A refusal from the hybrid verifier: the failure half of `HybridVerifyResult`. */
-type HybridVerifyFailure = Exclude<HybridVerifyResult, { ok: true }>;
+export type HybridVerifyFailure = Exclude<HybridVerifyResult, { ok: true }>;
 
 /**
  * The pair a hybrid envelope verified under: the Ed25519 key that verified the
@@ -85,7 +85,7 @@ export type HybridVerifiedPair = {
  */
 export type HybridEnvelopePairResult = { ok: true; pair: HybridVerifiedPair } | HybridVerifyFailure;
 
-function fail(code: HybridVerifyFailure["code"], detail: string): HybridVerifyFailure {
+export function fail(code: HybridVerifyFailure["code"], detail: string): HybridVerifyFailure {
   return { ok: false, code, detail };
 }
 
@@ -124,7 +124,7 @@ function hasAccessor(value: Record<string, unknown>): boolean {
   return false;
 }
 
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) {
     return false;
   }
@@ -135,7 +135,7 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return d === 0;
 }
 
-function readHex(hex: string, tooLong: string): { ok: true; bytes: Uint8Array } | { ok: false; detail: string } {
+export function readHex(hex: string, tooLong: string): { ok: true; bytes: Uint8Array } | { ok: false; detail: string } {
   if (hex.length > HYBRID_HEX_MAX) {
     return { ok: false, detail: tooLong };
   }
@@ -518,7 +518,7 @@ function findPair(
   return { ok: true, edKey: pair.edKey, pqKey: pair.pqKey };
 }
 
-function cryptoOk(key: KeyObject, tbs: Uint8Array, signature: Uint8Array): boolean {
+export function cryptoOk(key: KeyObject, tbs: Uint8Array, signature: Uint8Array): boolean {
   try {
     return verify(null, Buffer.from(tbs), key, Buffer.from(signature));
   } catch {
@@ -687,6 +687,7 @@ function openHalves(
     pq.msg.payload,
     classicBytes,
     expectedContentType,
+    "record",
   );
   if (profile !== null) {
     return { ok: false, result: fail("pq-suite-mismatch", profile) };
@@ -706,7 +707,7 @@ function openHalves(
   };
 }
 
-function openCose(
+export function openCose(
   bytes: Uint8Array,
 ): { ok: true; msg: ReturnType<typeof decodeCoseSign1>; header: CborMap } | { ok: false; detail: string } {
   try {
@@ -722,6 +723,11 @@ function openCose(
   }
 }
 
+/**
+ * `classicLabels` names the label rule of the classic half: "record" for every
+ * hybrid record and for `verifyPqHalf`, "kbt" only on the holder PQ half's own
+ * path, whose classic half is a Key Binding Token.
+ */
 function profileProblem(
   classicHeader: CborMap,
   pqHeader: CborMap,
@@ -729,8 +735,10 @@ function profileProblem(
   pqPayload: Uint8Array,
   classicBytes: Uint8Array,
   expectedContentType: string,
+  classicLabels: "record" | "kbt",
 ): string | null {
-  const labels = labelProblem(classicHeader, false) ?? labelProblem(pqHeader, true);
+  const classicProblem = classicLabels === "kbt" ? kbtLabelProblem(classicHeader) : labelProblem(classicHeader, false);
+  const labels = classicProblem ?? labelProblem(pqHeader, true);
   if (labels !== null) {
     return labels;
   }
@@ -792,7 +800,97 @@ function labelProblem(header: CborMap, pq: boolean): string | null {
   return null;
 }
 
-function pairProblem(value: CborVal | undefined, digest: Uint8Array): string | null {
+/**
+ * The label rule of a Key Binding Token as the classic half: the labels every
+ * classic half may carry, plus `typ` 294 and `kcwt`, which make it a KBT
+ * (draft-ietf-spice-sd-cwt-09 section 8.1). Only the holder PQ half's path
+ * applies it; `verifyPqHalf` keeps the record rule above.
+ */
+function kbtLabelProblem(header: CborMap): string | null {
+  for (const [key, value] of header.$map) {
+    if (key === COSE_HDR_ALG || key === 2 || key === COSE_HDR_CONTENT_TYPE || key === COSE_HDR_KID) {
+      continue;
+    }
+    if (key === COSE_HDR_KCWT || (key === COSE_HDR_TYP && value === KBT_TYP)) {
+      continue;
+    }
+    if (key === PAIR) {
+      return "classic-pair-label";
+    }
+    return "protected-label";
+  }
+  return null;
+}
+
+/**
+ * The holder's PQ half of a blinded presentation, on a verification path of
+ * its own. `kbt` is the Key Binding Token octets the classic verifier accepted
+ * under the credential's `cnf` key, and `holderKey` is the ML-DSA-87 key the
+ * caller read from claim -71101 of the credential the issuer's pair verified;
+ * neither comes from the half itself. The half is laid out as
+ * `signPqCoseSign1(kbt, holderPq, CTY_KBT)` lays it out: alg -50, the KBT's
+ * content type and payload, the pair digest over the KBT octets, and the kid
+ * of `holderKey`. It carries no `typ` and no `kcwt`: it is not a KBT. The hex
+ * is bounded before it is scanned. Returns a result and does not throw.
+ */
+export function verifyHolderPqHalf(kbt: Uint8Array, holderPqCoseHex: unknown, holderKey: KeyObject): HybridVerifyResult {
+  try {
+    return verifyHolderPqHalfInner(kbt, holderPqCoseHex, holderKey);
+  } catch {
+    return fail("pq-signature-bad", "pq-verify");
+  }
+}
+
+function verifyHolderPqHalfInner(kbt: Uint8Array, holderPqCoseHex: unknown, holderKey: KeyObject): HybridVerifyResult {
+  if (holderPqCoseHex === undefined || holderPqCoseHex === "") {
+    return fail("pq-signature-missing", "pq-absent");
+  }
+  if (typeof holderPqCoseHex !== "string") {
+    return fail("pq-signature-bad", "pq-hex-type");
+  }
+  if (holderPqCoseHex.length > HYBRID_HEX_MAX) {
+    return fail("pq-signature-bad", "pq-hex-too-long");
+  }
+  if (!ensureVerifyProbe()) {
+    return fail("pq-unsupported-runtime", "runtime");
+  }
+  if (holderKey.type !== "public" || (holderKey.asymmetricKeyType as string | undefined) !== "ml-dsa-87") {
+    return fail("pq-suite-mismatch", "holder-key");
+  }
+  const classic = openCose(kbt);
+  if (!classic.ok) {
+    return fail("pq-suite-mismatch", classic.detail);
+  }
+  const pqParsed = readHex(holderPqCoseHex, "pq-hex-too-long");
+  if (!pqParsed.ok) {
+    return fail("pq-signature-bad", pqParsed.detail);
+  }
+  const pq = openCose(pqParsed.bytes);
+  if (!pq.ok) {
+    return fail("pq-signature-bad", pq.detail);
+  }
+  const profile = profileProblem(classic.header, pq.header, classic.msg.payload, pq.msg.payload, kbt, CTY_KBT, "kbt");
+  if (profile !== null) {
+    return fail("pq-suite-mismatch", profile);
+  }
+  const kid = mapGet(pq.header, COSE_HDR_KID);
+  if (!(kid instanceof Uint8Array)) {
+    return fail("pq-suite-mismatch", "cose-protected-header");
+  }
+  if (!bytesEqual(kid, kidFromDer(holderKey.export({ type: "spki", format: "der" })))) {
+    return fail("issuer-key-mismatch", "kid");
+  }
+  if (pq.msg.signature.length !== ML_DSA_87_SIG_LEN) {
+    return fail("pq-signature-bad", "pq-signature-length");
+  }
+  notePqEvidenceVerify();
+  if (!cryptoOk(holderKey, sigStructure(pq.msg.protectedHeader, pq.msg.payload), pq.msg.signature)) {
+    return fail("pq-signature-bad", "pq-verify");
+  }
+  return { ok: true };
+}
+
+export function pairProblem(value: CborVal | undefined, digest: Uint8Array): string | null {
   if (!Array.isArray(value) || value.length !== 3 || value[0] !== 1) {
     return "pair-value";
   }
@@ -833,12 +931,27 @@ export function signPqCoseSign1(
   }
   const payload = Uint8Array.from(classicPayload(classicCoseBytes, expectedContentType));
   const digest = createHash("sha384").update(classicCoseBytes).digest();
+  return signPqHalf(payload, digest, parsed.der, pqSigner, expectedContentType);
+}
+
+/**
+ * The PQ COSE_Sign1 both signing variants lay out: alg -50, the content type,
+ * kid, and the `cedulon-pair` header holding `digest`, over `payload`. It is
+ * returned only after it verifies under `pqDer`, the signer's declared key.
+ */
+export function signPqHalf(
+  payload: Uint8Array,
+  digest: Uint8Array,
+  pqDer: Buffer,
+  pqSigner: PqSigner,
+  expectedContentType: string,
+): Uint8Array {
   const header = Uint8Array.from(
     encodeCbor(
       cborMap([
         [COSE_HDR_ALG, COSE_ALG_ML_DSA_87],
         [COSE_HDR_CONTENT_TYPE, expectedContentType],
-        [COSE_HDR_KID, kidFromDer(parsed.der)],
+        [COSE_HDR_KID, kidFromDer(pqDer)],
         [PAIR, [1, [COSE_ALG_ED25519, COSE_ALG_ML_DSA_87], new Uint8Array(digest)]],
       ]),
     ),
@@ -849,7 +962,7 @@ export function signPqCoseSign1(
   }
   let key: KeyObject;
   try {
-    key = createPublicKey({ key: parsed.der, format: "der", type: "spki" });
+    key = createPublicKey({ key: pqDer, format: "der", type: "spki" });
   } catch {
     throw new Error("cose-key-type");
   }

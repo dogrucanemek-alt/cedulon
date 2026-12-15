@@ -30,6 +30,7 @@ import {
   signPqCoseSign1,
   verifyCoseSign1,
   type HybridPolicy,
+  type HybridPolicyConfig,
   type PqSigner,
 } from "@cedulon/cose";
 import { ambiguousRoleKid } from "../packages/cose/dist/pq-policy.js";
@@ -65,6 +66,26 @@ function policy(ed: string, pq: string) {
     receiptPairs: [pin],
     checkpointPairs: [pin],
   });
+}
+
+/** A config that differs from an accepted one only in its issuerId. */
+function issuerConfig(issuerId: string): HybridPolicyConfig {
+  const pins = goPins();
+  const pin = pairOf(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem);
+  return { mode: "hybrid", issuerId, receiptPairs: [pin], checkpointPairs: [pin] };
+}
+
+const ISSUER_ID_REFUSED = { code: "hybrid-policy-invalid", detail: "issuer-id" };
+
+function assertIssuerIdRefused(issuerId: string): void {
+  assert.deepEqual(refusal(createHybridPolicy(issuerConfig(issuerId))), ISSUER_ID_REFUSED, JSON.stringify(issuerId));
+}
+
+function assertIssuerIdAccepted(issuerId: string): void {
+  const created = createHybridPolicy(issuerConfig(issuerId));
+  assert.equal(created.ok, true, JSON.stringify(created));
+  if (!created.ok) return;
+  assert.equal(created.policy.issuerId, issuerId);
 }
 
 function refusal(value: unknown): { code: string; detail: string } {
@@ -106,6 +127,81 @@ describe("hybrid policy", () => {
       refusal(createHybridPolicy({ ...base, issuerId: "ok", extra: true } as never)).detail,
       "config-shape",
     );
+  });
+
+  it("refuses a lone high surrogate as the whole issuerId", () => {
+    assertIssuerIdRefused("\ud800");
+  });
+
+  it("accepts the same high surrogate when a low surrogate follows it", () => {
+    if (!requirePositiveRuntime()) return;
+    assertIssuerIdAccepted("\ud800\udc00");
+  });
+
+  it("refuses a lone low surrogate inside the issuerId", () => {
+    assertIssuerIdRefused("a\udc00b");
+  });
+
+  it("accepts a low surrogate inside the issuerId when a high surrogate precedes it", () => {
+    if (!requirePositiveRuntime()) return;
+    assertIssuerIdAccepted("a\ud83d\ude00b");
+  });
+
+  it("refuses a high surrogate at the end of the issuerId, also after a pair and at the length bound", () => {
+    assertIssuerIdRefused("issuer\udbff");
+    assertIssuerIdRefused("issuer\ud83d\ude00\ud83d");
+    assertIssuerIdRefused("a".repeat(255) + "\ud83d");
+  });
+
+  it("accepts a surrogate pair at the end of the issuerId, also at the length bound", () => {
+    if (!requirePositiveRuntime()) return;
+    assertIssuerIdAccepted("issuer\udbff\udfff");
+    assertIssuerIdAccepted("a".repeat(254) + "\ud83d\ude00");
+  });
+
+  it("refuses surrogates out of order, doubled, or split by another unit", () => {
+    assertIssuerIdRefused("\ude00\ud83d");
+    assertIssuerIdRefused("\ud83d\ud83d\ude00");
+    assertIssuerIdRefused("\ud83d\ude00\ude00");
+    assertIssuerIdRefused("\ud83dx\ude00");
+  });
+
+  it("reads issuerId once: the value it checks is the value the policy keeps", () => {
+    if (!requirePositiveRuntime()) return;
+    for (const [first, later] of [
+      ["issuer-a", "issuer-\ud800"],
+      ["issuer-a", "issuer-b"],
+    ]) {
+      let reads = 0;
+      const config = issuerConfig("unused") as unknown as Record<string, unknown>;
+      Object.defineProperty(config, "issuerId", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return reads === 1 ? first : later;
+        },
+      });
+      const created = createHybridPolicy(config as unknown as HybridPolicyConfig);
+      assert.equal(reads, 1, `${JSON.stringify(later)}: issuerId is read once`);
+      assert.equal(created.ok, true, JSON.stringify(created));
+      if (!created.ok) continue;
+      assert.equal(created.policy.issuerId, first);
+    }
+  });
+
+  it("accepts consecutive surrogate pairs and other text outside ASCII", () => {
+    if (!requirePositiveRuntime()) return;
+    assertIssuerIdAccepted("\ud83d\ude00\ud83d\ude00");
+    assertIssuerIdAccepted("\ud83d\ude00".repeat(128));
+    assertIssuerIdAccepted("\u00e9metteur-\u4e2d\ufffd");
+  });
+
+  it("refuses a lone surrogate in the issuerId before pins and without the runtime probe", () => {
+    const before = pqRuntimeAccounting().verifyProbeAttempts;
+    const config = { mode: "hybrid", issuerId: "\ud800", receiptPairs: "no", checkpointPairs: [] };
+    assert.deepEqual(refusal(createHybridPolicy(config as never)), ISSUER_ID_REFUSED);
+    assert.equal(pqRuntimeAccounting().verifyProbeAttempts, before);
   });
 
   it("refuses pin shape before the runtime probe and before import", () => {
@@ -284,6 +380,42 @@ describe("hybrid policy", () => {
     assert.deepEqual(result, { ok: false, code: "hybrid-policy-invalid", detail: "policy" });
     assert.equal(pqRuntimeAccounting().verifyProbeAttempts, before.verifyProbeAttempts);
   });
+
+  /** A policy whose two roles pin different pairs, with each role's Ed25519 key as Node exports it. Call after the runtime guard. */
+  function twoRolePolicy(): { policy: HybridPolicy; receiptEd: string; checkpointEd: string } {
+    const pins = goPins();
+    const checkpointEd = ed25519Pair().publicKeyPem;
+    const created = createHybridPolicy({
+      mode: "hybrid",
+      issuerId: "two-roles",
+      receiptPairs: [pairOf(pins.ed25519SpkiPem, pins.mlDsa87SpkiPem)],
+      checkpointPairs: [pairOf(checkpointEd, mlDsa87Pair().publicKeyPem)],
+    });
+    if (!created.ok) throw new Error(created.code);
+    const exported = (pem: string) => createPublicKey(pem).export({ type: "spki", format: "pem" }).toString();
+    return { policy: created.policy, receiptEd: exported(pins.ed25519SpkiPem), checkpointEd: exported(checkpointEd) };
+  }
+
+  it("classicIssuerKeys with a role gives the Ed25519 keys of that role's pairs only", () => {
+    if (!requirePositiveRuntime()) return;
+    const { policy, receiptEd, checkpointEd } = twoRolePolicy();
+    assert.deepEqual(policy.classicIssuerKeys("receipt"), [receiptEd]);
+    assert.deepEqual(policy.classicIssuerKeys("checkpoint"), [checkpointEd]);
+  });
+
+  it("classicIssuerKeys without a role gives the keys of both roles, receipt pairs first", () => {
+    if (!requirePositiveRuntime()) return;
+    const { policy, receiptEd, checkpointEd } = twoRolePolicy();
+    assert.deepEqual(policy.classicIssuerKeys(), [receiptEd, checkpointEd]);
+  });
+
+  it("classicIssuerKeys with a name that is not a role gives no key", () => {
+    if (!requirePositiveRuntime()) return;
+    const { policy } = twoRolePolicy();
+    for (const role of ["Receipt", "", "receipts", "checkpoint "]) {
+      assert.deepEqual(policy.classicIssuerKeys(role as never), [], JSON.stringify(role));
+    }
+  });
 });
 
 describe("PQ signer boundary", () => {
@@ -456,6 +588,40 @@ describe("classic verifier stays Ed25519", () => {
     }
     names.delete("SHA256SUMS");
     assert.deepEqual([...names], []);
+  });
+});
+
+/** SHA-256 of interop/pq/v1/SHA256SUMS. v1 is frozen: a change to any v1 file changes this digest. */
+const V1_SHA256SUMS_SHA256 = "0963020cd94d60ac5c0b41e82b9803daac76bd26bf943638fd61c7d5b3404df4";
+const PQ_V2_DIR = join(PQ_V1, "..", "v2");
+
+describe("interop/pq checksums", () => {
+  it("pins the SHA-256 of v1/SHA256SUMS", () => {
+    assert.equal(createHash("sha256").update(readFileSync(join(PQ_V1, "SHA256SUMS"))).digest("hex"), V1_SHA256SUMS_SHA256);
+  });
+
+  it("v2/SHA256SUMS lists every other file under v2 at any depth, by relative path with / separators, sorted, LF line ends, each digest correct", () => {
+    const raw = readFileSync(join(PQ_V2_DIR, "SHA256SUMS"));
+    assert.equal(raw.includes(0x0d), false, "LF line ends");
+    const lines = raw.toString("utf8").split("\n");
+    assert.equal(lines.pop(), "", "a final LF");
+    const listed: string[] = [];
+    for (const line of lines) {
+      const match = /^([0-9a-f]{64})  (.+)$/.exec(line);
+      assert.ok(match, line);
+      const rel = match![2]!;
+      assert.equal(rel.includes("\\"), false, rel);
+      const digest = createHash("sha256").update(readFileSync(join(PQ_V2_DIR, ...rel.split("/")))).digest("hex");
+      assert.equal(digest, match![1], rel);
+      listed.push(rel);
+    }
+    const files = readdirSync(PQ_V2_DIR, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name).slice(PQ_V2_DIR.length + 1).split(/[\\/]/).join("/"))
+      .filter((rel) => rel !== "SHA256SUMS")
+      .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+    assert.deepEqual(listed, files);
+    assert.ok(listed.some((rel) => rel.startsWith("pins/")), "the walk is recursive");
   });
 });
 

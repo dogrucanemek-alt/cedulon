@@ -13,12 +13,14 @@ import {
   encodeCbor,
   hexToBytes,
   mapGet,
+  openHybridSibling,
   sameSpkiKey,
   signCoseSign1,
   signPqCoseSign1,
   verifyCoseSign1,
   verifyHybridEnvelope,
   type HybridPolicy,
+  type HybridSiblingForm,
   type HybridVerifiedPair,
   type HybridVerifyResult,
   type PqSigner,
@@ -541,6 +543,29 @@ export function counterSign(
   };
 }
 
+/**
+ * The payload `counterSign` signs, for `counterSignHybrid`: the receipt's
+ * classic COSE octets, and the delivered hash when given. `counterSign` keeps
+ * its 0.23.0 body; a test holds the two classic halves byte-equal.
+ */
+function countersignPayload(receiptCose: Uint8Array, deliveredHash: string | Uint8Array | undefined): Uint8Array {
+  const entries: Array<[number, Uint8Array]> = [[COUNTERSIGN_CLAIM.receiptCose, receiptCose]];
+  if (deliveredHash !== undefined) {
+    const bytes =
+      typeof deliveredHash === "string"
+        ? Buffer.from(deliveredHash, "hex")
+        : Buffer.from(deliveredHash);
+    if (typeof deliveredHash === "string") {
+      const refused = hashClaimRefusal("deliveredHash", deliveredHash);
+      if (refused) throw new Error(refused);
+    } else if (bytes.length !== 32) {
+      throw new Error("malformed-delivered-hash");
+    }
+    entries.push([COUNTERSIGN_CLAIM.deliveredHash, new Uint8Array(bytes)]);
+  }
+  return encodeCbor(cborMap(entries));
+}
+
 /** Hex SHA-256 of `-70402` when the countersignature carries it; otherwise null. */
 export function countersignDeliveredHashHex(signed: SignedReceipt): string | null {
   if (!signed.counterCoseHex) {
@@ -592,6 +617,97 @@ export function verifyCounterSignature(signed: SignedReceipt, payeePublicKeyPem?
     return d === 0;
   } catch {
     return false;
+  }
+}
+
+/** The members of a presented receipt that `verifyHybridCounterSignature` reads, each once. */
+const COUNTERSIGNED_FORM: HybridSiblingForm = {
+  members: ["encoding", "coseHex", "counterCoseHex", "counterPqCoseHex"],
+  classicMember: "counterCoseHex",
+  pqMember: "counterPqCoseHex",
+  policyMember: "payeePolicy",
+  boundedMembers: ["coseHex"],
+};
+
+/**
+ * The payee's hybrid countersignature. The classic half is the 0.23.0
+ * countersignature `counterSign` makes, over the receipt's classic COSE
+ * octets, so every 0.23.0 reader keeps its result. Beside it,
+ * `counterPqCoseHex` is an ML-DSA-87 COSE_Sign1 over the classic
+ * countersignature octets. Both halves carry
+ * `application/cedulon-countersign+cbor`. For a `HybridReceipt`, countersign
+ * its `receipt` and keep the wrapper:
+ * `{ ...hybrid, receipt: counterSignHybrid(hybrid.receipt, ...) }`.
+ * Returned only after both halves verify under the signers' public keys.
+ * A failure throws a named error and returns nothing.
+ */
+export function counterSignHybrid(
+  signed: SignedReceipt,
+  payeeSigner: Signer,
+  payeePqSigner: PqSigner,
+  expectedIssuerKeyPem?: string,
+  deliveredHash?: string | Uint8Array,
+): SignedReceipt & { counterCoseHex: string; payeePublicKeyPem: string; counterPqCoseHex: string } {
+  if (!verifyReceipt(signed, expectedIssuerKeyPem)) {
+    throw new Error("countersign-unsigned-receipt");
+  }
+  const receiptCose = issuerCoseBytes(signed);
+  const payload = countersignPayload(receiptCose, deliveredHash);
+  assertHybridPayloadBound(payload);
+  const classic = signCoseSign1(payload, payeeSigner, CTY_COUNTERSIGN);
+  const pq = signPqCoseSign1(classic, payeePqSigner, CTY_COUNTERSIGN);
+  const counterCoseHex = Buffer.from(classic).toString("hex");
+  const counterPqCoseHex = Buffer.from(pq).toString("hex");
+  const pin = { ed25519Spki: payeeSigner.publicKeyPem, mlDsa87Spki: payeePqSigner.publicKeyPem };
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "signing-self-check",
+    receiptPairs: [pin],
+    checkpointPairs: [pin],
+  });
+  if (!created.ok) {
+    throw new Error(created.code);
+  }
+  // The signers are checked on what they produced, not on the caller's other members.
+  const produced = {
+    encoding: "cose",
+    coseHex: Buffer.from(receiptCose).toString("hex"),
+    counterCoseHex,
+    counterPqCoseHex,
+  };
+  if (!verifyHybridCounterSignature(produced, created.policy).ok) {
+    throw new Error("pq-signer-failed");
+  }
+  return { ...signed, counterCoseHex, payeePublicKeyPem: payeeSigner.publicKeyPem, counterPqCoseHex };
+}
+
+/**
+ * Verifies the payee's hybrid countersignature on `signed`, the receipt that
+ * carries `counterCoseHex`; for a `HybridCounterSignedReceipt` that is its
+ * `receipt`. The issuer's signature is not verified here.
+ *
+ * The pair is the caller's `payeePolicy`, `receipt` role. The 0.23.0 member
+ * `payeePublicKeyPem` does not decide. Trust carried on the receipt is
+ * refused by name as `pq-suite-mismatch` / `wrapper-members`: an own member
+ * `policy`, `payeePolicy`, `receiptPairs`, `checkpointPairs`, `ed25519Spki`,
+ * or `mlDsa87Spki`, or a `HybridPolicy` under any name. A receipt without `counterPqCoseHex` is the 0.23.0 classic form and is
+ * `pq-signature-missing` / `legacy-object`; the member as the empty string is
+ * `pq-signature-missing` / `pq-absent`. Both halves must verify under one
+ * pinned pair, and the classic half must then be the 0.23.0 countersignature
+ * of this receipt under that pair's Ed25519 key, or the result is
+ * `classic-signature-bad` / `classic-record`. Each member is read once as
+ * own data; no getter is called. Returns a result and does not throw.
+ */
+export function verifyHybridCounterSignature(signed: unknown, payeePolicy: HybridPolicy): HybridVerifyResult {
+  try {
+    const opened = openHybridSibling(signed, COUNTERSIGNED_FORM, payeePolicy, CTY_COUNTERSIGN);
+    if (!opened.ok) return opened;
+    if (!verifyCounterSignature(opened.members as SignedReceipt, opened.classicPem)) {
+      return { ok: false, code: "classic-signature-bad", detail: "classic-record" };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, code: "pq-signature-bad", detail: "pq-verify" };
   }
 }
 
@@ -835,17 +951,21 @@ export function verifyDisputeBundle(bundle: DisputeEvidenceBundle): boolean {
 
 export {
   presentBlindedReceipt,
+  presentHybridBlindedReceipt,
   sdCwtRedactedClaimHash,
   signBlindedReceipt,
   signHybridBlindedReceipt,
+  signHybridHolderBlindedReceipt,
   verifyBlindedReceipt,
   verifyHybridBlindedReceipt,
+  verifyHybridHolderPresentation,
   type BlindedReceipt,
   type BlindedSignOptions,
   type BlindedSpendClaims,
   type BlindedVerifiedClaims,
   type BlindedVerifyResult,
   type HybridBlindedClaim,
+  type HybridBlindedPresentation,
   type HybridBlindedStructuredFailure,
 } from "./blinded.ts";
 export {
@@ -858,10 +978,15 @@ export {
   signDisclosureRecordUnchecked,
   signDisputeOpening,
   signDisputeOpeningUnchecked,
+  signHybridDisputeOpening,
+  signHybridRecipientRetention,
   signRecipientRetention,
   verifyDisclosureRecord,
+  verifyDisclosureRecordWithHybridOpening,
   verifyDisclosureRecordWithPair,
   verifyDisputeOpening,
+  verifyHybridDisputeOpening,
+  verifyHybridRecipientRetention,
   verifyRecipientRetention,
   verifyRecipientRetentionBound,
   type DisclosureBinding,
@@ -872,6 +997,11 @@ export {
   type DisputeOpening,
   type DisputeOpeningClaims,
   type DisputeRoots,
+  type HybridDisputeOpening,
+  type HybridDisputeRoots,
+  type HybridOpeningVerifyResult,
+  type HybridRecipientRetention,
+  type HybridRetentionVerifyResult,
   type OpeningVerifyResult,
   type RetentionClaims,
   type RetentionVerifyResult,

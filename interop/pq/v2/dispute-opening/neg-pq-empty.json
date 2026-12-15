@@ -1,0 +1,72 @@
+{
+  "expected": {
+    "code": "pq-signature-missing",
+    "detail": "pq-absent",
+    "verdict": "refused"
+  },
+  "input": {
+    "caller": {
+      "heldReceiptHashes": [
+        "82bf6cd771f028857cf22e39430f3a5b8ff843c0ed5c158db5c133c2babca318",
+        "e229b11e67cdbea8ae8c563f96b382590291a3d9f24ba2eab9bf6ed2ead2e715"
+      ],
+      "roots": {
+        "issuer": {
+          "issuerId": "cedulon-pq-v2 issuer",
+          "pins": [
+            "issuer"
+          ]
+        },
+        "payee": {
+          "issuerId": "cedulon-pq-v2 issuer",
+          "pins": [
+            "payee"
+          ]
+        }
+      }
+    },
+    "evidence": {
+      "opening": {
+        "hybrid": 1,
+        "pqCoseHex": "",
+        "receipt": {
+          "claims": {
+            "checks": [
+              "manifest-terms"
+            ],
+            "claims": [
+              {
+                "claims": [
+                  "amount",
+                  "payee"
+                ],
+                "receiptHash": "82bf6cd771f028857cf22e39430f3a5b8ff843c0ed5c158db5c133c2babca318"
+              },
+              {
+                "claims": [
+                  "amount"
+                ],
+                "receiptHash": "e229b11e67cdbea8ae8c563f96b382590291a3d9f24ba2eab9bf6ed2ead2e715"
+              }
+            ],
+            "disputeId": "cedulon-pq-v2 dispute",
+            "opener": "89e02ccc36bcb23aa043ba4e6a055fb5566d039626da01495eac146b91e5e596",
+            "parties": [
+              "3a62786ecf278b52a39052c470d48e33b2b952df10741df3f8d503f07fce0518",
+              "d44faed14a65e934f639d10ee6b806b9f85bdb8bb5dc307999f8c47da34359bb"
+            ],
+            "receiptHashes": [
+              "82bf6cd771f028857cf22e39430f3a5b8ff843c0ed5c158db5c133c2babca318",
+              "e229b11e67cdbea8ae8c563f96b382590291a3d9f24ba2eab9bf6ed2ead2e715"
+            ]
+          },
+          "coseHex": "845833a301320378236170706c69636174696f6e2f636564756c6f6e2d646973707574652d6f70656e696e67044889e02ccc36bcb23aa059022ea63a000113c875636564756c6f6e2d70712d763220646973707574653a000113c9827840383262663663643737316630323838353763663232653339343330663361356238666638343363306564356331353864623563313333633262616263613331387840653232396231316536376364626561386165386335363366393662333832353930323931613364396632346261326561623962663665643265616432653731353a000113ca7840383965303263636333366263623233616130343362613465366130353566623535363664303339363236646130313439356561633134366239316535653539363a000113cb827840336136323738366563663237386235326133393035326334373064343865333362326239353264663130373431646633663864353033663037666365303531387840643434666165643134613635653933346636333964313065653662383036623966383562646238626235646333303739393966386334376461333433353962623a000113cc82827840383262663663643737316630323838353763663232653339343330663361356238666638343363306564356331353864623563313333633262616263613331388266616d6f756e74657061796565827840653232396231316536376364626561386165386335363366393662333832353930323931613364396632346261326561623962663665643265616432653731358166616d6f756e743a000113cd816e6d616e69666573742d7465726d7358402d08e9442a072ee45c864324413dccc31a3fb3fe158230e56602ad5aa0ce14a57610dacbbbea0eebfeba819ddf6ce86a8733435d78403641356b5aaf04a98c04",
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEATm/FTBUyb60QsbXyl+gErJ8h9O3BYx2A9GTEUD0P404=\n-----END PUBLIC KEY-----\n",
+          "signature": "LQjpRCoHLuRchkMkQT3Mwxo/s/4VgjDlZgKtWqDOFKV2ENrLu+oO6/66gZ3fbOhqhzNDXXhANkE1a1qvBKmMBA=="
+        }
+      }
+    }
+  },
+  "record": "dispute-opening",
+  "verify": "verifyHybridDisputeOpening"
+}

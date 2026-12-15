@@ -82,6 +82,7 @@ export {
   type VerifyDisputeSealedOptions,
   type VerifyDisputeSealedResult,
 } from "./dispute-sealed.ts";
+export { verifyDisputeSealedHybrid } from "./dispute-sealed-hybrid.ts";
 export type { HistoryStep, HistoryStore } from "./store.ts";
 export {
   checkKemStatement,

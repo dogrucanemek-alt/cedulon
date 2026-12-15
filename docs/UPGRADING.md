@@ -4,6 +4,302 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## 0.24.0: hybrid records, hybrid window audits, and a hybrid holder key
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.11.0 and depend on
+`^0.24.0`. `release.yml` publishes the ten `@cedulon/*` packages and does
+not publish the launchers; 1.11.0 is a separate publish. The 1.10.0
+launchers depend on `^0.23.0`, which does not accept 0.24.0.
+
+### `issuerId` with a lone UTF-16 surrogate
+
+`createHybridPolicy` refuses an `issuerId` that holds a lone UTF-16
+surrogate: a high surrogate (U+D800 to U+DBFF) that no low surrogate
+follows, also at the end of the text, or a low surrogate (U+DC00 to
+U+DFFF) that no high surrogate precedes. The refusal is
+`hybrid-policy-invalid` with detail `issuer-id`, the code and detail of
+the other `issuerId` refusals. A well-formed surrogate pair is still
+accepted, and the 256-unit bound still counts UTF-16 code units. This is
+the one change to a 0.23.0 result of `createHybridPolicy` for a
+configuration whose members are plain data, and through it of
+`audit(input, policy)`. The calls it changes, each only for a
+configuration whose `issuerId` holds a lone surrogate:
+
+- `createHybridPolicy(config)`: `ok` in 0.23.0, `hybrid-policy-invalid` /
+  `issuer-id` from 0.24.0.
+- `audit(input, policy)`: it passes `policy` to `createHybridPolicy`
+  before it reads any evidence. In 0.23.0 the audit ran. From 0.24.0 the
+  report is the finding `presented-object-malformed` with `id` `policy`
+  and detail `hybrid-policy-invalid`, as for any other invalid policy.
+- Every verifier that takes a `HybridPolicy` the caller built: the
+  caller's own `createHybridPolicy` call now refuses, so the verifier is
+  not reached. The verifier itself is unchanged.
+
+`audit(input)` and `auditWindows(input)` take no policy and are
+unaffected. The `issuerId` texts the packages pass to
+`createHybridPolicy` themselves are fixed and are not affected.
+
+`createHybridPolicy` now reads `issuerId` once and keeps the value it
+validated. 0.23.0 read the member a second time when it built the policy,
+so an accessor could make the policy keep a value the check never saw.
+
+### `classicIssuerKeys(role?)`
+
+`HybridPolicy.classicIssuerKeys` in `@cedulon/cose` takes an optional
+`role`. In 0.23.0 it took no parameter: it returned the Ed25519 keys of
+every pinned pair, receipt pairs first, each once, as SPKI PEM, and an
+argument was ignored. Without an argument, or with `undefined`, it returns
+that same list. With `"receipt"` or `"checkpoint"` it returns the keys of
+that role's pairs only. Any other value returns an empty list, where 0.23.0
+returned every key. `verifyDisclosureRecordWithHybridOpening` reads the
+`receipt` role of `roots.arbiter`; the other callers in the packages pass no
+role.
+
+### `auditHybrid`: the records beside a hybrid bundle
+
+`@cedulon/audit` exports `auditHybrid(input, policy, records)`. It is
+`audit(input, policy)` with a third argument: the caller's pairs for the
+records a hybrid bundle carries beside its receipts and checkpoints
+(`rail`, `effect`, `manifest`, `witness`, `payee`, each a `HybridPolicy`
+built by `createHybridPolicy`), and the flags `holder` and `strict`, each
+the literal `true`. New type names: `HybridRecordsAuditInput`,
+`HybridRecordOptions`, `HybridRecordReceipt`, `HybridPresentedExtract`,
+`HybridCounterSignedReceipt`, `HybridWitnessedInclusionReceipt`.
+
+- Each record type whose pair is given is verified as presented, both
+  halves. A spend audit reads every extract as a rail extract, under
+  `rail`; under the decision profile (below) every extract is an effect
+  extract, under `effect`. A classic record there is `pq-signature-missing` /
+  `legacy-object`. A refused record does not reach the classic audit; its
+  refusal, named by member or index (`extract`, `previousExtract`,
+  `nextExtract`, `manifest`, `inclusionReceipts[<i>]`,
+  `receipts[<i>].counter`, `receipts[<i>].holder`), is the finding.
+- An accepted hybrid manifest reaches the classic audit as its classic
+  half, `receipt`, which is checked under `manifestTrust` as in 0.23.0.
+- `holder: true` verifies every blinded presentation under the issuer's
+  pair of `policy`, with the audience `input.presentationAudience`. With it
+  absent, or a presentation made for another audience, the finding is
+  `pq-suite-mismatch` / `kbt-aud`.
+- `strict: true` refuses a presented record type without its pair as
+  `presented-object-malformed` with `id` `records.<type>` and detail
+  `strict-unpaired`, and implies `holder`.
+- `records` is read once, before the evidence. A value that is not a plain
+  object, a member other than the seven, an accessor, or a pair member not
+  built by `createHybridPolicy` is `presented-object-malformed` with `id`
+  `records` and detail `hybrid-policy-invalid`. A `records` member on the
+  input is `record-pairs-not-input`. The records' hex counts toward
+  `HYBRID_AUDIT_HEX_BUDGET`.
+
+No finding code is added, and the finding object version stays 1. This is
+a new function: `audit(input)` and `audit(input, policy)` keep their 0.23.0
+results, also for a `profile` only `Object.prototype` holds, with one
+exception: `audit(input, policy)` refuses a `policy` whose `issuerId` holds
+a lone UTF-16 surrogate as `presented-object-malformed` with `id` `policy`
+and detail `hybrid-policy-invalid`, where 0.23.0 ran the audit (see
+`issuerId` with a lone UTF-16 surrogate above).
+`auditHybrid(input, policy, {})` gives the report of `audit(input, policy)`
+when all of these hold:
+
+- the input has no `profile` member, own or inherited, and
+  `Object.prototype` holds no `profile` either: `auditHybrid` refuses a
+  `profile` only `Object.prototype` holds (`input` / `hybrid-profile`),
+  while `audit(input, policy)` audits under it;
+- the input has no `records` member: `auditHybrid` refuses it
+  (`record-pairs-not-input`), while `audit(input, policy)` does not read it;
+- the hex of the record members (`counterPqCoseHex`, `holderPqCoseHex`,
+  `witnessPqCoseHex` and the `pqCoseHex` of the extracts and the manifest),
+  and the classic hex members the hybrid layer reads beside them
+  (`receipt.counterCoseHex`, `inclusionReceipts[i].coseHex`,
+  `manifest.coseHex` and `manifest.receipt.coseHex`),
+  stays within `HYBRID_AUDIT_HEX_BUDGET` with the other evidence:
+  `auditHybrid` charges it and throws `audit-too-large` past the budget,
+  while `audit(input, policy)` does not charge it.
+
+Without a member, that record type stays on the `audit(input, policy)`
+path.
+
+### `auditWindowsHybrid`
+
+`@cedulon/audit` exports `auditWindowsHybrid(input, policy, records)`. It
+returns a `WindowsReport`. `policy` and `records` are those of
+`auditHybrid`, read once for the run. New type names: `HybridWindowInput`,
+`HybridWindowsInput`, `HybridSpendReceipt`, `HybridSpendCheckpoint`. The
+constant `AUDIT_MAX_WINDOWS` is 256. A longer `windows` list throws
+`audit-too-large` on `windows`, before a window is verified. Each window's
+`receipts` and `checkpoints` are read as lists before the count: in a longer
+run, a list that is not an array is `presented-object-malformed`, detail
+`not-array`. `auditWindows` has no window bound.
+
+`auditWindows(input)` and `formatWindows` of its report stay byte for byte
+what they are for a caller who does not call `auditWindowsHybrid`, because
+the hybrid options (a hybrid policy, record pairs, the window bound) and the
+post-quantum check of a holder presentation were not added to the classic
+entry. A window
+whose extract the layer refused keeps its index, its
+report and its finding. A window that presents no extract keeps its index
+and has no finding of its own. The run walks both. Tiling fails as
+`extract-scope-mismatch` on `windows`, with detail
+`window <i> has no accepted extract` for the lowest such window, and every
+window is audited without the stated run bounds. An edge that faces that
+window stays outer. When `erasureRecords` is present and is not an empty
+list, the run reviews those records once and binds that review to every
+window. `null`, one record and a non-empty list are present. An empty list
+equals leaving the field off, and neither is reviewed. One record is the
+same review as the one-element list that holds it. A receipt the records
+name and the run did not verify is one warning, after the walk. A report `auditWindowsHybrid` returns counts each finding
+once in the summary and in `formatWindows`. A report rebuilt from JSON
+counts a copied window finding again, because the count follows the report
+object the function returned. The exported `DECISION_PROFILE` joins the
+run as it joins `auditHybrid`: receipts are decision records, extracts
+follow `records.effect`, and `strict` asks for `records.effect`. The window
+reports and the run summary use the decision words. A spread copy is
+`input` / `not-data`, and a plain copy is `profile` / `hybrid-profile`.
+`audit(input, policy)` with a hybrid policy still refuses that profile.
+The classic `audit(input)` and `auditWindows(input)` take it over classic
+records, as at 0.23.0. Under `records.holder` or `strict`, a windows run
+verifies each blinded presentation the issuer pair accepted once, with
+`presentationAudience` as the audience. The same object in two windows is
+charged twice, and a refusal is reported in each window that presents it.
+`auditHybrid` verifies every accepted presentation again, including one
+object presented twice. A later windows run verifies the object again.
+
+In an `auditWindowsHybrid` report a `pq-*` finding makes the guarantee
+`conditional`. The run's guarantee is `conditional` when any finding the run
+counts once, a run finding or a window finding, has a code that starts with
+`pq-`, and a window's guarantee is `conditional` when that window's findings
+hold one, also after the erasure review adds its findings. `auditWindows(input)`
+does not apply this rule: its guarantee is computed as in 0.23.0.
+
+### The hybrid decision record and `DECISION_PROFILE` in `auditHybrid`
+
+`@cedulon/core` exports `signHybridDecisionRecord(claims, signer, pqSigner)`,
+`verifyHybridDecisionRecord(evidence, policy)` and the type
+`HybridDecisionRecord`. The record is the wrapper
+`{ hybrid: 1, receipt, pqCoseHex }`: `receipt` is the classic record
+`signDecisionRecord` makes for the same claims and Ed25519 key, and the
+ML-DSA-87 half binds its COSE octets. Both halves carry
+`application/cedulon-decision-record+cbor`. `decisionRecordHash` stays the
+hash of the classic octets, so `prevRecordHash` and checkpoints bind the
+classic half. The verifier takes the decider's pair, the `receipt` role
+pairs of a `HybridPolicy`; a bare classic record is
+`pq-signature-missing` / `legacy-object`, and a wrapper without its PQ half
+is `pq-signature-missing` / `pq-absent`. The decision token stays classical.
+
+`auditHybrid` takes the exported `DECISION_PROFILE` object itself as
+`profile`. The own member is read once and, when it is that object, set
+aside before the plain-data check. Then the receipts are hybrid decision
+records under the receipt pairs of `policy`, the checkpoints are under its
+checkpoint pairs, a classic decision record is `pq-signature-missing` /
+`legacy-object`, and the extracts follow `records.effect`, also under
+`strict`. Every other value keeps the order and the refusals of
+`audit(input, policy)`: a value holding a function (a spread copy,
+`SPEND_PROFILE`) is `input` / `not-data`, any other own `profile` is
+`profile` / `hybrid-profile`, and a profile on a custom prototype is
+`input` / `not-data`. `issuerTrust` stays refused. When every PQ half
+verifies, the report is the one the one-argument `audit(classicInput)`
+gives for the classic halves of the same evidence with the Ed25519 keys of
+`policy` as `issuerTrust`.
+
+`audit(input, policy)` is unchanged: it still gives `not-data` for
+`DECISION_PROFILE` and `hybrid-profile` for a plain copy. For a caller of
+`auditHybrid` who does not use the profile, one result changes, and only
+when `Object.prototype` carries a `profile`: `auditHybrid` now refuses that
+input as `presented-object-malformed` with `id` `input` and detail
+`hybrid-profile`, before any evidence is verified. Before, the hybrid
+layer saw no profile while the classic stage inherited it, so the two
+stages audited the input under two different profiles.
+
+### A disclosure record with an extra wrapper member
+
+`verifyDisclosureRecord` and `verifyDisclosureRecordWithPair` in
+`@cedulon/receipts`, and `verifyDispute` and `verifyDisputeStructured` in
+`@cedulon/audit`, refuse a disclosure record that has the three members
+`hybrid`, `receipt` and `pqCoseHex` and also another enumerable own string
+key. The refusal is `pq-suite-mismatch`. 0.23.0 copied those three members
+and accepted the extra one. A record missing one of the three stays
+`dispute-shape`, including when `pqCoseHex` is left out and another member
+is present. `pqCoseHex` as `""` stays `pq-signature-missing`. An extra
+member of the presented `claims` is still ignored; a named member that
+differs, such as `createdMs`, stays `pq-suite-mismatch`.
+`verifyDisputeSealed` calls `verifyDisputeStructured`, so its report
+changes for the same record. `verifyDisclosureRecordWithHybridOpening`
+snapshots the three members and does not apply this refusal. The erasure
+record, and every other disclosure result in the 0.23.0 table, stays as
+0.23.0 reported it.
+
+### Hybrid dispute opening and recipient retention
+
+`@cedulon/receipts` exports `signHybridDisputeOpening`,
+`verifyHybridDisputeOpening`, `signHybridRecipientRetention`,
+`verifyHybridRecipientRetention` and
+`verifyDisclosureRecordWithHybridOpening`, and the types
+`HybridDisputeOpening`, `HybridDisputeRoots`, `HybridOpeningVerifyResult`,
+`HybridRecipientRetention` and `HybridRetentionVerifyResult`.
+`@cedulon/audit` exports `verifyDisputeHybrid(input, trust)` and
+`verifyDisputeHybridStructured(input, trust)`, and the types
+`HybridDisputeInput`, `HybridDisputeStructuredResult`, `HybridDisputeTrust`
+and `HybridDisputeVerified`. `@cedulon/disclosure-hpke` exports
+`verifyDisputeSealedHybrid`. `@cedulon/cose` exports `isPinnedPolicy`.
+
+The trust is the second argument. A `pins`, `roots`, `policy` or
+`recipientPolicy` member on the input is `dispute-trust-not-input`. A
+retention without `trust.recipientPolicy` is `retention-signature`. A
+classic opening under the new verifier is `pq-signature-missing` /
+`legacy-object`, and a missing PQ half is `pq-signature-missing` /
+`pq-absent`. `verifyDispute`, `verifyDisputeStructured` and
+`verifyDisputeSealed` keep the 0.23.0 report on 0.23.0 inputs, apart from
+the extra wrapper member above.
+
+### Hybrid countersignature and witness envelope
+
+`@cedulon/receipts` exports `counterSignHybrid` and
+`verifyHybridCounterSignature`. A receipt that has `counterCoseHex` and no
+`counterPqCoseHex` is `pq-signature-missing` / `legacy-object`; the empty
+string is `pq-signature-missing` / `pq-absent`. `counterSign` and
+`verifyCounterSignature` keep the 0.23.0 result of a receipt that already
+carries `counterCoseHex`. `@cedulon/checkpoint` exports
+`verifyHybridInclusionEnvelope`. `MemoryTransparencyService.registerHybrid`
+signs the witness envelope; `register` keeps its 0.23.0 body.
+
+### Hybrid rail extract, effect extract and trade manifest
+
+`@cedulon/x402-adapter` exports `signHybridRailExtract`,
+`verifyHybridRailExtract` and the type `HybridRailExtract`.
+`@cedulon/effect-extract` exports `signHybridEffectExtract`,
+`verifyHybridEffectExtract` and the type `HybridEffectExtract`.
+`@cedulon/manifest` exports `signHybridManifest`, `verifyHybridManifest`
+and the type `HybridManifest`. `@cedulon/cose` exports `CTY_RAIL_EXTRACT`,
+`CTY_EFFECT_EXTRACT`, `signPqExtractSign1`, `verifyHybridExtractEnvelope`,
+`openHybridSibling`, and the types `HybridExtractClassic`,
+`HybridExtractMembers`, `HybridSiblingForm` and `HybridSiblingResult`.
+
+A hybrid extract is the 0.23.0 extract plus `pqCoseHex`. `verifyRailExtract`
+and `audit` give the same result with and without that member. The new
+verifier refuses a hybrid extract without `signature` as
+`pq-signature-missing` / `legacy-object`; a 0.23.0 auditor reports
+`extract-key-mismatch` for that form. Under the pair, an extract whose
+`pqCoseHex` was removed is `pq-signature-missing` / `legacy-object`, and
+`pqCoseHex: ""` is `pq-signature-missing` / `pq-absent`.
+`verifyHybridManifest` refuses a classic `SignedManifest` as
+`pq-signature-missing` / `legacy-object`. The `exports` maps of the
+packages are unchanged. `@cedulon/effect-extract` and
+`@cedulon/x402-adapter` each depend on `@cedulon/checkpoint` at `^0.24.0`.
+
+### Hybrid holder key
+
+`@cedulon/receipts` exports `signHybridHolderBlindedReceipt`,
+`presentHybridBlindedReceipt`, `verifyHybridHolderPresentation` and the
+type `HybridBlindedPresentation`. `@cedulon/cose` exports
+`verifyHolderPqHalf`. A presentation from `presentBlindedReceipt` is
+`pq-signature-missing` / `pq-absent` under the new verifier. A credential
+without claim -71101 is `pq-signature-missing` / `legacy-object`.
+`holderPqCoseHex` on the wrapper is `pq-suite-mismatch` /
+`wrapper-members`, as 0.23.0 already reported. `verifyPqHalf` on the
+holder PQ half still returns `pq-suite-mismatch` / `protected-label`.
+`presentBlindedReceipt`, `verifyBlindedReceipt`,
+`verifyHybridBlindedReceipt`, `verifyHybridBlindedReceiptStructured` and
+`audit` keep the 0.23.0 result on a hybrid-holder credential.
+
 ## 0.23.0: erasure records and disclosure encryption
 
 The launchers `cedulon` and `cedulon-mcp` move to 1.10.0 and depend on

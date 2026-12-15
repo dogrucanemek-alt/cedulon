@@ -281,12 +281,20 @@ describe("verifyDisputeStructured", () => {
         ...tree,
         disclosureRecordHash: decoy,
         verified: { disclosureRecordHash: decoy },
-        disclosure: { ...tree.disclosure, disclosureHash: decoy, pair: { edKey: decoy, pqKey: decoy } },
       };
       const structured = verifyDisputeStructured(presented);
       assert.deepEqual(structured.report, verifyDispute(presented));
       assertFactsOf(structured, tree, m.policy, m.pq.publicKeyPem);
       assert.notEqual(structured.verified?.disclosureRecordHash, decoy);
+      // Beside the record's own members, the same fields are extra wrapper members: refused.
+      const beside = {
+        ...tree,
+        disclosure: { ...tree.disclosure, disclosureHash: decoy, pair: { edKey: decoy, pqKey: decoy } },
+      };
+      const refusedBeside = verifyDisputeStructured(beside);
+      assert.deepEqual(refusedBeside.report, verifyDispute(beside));
+      assert.equal(refusedBeside.report.refused, "pq-suite-mismatch");
+      assert.equal(refusedBeside.verified, null);
     }
   });
 
@@ -424,6 +432,26 @@ describe("compatibility corpus: the twins against the old functions in this tree
   }
 });
 
+/**
+ * The base's read log, from a log of this tree. Since the base, a disclosure's
+ * key list is read once after its members (`ownKeys disclosure`), so that a
+ * wrapper member other than `hybrid`, `receipt` and `pqCoseHex` is refused as
+ * pq-hybrid-01 requires. That one read is the only added read: it is removed
+ * here, and every other read must equal the base's. The added read is there at
+ * most once, and only after the three members were read.
+ */
+function baseReadsOf(log: readonly string[], id: string): string[] {
+  const entry = "ownKeys disclosure";
+  const at = log.indexOf(entry);
+  if (at < 0) return [...log];
+  assert.equal(log.lastIndexOf(entry), at, `${id}: one key-list read`);
+  for (const member of ["hybrid", "receipt", "pqCoseHex"]) {
+    const read = log.findIndex((line) => line.startsWith("getOwnPropertyDescriptor disclosure ") && line.endsWith(` ${member}`));
+    assert.ok(read >= 0 && read < at, `${id}: ${member} read before the key list`);
+  }
+  return [...log.slice(0, at), ...log.slice(at + 1)];
+}
+
 describe("compatibility corpus: the old functions against the base", () => {
   it("the base fixture names every corpus case", () => {
     const armedNow = material();
@@ -448,9 +476,10 @@ describe("compatibility corpus: the old functions against the base", () => {
       for (const mode of ["plain", "proxied"] as const) {
         const run = runRecord(c, m.policy, mode === "proxied", verifyDisclosureRecord);
         const want = expected.record![mode];
+        const reads = baseReadsOf(run.log, `${c.id} (${mode})`);
         assert.deepEqual(recordSummary(run.result), want.result, `${c.id} (${mode})`);
-        assert.equal(run.log.length, want.reads, `${c.id} (${mode}): reads`);
-        assert.equal(logHash(run.log), want.readsHash, `${c.id} (${mode}): read log`);
+        assert.equal(reads.length, want.reads, `${c.id} (${mode}): reads`);
+        assert.equal(logHash(reads), want.readsHash, `${c.id} (${mode}): read log`);
         compared += 1;
       }
     }
@@ -466,9 +495,10 @@ describe("compatibility corpus: the old functions against the base", () => {
       for (const mode of ["plain", "proxied"] as const) {
         const run = runDispute(c, m.policy, mode === "proxied", verifyDispute);
         const want = expected.dispute[mode];
+        const reads = baseReadsOf(run.log, `${c.id} (${mode})`);
         assert.deepEqual(JSON.parse(JSON.stringify(run.result)), want.result, `${c.id} (${mode})`);
-        assert.equal(run.log.length, want.reads, `${c.id} (${mode}): reads`);
-        assert.equal(logHash(run.log), want.readsHash, `${c.id} (${mode}): read log`);
+        assert.equal(reads.length, want.reads, `${c.id} (${mode}): reads`);
+        assert.equal(logHash(reads), want.readsHash, `${c.id} (${mode}): read log`);
       }
     }
   });

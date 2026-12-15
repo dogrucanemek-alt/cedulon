@@ -24,10 +24,18 @@ bytes.
 | Audit time anchors | 256 | `audit-too-large` | `audit()` |
 | Audit extract anchors | 256 | `audit-too-large` | `audit()` |
 | Audit inclusion receipts | 4 096 | `audit-too-large` | `audit()` |
+| Hybrid windows | 256 | `audit-too-large` | `auditWindowsHybrid()` |
 
 Constants live next to the check: `CBOR_MAX_*` in `@cedulon/cose` and
 `AUDIT_MAX_*` in `@cedulon/audit`. A third-party decoder that does not
 apply the same bounds is answering a different question.
+
+`auditWindowsHybrid` refuses a run of more than 256 windows with
+`audit-too-large` on `windows`, before a window is verified. Each window's
+`receipts` and `checkpoints` are read as lists first, so a longer run with a
+list that is not an array is `presented-object-malformed`, detail
+`not-array`. Neither refusal verifies a signature.
+`auditWindows` has no window bound.
 
 A window that exceeds an audit bound is refused, not truncated. Split
 the window into abutting periods so each side stays at or under the

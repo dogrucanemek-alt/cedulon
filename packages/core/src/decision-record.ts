@@ -3,14 +3,21 @@ import {
   CTY_DECISION_RECORD,
   asMap,
   asSigner,
+  assertHybridPayloadBound,
   cborMap,
+  createHybridPolicy,
   decodeCbor,
   decodeCoseSign1,
   encodeCbor,
   hexToBytes,
   mapGet,
   signCoseSign1,
+  signPqCoseSign1,
   verifyCoseSign1,
+  verifyHybridEnvelope,
+  type HybridPolicy,
+  type HybridVerifyResult,
+  type PqSigner,
   type Signer,
 } from "@cedulon/cose";
 import { canonical } from "./canonical.ts";
@@ -234,6 +241,191 @@ export function verifyDecisionRecord(
  */
 export function decisionRecordHash(signed: SignedDecisionRecord): string {
   return sha256Hex(Buffer.from(hexToBytes(signed.coseHex)));
+}
+
+/**
+ * A decision record with its ML-DSA-87 half, in the wrapper the other
+ * standalone COSE records use. The member is named `receipt` because it names
+ * the pair role.
+ */
+export type HybridDecisionRecord = {
+  hybrid: 1;
+  receipt: SignedDecisionRecord;
+  pqCoseHex: string;
+};
+
+/**
+ * Sign the classic decision record, then the ML-DSA-87 half over those exact
+ * COSE octets, both with the decision record content type. The classic half
+ * is what `signDecisionRecord` returns for the same claims and Ed25519 key, so
+ * `decisionRecordHash` of `receipt` is the hash a later record and a
+ * checkpoint bind. The claims are read once, and the claim rules of
+ * `signDecisionRecord` apply. The result is returned only after both halves
+ * verify under the signers' public keys; a failure throws a named error and
+ * publishes nothing.
+ */
+export function signHybridDecisionRecord(
+  claims: DecisionRecordClaims,
+  signer: Signer,
+  pqSigner: PqSigner,
+): HybridDecisionRecord {
+  // One read of each member: the rules, the payload and the presented claims
+  // are all taken from this copy.
+  const terms: DecisionRecordClaims = { ...claims };
+  assertDecisionRecordClaims(terms);
+  // Each public key is read once, so the keys that sign are the keys the
+  // self-check below pins and the key the classic half carries.
+  const edPem = signer.publicKeyPem;
+  const pqPem = pqSigner.publicKeyPem;
+  const classicSigner: Signer = { publicKeyPem: edPem, sign: (bytes) => signer.sign(bytes) };
+  const pqHalfSigner: PqSigner = { alg: pqSigner.alg, publicKeyPem: pqPem, sign: (bytes) => pqSigner.sign(bytes) };
+  const payload = decisionRecordToCbor(terms);
+  assertHybridPayloadBound(payload);
+  const cose = signCoseSign1(payload, classicSigner, CTY_DECISION_RECORD);
+  const pq = signPqCoseSign1(cose, pqHalfSigner, CTY_DECISION_RECORD);
+  const hybrid: HybridDecisionRecord = {
+    hybrid: 1,
+    receipt: {
+      claims: terms,
+      publicKeyPem: edPem,
+      encoding: "cose",
+      coseHex: Buffer.from(cose).toString("hex"),
+    },
+    pqCoseHex: Buffer.from(pq).toString("hex"),
+  };
+  const pair = { ed25519Spki: edPem, mlDsa87Spki: pqPem };
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "signing-self-check",
+    receiptPairs: [pair],
+    checkpointPairs: [pair],
+  });
+  if (!created.ok) throw new Error(created.code);
+  if (!verifyHybridDecisionRecord(hybrid, created.policy).ok) throw new Error("pq-signer-failed");
+  return hybrid;
+}
+
+/** The members of the classic decision record inside the wrapper: `SignedDecisionRecord`. */
+const SIGNED_DECISION_RECORD_MEMBERS: ReadonlySet<string> = new Set(["claims", "publicKeyPem", "encoding", "coseHex"]);
+
+/** The claim names of a decision record, as `decisionRecordFromCbor` returns them. */
+const DECISION_RECORD_CLAIM_NAMES: readonly string[] = Object.keys(DECISION_RECORD_CLAIM);
+
+/**
+ * Both halves of a hybrid decision record under the decider's pair: the
+ * `receipt` role pairs of `policy`, which the caller builds with
+ * `createHybridPolicy`. The full Ed25519 + ML-DSA-87 pair must be pinned; a
+ * key carried in the evidence is not read.
+ *
+ * The classic half is checked as `verifyDecisionRecord` checks it under a
+ * pinned key: the COSE_Sign1 signature, a payload that decodes as decision
+ * record claims and passes the claim rules, and presented `claims` equal to
+ * the signed ones (detail `claims` otherwise).
+ *
+ * A bare `SignedDecisionRecord` with no wrapper is `pq-signature-missing` /
+ * `legacy-object`. A wrapper whose `pqCoseHex` is absent or empty is
+ * `pq-signature-missing` / `pq-absent`. The evidence is read once, as plain
+ * data: a getter is never called. An accessor, a symbol key, a
+ * non-enumerable member, or a member that neither the wrapper nor
+ * `SignedDecisionRecord` has, is `pq-suite-mismatch` / `wrapper-members`.
+ * This function returns a result and does not throw.
+ */
+export function verifyHybridDecisionRecord(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
+  // The policy and the runtime are the shared path's first two checks. Asked
+  // with no evidence, it gives those refusals before the evidence is read.
+  const gate = verifyHybridEnvelope(null, policy, "receipt", CTY_DECISION_RECORD, decisionClaimsOk);
+  if (!gate.ok && (gate.code === "hybrid-policy-invalid" || gate.code === "pq-unsupported-runtime")) return gate;
+  const copy = plainDecisionEvidence(evidence);
+  if (!copy.plain) return { ok: false, code: "pq-suite-mismatch", detail: "wrapper-members" };
+  return verifyHybridEnvelope(copy.value, policy, "receipt", CTY_DECISION_RECORD, decisionClaimsOk);
+}
+
+/**
+ * The signed payload is a decision record that passes the claim rules, and
+ * the presented claims, a plain copy, hold exactly its claim names with the
+ * same values.
+ */
+function decisionClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {
+  const refused: HybridVerifyResult = { ok: false, code: "pq-suite-mismatch", detail: "claims" };
+  let decoded: DecisionRecordClaims;
+  try {
+    decoded = decisionRecordFromCbor(payload);
+    assertDecisionRecordClaims(decoded);
+  } catch {
+    return refused;
+  }
+  const presented = Object.getOwnPropertyDescriptor(nested, "claims")?.value as unknown;
+  if (!isPlainRecord(presented)) return refused;
+  const names = Object.keys(presented);
+  if (names.length !== DECISION_RECORD_CLAIM_NAMES.length) return refused;
+  const signed = decoded as unknown as Record<string, unknown>;
+  for (const name of DECISION_RECORD_CLAIM_NAMES) {
+    if (!Object.hasOwn(presented, name)) return refused;
+    if ((presented as Record<string, unknown>)[name] !== signed[name]) return refused;
+  }
+  return null;
+}
+
+function isPlainRecord(value: unknown): value is object {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * The evidence as a frozen null-prototype copy of its own data members, each
+ * read once, with the classic record inside a wrapper and its `claims` copied
+ * the same way. Not plain when a member is not plain data or the classic
+ * record has a member `SignedDecisionRecord` does not. A value that is not an
+ * object, a wrapper without `hybrid`, and a `receipt` that is not an object go
+ * to the shared path as they are, which names them.
+ */
+function plainDecisionEvidence(evidence: unknown): { plain: true; value: unknown } | { plain: false } {
+  if (!isPlainRecord(evidence)) return { plain: true, value: evidence };
+  const top = ownDataMembers(evidence);
+  if (top === null) return { plain: false };
+  if (!top.has("hybrid")) return { plain: true, value: frozenRecord(top) };
+  const inner = top.get("receipt");
+  if (!isPlainRecord(inner)) return { plain: true, value: frozenRecord(top) };
+  const nested = ownDataMembers(inner);
+  if (nested === null) return { plain: false };
+  for (const key of nested.keys()) {
+    if (!SIGNED_DECISION_RECORD_MEMBERS.has(key)) return { plain: false };
+  }
+  const presentedClaims = nested.get("claims");
+  if (isPlainRecord(presentedClaims)) {
+    const claimMembers = ownDataMembers(presentedClaims);
+    if (claimMembers === null) return { plain: false };
+    nested.set("claims", frozenRecord(claimMembers));
+  }
+  top.set("receipt", frozenRecord(nested));
+  return { plain: true, value: frozenRecord(top) };
+}
+
+/**
+ * Own enumerable data members with string keys, one `ownKeys` and one
+ * descriptor read each. Null for a symbol key, an accessor, a non-enumerable
+ * member, or a trap that throws. A member held on the prototype is not copied.
+ */
+function ownDataMembers(value: object): Map<string, unknown> | null {
+  try {
+    const members = new Map<string, unknown>();
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== "string") return null;
+      const desc = Reflect.getOwnPropertyDescriptor(value, key);
+      if (desc === undefined || !("value" in desc) || desc.enumerable !== true) return null;
+      members.set(key, desc.value);
+    }
+    return members;
+  } catch {
+    return null;
+  }
+}
+
+function frozenRecord(members: Map<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = Object.create(null);
+  for (const [key, value] of members) {
+    Object.defineProperty(out, key, { value, enumerable: true, writable: false, configurable: false });
+  }
+  return Object.freeze(out);
 }
 
 export type DecisionRecordChainBreak = { index: number; reason: string };

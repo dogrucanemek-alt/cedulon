@@ -1,0 +1,39 @@
+{
+  "expected": {
+    "code": "pq-signature-missing",
+    "detail": "legacy-object",
+    "verdict": "refused"
+  },
+  "input": {
+    "caller": {
+      "policy": {
+        "issuerId": "cedulon-pq-v2 issuer",
+        "pins": [
+          "effect"
+        ]
+      }
+    },
+    "evidence": {
+      "extract": {
+        "body": {
+          "channelId": "cedulon-pq-v2 channel",
+          "deciderId": "cedulon-pq-v2 decider",
+          "effects": [
+            {
+              "effectClass": "payment",
+              "effectHash": "da147f07a2c8bc9bdb15cb2db82ca2292837447d0cdaa13915e39d50a43a455a",
+              "ref": "cedulon-pq-v2 effect ref",
+              "timestampMs": 1767225601000
+            }
+          ],
+          "windowEndMs": 1767312000000,
+          "windowStartMs": 1767225600000
+        },
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAWvmd1dRjDi+6Ca3fokUvt8VDwz2DazOQhgPnk4ar2kc=\n-----END PUBLIC KEY-----\n",
+        "signature": "cISNy8XioG9IvfOJBV9e1KMuJ77G10KWOL9TjEwurQ38lkVQ7/qAUtl9MsWaniUK02q/C0OYFLU8TkUn0ockAA=="
+      }
+    }
+  },
+  "record": "effect-extract",
+  "verify": "verifyHybridEffectExtract"
+}

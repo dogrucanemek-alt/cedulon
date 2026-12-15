@@ -186,6 +186,10 @@ func main() {
 		os.Exit(verifyCmd(os.Args[2:]))
 	case "checksum":
 		os.Exit(checksumCmd(os.Args[2:]))
+	case "dispute":
+		os.Exit(disputeCmd(os.Args[2:]))
+	case "sealed":
+		os.Exit(sealedCmd(os.Args[2:]))
 	default:
 		usage()
 		os.Exit(2)
@@ -193,14 +197,37 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "usage: pq-interop generate|verify|checksum\nverify -receipt file -pins file -role receipt|checkpoint [-vector]\n")
+	fmt.Fprintf(os.Stderr, "usage: pq-interop generate|verify|checksum|dispute|sealed\nverify -receipt file -pins file -role receipt|checkpoint [-vector]\ndispute -case file -pins dir\nsealed -case file -pins dir\n")
 }
 
 func generate(args []string) int {
 	fs := flag.NewFlagSet("generate", flag.ExitOnError)
+	set := fs.String("set", "v1", "vector set: v1 or v2")
 	out := fs.String("out", "interop/pq/v1", "vector directory")
-	probeTS := fs.String("probe-ts", "packages/cose/src/pq-probe-vector.ts", "compiled probe constants")
+	probeTS := fs.String("probe-ts", "packages/cose/src/pq-probe-vector.ts", "compiled probe constants (v1 only)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	switch *set {
+	case "v1":
+	case "v2":
+		if given["probe-ts"] {
+			fmt.Fprintf(os.Stderr, "pq-interop: generate: -probe-ts applies to -set v1 only\n")
+			return 2
+		}
+		dir := *out
+		if !given["out"] {
+			dir = "interop/pq/v2"
+		}
+		if err := generateV2(dir); err != nil {
+			return fail(err)
+		}
+		fmt.Printf("wrote %s\n", dir)
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "pq-interop: generate: unknown -set %q (v1 or v2)\n", *set)
 		return 2
 	}
 	edPriv := ed25519.NewKeyFromSeed(seed(seedEd))
@@ -494,22 +521,36 @@ func writeJSON(path string, v any) error {
 	return os.WriteFile(path, raw, 0o644)
 }
 
+// writeChecksums lists every file under dir, at any depth, except the
+// top-level SHA256SUMS: by relative path with "/" separators, sorted, LF
+// line ends. A flat directory such as v1 gets the listing it always had.
 func writeChecksums(dir string) error {
-	entries, err := os.ReadDir(dir)
+	var names []string
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "SHA256SUMS" {
+			return nil
+		}
+		names = append(names, rel)
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() || e.Name() == "SHA256SUMS" {
-			continue
-		}
-		names = append(names, e.Name())
 	}
 	sort.Strings(names)
 	var b strings.Builder
 	for _, name := range names {
-		body, err := os.ReadFile(filepath.Join(dir, name))
+		body, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
 		if err != nil {
 			return err
 		}
@@ -525,8 +566,14 @@ func verifyCmd(args []string) int {
 	pins := fs.String("pins", "", "pinned public keys JSON")
 	role := fs.String("role", "receipt", "receipt or checkpoint")
 	vector := fs.Bool("vector", false, "file is the vector format; its evidence member is the hybrid wrapper")
+	record := fs.String("record", "receipt", "receipt (the v1 file and pins), or a v2 record: erasure-record, disclosure-record (a v2 vector file and the v2 pins directory)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *record != "receipt" {
+		given := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+		return verifyRecordCmd(*record, *receipt, *pins, *role, given["role"], *vector)
 	}
 	if *receipt == "" || *pins == "" {
 		usage()

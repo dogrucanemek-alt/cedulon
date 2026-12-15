@@ -319,3 +319,4 @@ function issue(
 }
 
 export { railExtractTextRefusal } from "./rail.ts";
+export { signHybridRailExtract, verifyHybridRailExtract, type HybridRailExtract } from "./hybrid-rail.ts";

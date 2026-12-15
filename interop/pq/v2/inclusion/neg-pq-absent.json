@@ -1,0 +1,38 @@
+{
+  "expected": {
+    "code": "pq-signature-missing",
+    "detail": "pq-absent",
+    "verdict": "refused"
+  },
+  "input": {
+    "caller": {
+      "policy": {
+        "issuerId": "cedulon-pq-v2 issuer",
+        "pins": [
+          "witness"
+        ]
+      }
+    },
+    "evidence": {
+      "receipt": {
+        "alg": "rfc9162-sha256",
+        "coseHex": "845832a301320378226170706c69636174696f6e2f636564756c6f6e2d696e636c7573696f6e2b63626f72044867e26d4051564acda0589ba5017840616636353261383334616136666132353864363562343633356134346439356363383937343530613064663939343333343764303932636337643834356666300200037840373634373438616231323433633661653465326164303335373561663530383932383031366239643937353364643466613238333161396563303537396338370401056e726663393136322d73686132353658402d62f250361c46aeea2e859356e3dc77b424d828b89806b4f8544f70ba11df3cd6db1e47f9d41585afb2f8d9e5a0d3f0b6c295b2f2ad219886107c6ec620d906",
+        "inclusionProof": {
+          "alg": "rfc9162-sha256",
+          "leafIndex": 0,
+          "siblings": [],
+          "treeSize": 1
+        },
+        "index": 0,
+        "issuerPublicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAVaPUG1jS5JxW9dSeyVSwDASqtXXDmgUD05NFWBEOzOE=\n-----END PUBLIC KEY-----\n",
+        "leafHash": "764748ab1243c6ae4e2ad03575af508928016b9d9753dd4fa2831a9ec0579c87",
+        "statementHash": "af652a834aa6fa258d65b4635a44d95cc897450a0df9943347d092cc7d845ff0",
+        "treeHead": "764748ab1243c6ae4e2ad03575af508928016b9d9753dd4fa2831a9ec0579c87",
+        "treeSize": 1,
+        "witnessPqCoseHex": ""
+      }
+    }
+  },
+  "record": "inclusion",
+  "verify": "verifyHybridInclusionEnvelope"
+}

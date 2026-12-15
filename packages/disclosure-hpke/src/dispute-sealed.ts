@@ -139,26 +139,41 @@ function frozenList<T>(items: readonly T[]): readonly T[] {
   return Object.freeze(out);
 }
 
-/** The record's facts as `openSealedDisclosure` takes them, from the structured result only. */
-function recordFacts(verified: DisputeVerified): DisclosureRecordFacts {
-  const record = verified.disclosure;
+/** What the dispute verification established, as the sealed stage takes it. */
+export type DisputeFacts = {
+  /** The record's facts as `openSealedDisclosure` takes them. */
+  readonly record: DisclosureRecordFacts;
+  /** The verified opening's `disputeId`. */
+  readonly disputeId: string;
+  /** The verified record's `openingHash`, as its 32 octets. */
+  readonly openingHash: Uint8Array;
+};
+
+/**
+ * The facts of a verified dispute, from the structured result only: each
+ * member of `verified` and of its disclosure claims is read once.
+ */
+export function disputeFacts(verified: DisputeVerified): DisputeFacts {
+  const { disclosure, opening, disclosureRecordHash, pair } = verified;
+  const { recipient, receiptHashes, claims, openingHash } = disclosure;
   const rows: { receiptHash: string; claims: readonly string[] }[] = [];
-  for (let i = 0; i < record.claims.length; i += 1) {
-    const row = record.claims[i]!;
+  for (let i = 0; i < claims.length; i += 1) {
+    const { receiptHash, claims: names } = claims[i]!;
     Object.defineProperty(rows, i, {
-      value: Object.freeze({ receiptHash: row.receiptHash, claims: frozenList(row.claims) }),
+      value: Object.freeze({ receiptHash, claims: frozenList(names) }),
       enumerable: true,
       writable: false,
       configurable: false,
     });
   }
-  return Object.freeze({
-    recipient: record.recipient,
-    disclosureRecordHash: verified.disclosureRecordHash,
-    receiptHashes: frozenList(record.receiptHashes),
+  const record: DisclosureRecordFacts = Object.freeze({
+    recipient,
+    disclosureRecordHash,
+    receiptHashes: frozenList(receiptHashes),
     claims: Object.freeze(rows),
-    pair: Object.freeze({ edKey: verified.pair.edKey, pqKey: verified.pair.pqKey }),
+    pair: Object.freeze({ edKey: pair.edKey, pqKey: pair.pqKey }),
   });
+  return Object.freeze({ record, disputeId: opening.disputeId, openingHash: octetsOf(openingHash) });
 }
 
 function isStructural(name: string): boolean {
@@ -195,11 +210,29 @@ export async function verifyDisputeSealed(
   const report = structured.report;
   const verified = structured.verified;
   if (report.ok !== true || verified === null || once === null) return Object.freeze({ ok: false, report, refusal: null });
+  return openVerifiedDispute(report, disputeFacts(verified), once.slots.policy.value as HybridPolicy, sealed, options, "verifyDisputeSealed options");
+}
+
+/**
+ * The sealed stage of a dispute whose report's `ok` is true: the sealed list
+ * and the options read once, the recipient's KEM key statement verified under
+ * `kemPins` and bound to `facts`, then the objects opened under `facts` with
+ * `recordPolicy` verifying each envelope. Every caller object is read before
+ * the first `await`. `optionsName` names the options in a refusal's detail.
+ */
+export async function openVerifiedDispute(
+  report: DisputeReport,
+  facts: DisputeFacts,
+  recordPolicy: HybridPolicy,
+  sealed: readonly unknown[],
+  options: VerifyDisputeSealedOptions,
+  optionsName: string,
+): Promise<VerifyDisputeSealedResult> {
   const failed = (refusal: SealedDisclosureRefusal): VerifyDisputeSealedResult => Object.freeze({ ok: false, report, refusal });
 
   // The sealed list and the options, read once as plain data before anything is opened.
   const list = readList(sealed, "sealed", RECORD_RECEIPTS_MAX);
-  const read = readOptions(options, OPTION_FIELDS, "verifyDisputeSealed options");
+  const read = readOptions(options, OPTION_FIELDS, optionsName);
   if (!read.ok) return failed(refuse("disclosure-encoding", read.detail));
   const f = read.fields;
   const receiptPolicy = readValue(f.receiptPolicy, "receiptPolicy");
@@ -220,20 +253,20 @@ export async function verifyDisputeSealed(
   const checked = verifyKemStatement(statementValue.value, pins.value as readonly HybridPin[]);
   if (!checked.ok) return failed(checked);
   const statement = checked.statement;
-  if (statement.thumbprint !== verified.disclosure.recipient) {
+  if (statement.thumbprint !== facts.record.recipient) {
     return failed(refuse("disclosure-thumbprint", "the KEM key statement's thumbprint is not the record's recipient"));
   }
-  if (statement.disputeId !== verified.opening.disputeId) {
+  if (statement.disputeId !== facts.disputeId) {
     return failed(refuse("kem-key-dispute", "the KEM key statement names another disputeId"));
   }
-  if (!sameOctets(statement.openingHash, octetsOf(verified.disclosure.openingHash))) {
+  if (!sameOctets(statement.openingHash, facts.openingHash)) {
     return failed(refuse("kem-key-dispute", "the KEM key statement names another opening of the dispute"));
   }
   if (!list.ok) return failed(refuse("disclosure-encoding", list.detail));
 
   const opened = await openSealedDisclosure({
-    record: recordFacts(verified),
-    recordPolicy: once.slots.policy.value as HybridPolicy,
+    record: facts.record,
+    recordPolicy,
     receiptPolicy: receiptPolicy.value as HybridPolicy,
     kemStatementHash: toHex(statement.kemStatementHash),
     recipientPrivateKey: privateKey,

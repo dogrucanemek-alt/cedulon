@@ -1,0 +1,38 @@
+{
+  "expected": {
+    "code": "pq-signature-missing",
+    "detail": "pq-absent",
+    "verdict": "refused"
+  },
+  "input": {
+    "caller": {
+      "policy": {
+        "issuerId": "cedulon-pq-v2 issuer",
+        "pins": [
+          "manifest"
+        ]
+      }
+    },
+    "evidence": {
+      "manifest": {
+        "hybrid": 1,
+        "receipt": {
+          "body": {
+            "acceptanceCriteriaHash": "720a968138cde39c35bfe96c7f0cd174687ec3e47edd77c4c3314fc9af2210cb",
+            "amount": "2",
+            "cancelCondition": "cedulon-pq-v2 cancel condition",
+            "currency": "EUR",
+            "description": "cedulon-pq-v2 manifest",
+            "expiresAtMs": 1798761600000
+          },
+          "coseHex": "845831a301320378216170706c69636174696f6e2f636564756c6f6e2d6d616e69666573742b63626f72044880982b062dadf255a058ada73a0001123876636564756c6f6e2d70712d7632206d616e69666573743a0001123961323a0001123a634555523a0001123b7840373230613936383133386364653339633335626665393663376630636431373436383765633365343765646437376334633333313466633961663232313063623a0001123c781e636564756c6f6e2d70712d76322063616e63656c20636f6e646974696f6e3a0001123d1b000001a2ce8bd4003a0001123ef65840217bda231bb3be1d8456c7e3e28bce24d190fe2157519468f1e799116c61ab9c428d4f7bc65ac4ebd00d514fccb63888aa71dd44bbcc887ce3df9735c2b8ef0e",
+          "encoding": "cose",
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/oZ76jElMnRItE/HELfOZcBk7hEM21N31gYTkEbwt8E=\n-----END PUBLIC KEY-----\n",
+          "signature": "IXvaIxuzvh2EVsfj4ovOJNGQ/iFXUZRo8eeZEWxhq5xCjU97xlrE69ANUU/MtjiIqnHdRLvMiHzj35c1wrjvDg=="
+        }
+      }
+    }
+  },
+  "record": "manifest",
+  "verify": "verifyHybridManifest"
+}

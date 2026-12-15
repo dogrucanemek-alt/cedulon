@@ -3,10 +3,12 @@
  * whose chain identity is the issued octets, not a presentation.
  * The classic twelve-label receipt is a separate profile and is not produced here.
  */
-import { createHash, createPublicKey, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, timingSafeEqual, type KeyObject } from "node:crypto";
 import { AMOUNT_RE, hashClaimRefusal, isUintClaim } from "@cedulon/core";
 import {
+  CBOR_MAX_BYTES,
   COSE_ALG_ED25519,
+  COSE_ALG_ML_DSA_87,
   COSE_HDR_ALG,
   COSE_HDR_CONTENT_TYPE,
   COSE_HDR_KCWT,
@@ -38,6 +40,7 @@ import {
   signPqCoseSign1,
   toSpkiDer,
   verifyCoseSign1,
+  verifyHolderPqHalf,
   verifyHybridEnvelopeWithPair,
   type CborMap,
   type CborVal,
@@ -59,6 +62,23 @@ const REDACTED_CLAIM_KEYS = 59;
 /** draft §10: decoys are optional. Two hide how many claims were redacted. */
 const DECOY_COUNT = 2;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+/**
+ * Claim `pq-cnf`: the holder's ML-DSA-87 key, with the syntax and semantics of
+ * `cnf` (RFC 8747 section 3.1), so `cnf` keeps its one key. A private-use
+ * claim key (RFC 8392 section 9.1.1).
+ */
+const CWT_PQ_CNF = -71101;
+/** AKP COSE_Key (RFC 9964): kty 7, the public key under label -1. */
+const COSE_KEY_KTY = 1;
+const COSE_KEY_ALG = 3;
+const COSE_KTY_AKP = 7;
+const COSE_KEY_AKP_PUB = -1;
+const ML_DSA_87_SPKI_PREFIX = Buffer.from("30820a32300b060960864801650304031303820a2100", "hex");
+const ML_DSA_87_PUBLIC_LEN = 2592;
+/** The per-envelope hex cap of the hybrid layer (`HYBRID_HEX_MAX`). */
+const HOLDER_PQ_HEX_MAX = 2 * CBOR_MAX_BYTES;
+/** The member beside `coseHex` that carries the holder PQ half. */
+const HOLDER_PQ_MEMBER = "holderPqCoseHex";
 
 const CLAIM = {
   payer: -70001,
@@ -293,6 +313,52 @@ function pemFromCoseKey(key: CborVal): string | null {
 }
 
 /**
+ * The `pq-cnf` value for an ML-DSA-87 SPKI: a map whose only member, 1, is the
+ * key as an AKP COSE_Key (kty 7, alg -50, pub). Throws `holder-key` for any
+ * other key.
+ */
+function holderPqConfirmation(pem: string): CborMap {
+  const der = toSpkiDer(pem);
+  if (der === null || der.length !== ML_DSA_87_SPKI_PREFIX.length + ML_DSA_87_PUBLIC_LEN) throw new Error("holder-key");
+  if (!der.subarray(0, ML_DSA_87_SPKI_PREFIX.length).equals(ML_DSA_87_SPKI_PREFIX)) throw new Error("holder-key");
+  const raw = new Uint8Array(der.subarray(ML_DSA_87_SPKI_PREFIX.length));
+  return cborMap([
+    [
+      1,
+      cborMap([
+        [COSE_KEY_KTY, COSE_KTY_AKP],
+        [COSE_KEY_ALG, COSE_ALG_ML_DSA_87],
+        [COSE_KEY_AKP_PUB, raw],
+      ]),
+    ],
+  ]);
+}
+
+/**
+ * The holder's ML-DSA-87 key from a `pq-cnf` value: a map whose only member,
+ * 1, is an AKP COSE_Key with exactly kty 7, alg -50 and a 2592-octet pub.
+ * Null for any other value.
+ */
+function holderPqKeyFromConfirmation(value: CborVal): KeyObject | null {
+  if (!isCborMap(value) || value.$map.length !== 1) return null;
+  const key = mapGet(value, 1);
+  if (key === undefined || !isCborMap(key) || key.$map.length !== 3) return null;
+  if (mapGet(key, COSE_KEY_KTY) !== COSE_KTY_AKP || mapGet(key, COSE_KEY_ALG) !== COSE_ALG_ML_DSA_87) return null;
+  const raw = mapGet(key, COSE_KEY_AKP_PUB);
+  if (!(raw instanceof Uint8Array) || raw.length !== ML_DSA_87_PUBLIC_LEN) return null;
+  try {
+    const imported = createPublicKey({
+      key: Buffer.concat([ML_DSA_87_SPKI_PREFIX, Buffer.from(raw)]),
+      format: "der",
+      type: "spki",
+    });
+    return (imported.asymmetricKeyType as string | undefined) === "ml-dsa-87" ? imported : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The credential names its issuer: `iss` is the identity of the key that
  * verified the issued octets. One rule for an issued credential and for a
  * presentation.
@@ -359,6 +425,17 @@ export function signBlindedReceipt(
   holderPublicKeyPem: string,
   options?: BlindedSignOptions,
 ): BlindedReceipt {
+  return signBlinded(claims, signer, holderPublicKeyPem, undefined, options);
+}
+
+/** The body of `signBlindedReceipt`; a hybrid holder adds claim -71101 beside `cnf`. */
+function signBlinded(
+  claims: BlindedSpendClaims,
+  signer: Signer,
+  holderPublicKeyPem: string,
+  pqConfirmation: CborMap | undefined,
+  options: BlindedSignOptions | undefined,
+): BlindedReceipt {
   if (options?.retainClearCopy === true) throw new Error("blinded-clear-copy");
   const redactable = selectedRedactable(options);
   assertSpendClaims(claims);
@@ -399,6 +476,7 @@ export function signBlindedReceipt(
       [CWT_ISS, identity("cedulon:issuer:", signer.publicKeyPem)],
       [CWT_SUB, identity("cedulon:holder:", holderPublicKeyPem)],
       [CWT_CNF, holderCoseKey(holderPublicKeyPem)],
+      ...(pqConfirmation === undefined ? [] : [[CWT_PQ_CNF, pqConfirmation] as [CborVal, CborVal]]),
       [cborSimple(REDACTED_CLAIM_KEYS), digests],
     ]),
   );
@@ -697,20 +775,118 @@ export function signHybridBlindedReceipt(
 }
 
 /**
+ * A blinded presentation with the issuer's PQ half. The holder's PQ half
+ * sits beside `coseHex`. It is optional in the type so that a presentation
+ * from a 0.23.0 wallet is refused by name, as `pq-signature-missing` /
+ * `pq-absent`.
+ */
+export type HybridBlindedPresentation = {
+  hybrid: 1;
+  receipt: { encoding: "cose"; coseHex: string; holderPqCoseHex?: string };
+  pqCoseHex: string;
+};
+
+/** One own, enumerable data member of the caller's holder keys, read once. */
+function holderKeyText(holder: object, name: "ed25519Spki" | "mlDsa87Spki"): string {
+  const desc = Object.getOwnPropertyDescriptor(holder, name);
+  if (desc === undefined || !("value" in desc) || desc.enumerable !== true || typeof desc.value !== "string") {
+    throw new Error("holder-key");
+  }
+  return desc.value;
+}
+
+/**
+ * `signHybridBlindedReceipt` for a hybrid holder: `cnf` keeps the holder's
+ * Ed25519 key as its one member, and claim -71101 (`pq-cnf`) carries the
+ * holder's ML-DSA-87 key as an AKP COSE_Key. `sub` stays the Ed25519 key's
+ * identity. Both issuer halves cover the issued octets, so they bind both
+ * holder keys. A holder that is not two own SPKI texts, or whose `mlDsa87Spki`
+ * is not an ML-DSA-87 key, throws `holder-key`.
+ */
+export function signHybridHolderBlindedReceipt(
+  claims: BlindedSpendClaims,
+  signer: Signer,
+  holder: { ed25519Spki: string; mlDsa87Spki: string },
+  pqSigner: PqSigner,
+  options?: BlindedSignOptions,
+): BlindedReceipt & { pqCoseHex: string } {
+  if (holder === null || typeof holder !== "object") throw new Error("holder-key");
+  const ed25519Spki = holderKeyText(holder, "ed25519Spki");
+  const mlDsa87Spki = holderKeyText(holder, "mlDsa87Spki");
+  const signed = signBlinded(claims, signer, ed25519Spki, holderPqConfirmation(mlDsa87Spki), options);
+  const pq = signPqCoseSign1(signed.issued, pqSigner, CTY_BLINDED_RECEIPT);
+  return { ...signed, pqCoseHex: bytesToHex(pq) };
+}
+
+/**
+ * The KBT exactly as `presentBlindedReceipt` makes it, signed by the `cnf`
+ * key, then the holder PQ half: an ML-DSA-87 COSE_Sign1 over the KBT's
+ * payload with the KBT's content type and the pair digest over the KBT
+ * octets. It carries no `typ` and no `kcwt`, so it is not a KBT. Returns the
+ * presented classic object; the caller wraps it with the issuer's
+ * `pqCoseHex` as a `HybridBlindedPresentation`.
+ */
+export function presentHybridBlindedReceipt(
+  issued: Uint8Array,
+  disclosures: readonly Uint8Array[],
+  holder: Signer,
+  holderPq: PqSigner,
+  opts: { aud: string; iat?: number },
+): { encoding: "cose"; coseHex: string; holderPqCoseHex: string } {
+  const kbt = presentBlindedReceipt(issued, disclosures, holder, opts);
+  const pq = signPqCoseSign1(kbt, holderPq, CTY_KBT);
+  return { encoding: "cose", coseHex: bytesToHex(kbt), holderPqCoseHex: bytesToHex(pq) };
+}
+
+/**
+ * A blinded presentation with a hybrid holder (`HybridBlindedPresentation`,
+ * typed `unknown`). Every check of `verifyHybridBlindedReceipt` with `aud`
+ * runs first, the KBT under the `cnf` key included. The holder's ML-DSA-87
+ * key is then read from claim -71101 of the payload the issuer's pair
+ * verified, never from a disclosure, from `cnf`, or from the presented object,
+ * and `holderPqCoseHex` beside `coseHex` is verified under it on a path of its
+ * own. A credential without the claim is `pq-signature-missing` /
+ * `legacy-object`; a claim that is not one AKP ML-DSA-87 key is
+ * `pq-suite-mismatch` / `holder-key`; a missing or empty `holderPqCoseHex` is
+ * `pq-signature-missing` / `pq-absent`. `holderPqCoseHex` must be own,
+ * enumerable data, and its length is bounded before any signature is checked.
+ * Returns a result and does not throw.
+ */
+export function verifyHybridHolderPresentation(evidence: unknown, policy: HybridPolicy, aud: string): HybridVerifyResult {
+  try {
+    const holderField: HolderField = { value: undefined };
+    const outcome = verifyHybridBlindedShared(evidence, policy, aud, true, holderField);
+    if (!outcome.ok) return outcome.refusal;
+    const confirmation = claimValue(outcome.presented.verified.payload, CWT_PQ_CNF);
+    if (confirmation === undefined) return { ok: false, code: "pq-signature-missing", detail: "legacy-object" };
+    const holderKey = holderPqKeyFromConfirmation(confirmation);
+    if (holderKey === null) return { ok: false, code: "pq-suite-mismatch", detail: "holder-key" };
+    return verifyHolderPqHalf(hexToBytes(outcome.presented.coseHex), holderField.value, holderKey);
+  } catch {
+    return { ok: false, code: "pq-signature-bad", detail: "pq-verify" };
+  }
+}
+
+/**
  * Own data, one read each, on a prototype-less object. An accessor is not a
  * presentation this function will trust twice. An own `__proto__` key is refused.
  */
-function snapshotOwn(value: unknown): Record<string, unknown> | null {
+function snapshotOwn(value: unknown, hidden?: Set<string>): Record<string, unknown> | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const out = Object.create(null) as Record<string, unknown>;
   for (const key of Object.getOwnPropertyNames(value)) {
     if (key === "__proto__") return null;
     const desc = Object.getOwnPropertyDescriptor(value, key);
     if (desc === undefined || desc.get !== undefined || !("value" in desc)) return null;
+    // Only the hybrid holder asks: it notes the non-enumerable names from the same descriptor read.
+    if (hidden !== undefined && desc.enumerable !== true) hidden.add(key);
     out[key] = desc.value;
   }
   return out;
 }
+
+/** `holderPqCoseHex` as the copy of the presented `receipt` holds it, for the hybrid holder only. */
+type HolderField = { value: unknown };
 
 /**
  * Both halves of a blinded receipt. An issued SD-CWT needs no audience.
@@ -772,6 +948,26 @@ type HybridBlindedPresented =
     }
   | HybridBlindedRefused;
 
+/**
+ * The holder PQ half's member, decided on the copy before any signature is
+ * checked: own enumerable data, and a present string within the per-envelope
+ * hex cap. Absence and the empty string are left to the signed credential,
+ * which decides between `legacy-object` and `pq-absent`.
+ */
+function holderFieldShape(receipt: Record<string, unknown>, hidden: ReadonlySet<string>): HybridBlindedRefused | null {
+  if (!Object.hasOwn(receipt, HOLDER_PQ_MEMBER)) return null;
+  if (hidden.has(HOLDER_PQ_MEMBER)) return ownRefusal("presented-object");
+  const value = receipt[HOLDER_PQ_MEMBER];
+  if (value === undefined || value === "") return null;
+  if (typeof value !== "string") return pqHexRefusal("pq-hex-type");
+  if (value.length > HOLDER_PQ_HEX_MAX) return pqHexRefusal("pq-hex-too-long");
+  return null;
+}
+
+function pqHexRefusal(detail: string): HybridBlindedRefused {
+  return { ok: false, refusal: { ok: false, code: "pq-signature-bad", detail }, cause: detail };
+}
+
 /** A refusal by a check of this verifier itself: the cause is its detail. */
 function ownRefusal(detail: string): HybridBlindedRefused {
   return { ok: false, refusal: { ok: false, code: "pq-suite-mismatch", detail }, cause: detail };
@@ -787,6 +983,7 @@ function verifyHybridBlindedShared(
   policy: HybridPolicy,
   aud: string,
   presentationOnly: true,
+  holderField?: HolderField,
 ): HybridBlindedPresented;
 function verifyHybridBlindedShared(
   evidence: unknown,
@@ -799,14 +996,16 @@ function verifyHybridBlindedShared(
   policy: HybridPolicy,
   aud: string | undefined,
   presentationOnly: boolean,
+  holderField?: HolderField,
 ): HybridBlindedOutcome {
   // A presented object that throws while it is copied (a hostile Proxy) is a named refusal, not an exception.
   let receipt: Record<string, unknown>;
   const envelope = Object.create(null) as Record<string, unknown>;
+  const hidden = holderField === undefined ? undefined : new Set<string>();
   try {
     const snap = snapshotOwn(evidence);
     if (snap === null) return ownRefusal("presented-object");
-    const inner = snapshotOwn(snap.receipt);
+    const inner = snapshotOwn(snap.receipt, hidden);
     if (inner === null) return ownRefusal("presented-object");
     receipt = inner;
     for (const key of Object.getOwnPropertyNames(snap)) {
@@ -814,6 +1013,11 @@ function verifyHybridBlindedShared(
     }
   } catch {
     return ownRefusal("presented-object");
+  }
+  if (holderField !== undefined && hidden !== undefined) {
+    const shape = holderFieldShape(receipt, hidden);
+    if (shape !== null) return shape;
+    holderField.value = Object.hasOwn(receipt, HOLDER_PQ_MEMBER) ? receipt[HOLDER_PQ_MEMBER] : undefined;
   }
   const hybrid = verifyHybridEnvelopeWithPair(envelope, policy, "receipt", CTY_BLINDED_RECEIPT, (payload) => {
     try {

@@ -37,6 +37,77 @@ GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOT
 GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . checksum -dir ../../interop/pq/v1
 ```
 
+`generate -set v2` writes `interop/pq/v2/`: `pins/<signer>.json` for the
+eleven signers, each record directory of the generator table in `v2.go`,
+`PROVENANCE.md`, and `SHA256SUMS`. Every v2 key is derived from SHA-256 of a
+label that `v2/PROVENANCE.md` lists. `generate` without `-set` writes v1 as
+before. Each single-record directory's `node-positive.json` is the positive
+record signed again by the Node reference with a hedged ML-DSA-87 signature;
+`sign-node-vector.ts` writes it only where it is absent. The dispute chains
+and the sealed files are all Go-generated and have no `node-positive.json`. Each v2 vector file
+states its own `expected`; the TypeScript reference writes it, and
+`checksum` runs last:
+
+```text
+GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . generate -set v2 -out ../../interop/pq/v2
+node --experimental-strip-types tools/pq-interop/sign-node-vector.ts
+node --experimental-strip-types tools/pq-interop/v2-expected.ts interop/pq/v2
+GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . checksum -dir ../../interop/pq/v2
+```
+
+`checksum -dir` lists every file under the directory, at any depth, except
+the top-level `SHA256SUMS`, by relative path with `/` separators, sorted.
+
+`verify -record <record>` checks one v2 vector file of `erasure-record`,
+`disclosure-record`, `dispute-opening`, `recipient-retention`,
+`rail-extract`, `effect-extract`, `manifest`, `decision-record`, `inclusion`,
+`countersign`, or `blinded-holder`. `-receipt` names the file and `-pins` the
+v2 `pins` directory; the signer names in the file's `caller` select the pin
+files. The checks are those of `verifyErasureRecord`,
+`verifyDisclosureRecord`, `verifyHybridDisputeOpening`,
+`verifyHybridRecipientRetention`, `verifyHybridRailExtract`,
+`verifyHybridEffectExtract`, `verifyHybridManifest`,
+`verifyHybridDecisionRecord`, `verifyHybridInclusionEnvelope`,
+`verifyHybridCounterSignature`, and `verifyHybridHolderPresentation`, in their
+order and with their refusal codes, under the `receipt` pair role; the content
+type is the record's own. The countersignature and the witness envelope carry
+their ML-DSA-87 half beside the classic one (`counterPqCoseHex`,
+`witnessPqCoseHex`); an extract's PQ half signs the RFC 8785 octets of `body`
+with its pair digest over the anchored extract octets; the holder's ML-DSA-87
+key is read from claim -71101 of the credential the issuer's pair verified,
+never from `cnf`. The
+file's `expected` is not read. stdout is `{"verdict":"accepted"}` (exit 0) or
+`{"code":"<code>","verdict":"refused"}` (exit 1); the Go detail of a refusal
+is on stderr. `-role checkpoint`, `-vector`, another record name, and a file
+that is not a vector of the record, or whose pins cannot be read, exit 2 with
+nothing on stdout. `-record receipt`, the default, is the v1 verifier above.
+
+```text
+GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . verify -record erasure-record -receipt ../../interop/pq/v2/erasure-record/positive.json -pins ../../interop/pq/v2/pins
+```
+
+`dispute -case <file> -pins <dir>` checks one `v2/dispute` chain the way
+`verifyDisputeHybrid` does: the hybrid opening under the caller's `roots`,
+the disclosure record under `policy` with that opening (its `openingHash`
+over the opening's classic octets, the dispute id, the recipient among the
+opener, the parties and the arbiter, and each disclosed claim against the
+opening's rows and the control-field table), then the retention statement
+under the caller's `recipientPolicy`, bound by `disclosureHash` to the
+record's classic octets. A statement no pair of `recipientPolicy` signs, or
+a statement without a `recipientPolicy`, is `retention-signature`; a
+retained claim no check of the opening reads is the finding
+`recipient-claims-exceed-check`. stdout is the report as one JSON object
+with sorted keys: `findings` and `warnings` as code lists, `guarantee`, `ok`,
+and `refused` only when the report has a refusal. The exit status follows
+`ok`: 0 when it is true, 1 when it is false, for a refusal and for a report
+with findings and no refusal alike. The Go detail is on stderr. A usage
+error, a file that is not a dispute vector, and pins that cannot be read
+exit 2 with nothing on stdout.
+
+```text
+GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . dispute -case ../../interop/pq/v2/dispute/positive.json -pins ../../interop/pq/v2/pins
+```
+
 `go run -C` is the module directory. The repository root is not a Go module, so the tool is not `go run ./tools/pq-interop` from that root.
 
 On Windows the same variables are set in the shell before `go run`. A

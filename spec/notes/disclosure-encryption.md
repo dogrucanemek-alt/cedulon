@@ -457,6 +457,14 @@ or the sealed objects. A missing recipient retention statement does
 not do either. The report stays conditional, with the 0.22.0 warning
 `recipient-retention-unstated`, and opening continues.
 
+`verifyDisputeSealedHybrid` has the same result. Its report is the one
+`verifyDisputeHybrid` returns for the same input and trust, so a failed
+report can also be refused as `dispute-trust-not-input` or
+`hybrid-policy-invalid`, or with the other codes of the hybrid dispute
+report (`spec/notes/disclosure-record.md`, "Hybrid dispute report"); its
+`refusal` is then null and nothing is opened. Its sealed refusals are
+the codes above, in the same order; it adds no code.
+
 ## Entry points
 
 `verifyDispute` is unchanged. It stays synchronous. It reads only the
@@ -474,6 +482,21 @@ do not change. Each field of the dispute input is read at most once,
 with the read `verifyDispute` uses for it, at the moment that path
 asks for it.
 
+Sealed disclosures of a dispute with a hybrid opening are checked by
+`verifyDisputeSealedHybrid(input, trust, sealed, options)`. It runs
+`verifyDisputeHybridStructured(input, trust)` the way
+`verifyDisputeSealed` runs `verifyDisputeStructured`. `input` and
+`trust` are read only by that verification, by its rules; the sealed
+stage reads neither again. It uses what the structured result verified,
+each fact read once: the opening's `disputeId`, the record's claims,
+its hash, the pair that verified it, and the sender's policy as
+`trust.policy` was read, which verifies each object's envelope. The
+options are `verifyDisputeSealed`'s. The KEM key statement stays under
+the caller's `kemPins`; its thumbprint MUST be the record's `recipient`,
+and its `disputeId` and `openingHash` the opening's and the record's,
+before anything is opened. Each object opens only under the verified
+record's hash as `external_aad` and its `recipient` as `kid`.
+
 `sealDisclosure(history, input)` seals every receipt the record lists,
 or returns one refusal and no objects. It does not parse or verify
 the disclosure record or the opening. The caller passes what its own
@@ -489,8 +512,8 @@ of the recipient's KEM key statement, and the recipient's 32-octet
 private key.
 
 `verifyDispute` checks one opening per call and has no history, so it
-does not apply `dispute-id-ambiguous`. `verifyDisputeSealed` does not
-either: one call sees one opening.
+does not apply `dispute-id-ambiguous`. `verifyDisputeSealed` and
+`verifyDisputeSealedHybrid` do not either: one call sees one opening.
 
 ## Open question
 

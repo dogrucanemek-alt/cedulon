@@ -96,13 +96,24 @@ export class HybridPolicy {
   }
 
   /**
-   * The Ed25519 keys of every pinned pair, receipt pairs first, each once, as
-   * SPKI PEM. A hybrid audit pins the classic audit to exactly these keys.
+   * The Ed25519 keys of the pinned pairs, each once, as SPKI PEM. Without a
+   * role: every pinned pair, receipt pairs first; a hybrid audit pins the
+   * classic audit to exactly these keys. With a role: that role's pairs only;
+   * a record verifier reads the `receipt` role. A name that is not a role
+   * gives no key.
    */
-  classicIssuerKeys(): string[] {
+  classicIssuerKeys(role?: HybridRole): string[] {
     const out: string[] = [];
     const seen = new Set<string>();
-    for (const index of [this.#receipt, this.#checkpoint]) {
+    const indexes =
+      role === undefined
+        ? [this.#receipt, this.#checkpoint]
+        : role === "receipt"
+          ? [this.#receipt]
+          : role === "checkpoint"
+            ? [this.#checkpoint]
+            : [];
+    for (const index of indexes) {
       for (const prepared of index.values()) {
         const pem = prepared.edKey.export({ type: "spki", format: "pem" }).toString();
         if (seen.has(pem)) continue;
@@ -152,8 +163,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function wellFormed(value: string): boolean {
+  return (value as unknown as { isWellFormed(): boolean }).isWellFormed();
+}
+
+/**
+ * 1 to 256 UTF-16 code units, no unit below U+0020 and no U+007F, and no
+ * lone surrogate: a surrogate is accepted only as half of a well-formed pair.
+ */
 function issuerOk(value: unknown): value is string {
-  if (typeof value !== "string" || value.length < 1 || value.length > 256) {
+  if (typeof value !== "string" || value.length < 1 || value.length > 256 || !wellFormed(value)) {
     return false;
   }
   for (let i = 0; i < value.length; i += 1) {
@@ -177,7 +196,9 @@ export function createHybridPolicy(config: HybridPolicyConfig): HybridPolicyResu
   if (!Object.hasOwn(config, "mode") || config.mode !== "hybrid") {
     return refuse("hybrid-policy-invalid", "mode");
   }
-  if (!Object.hasOwn(config, "issuerId") || !issuerOk(config.issuerId)) {
+  // Read once: the value checked here is the value the policy keeps.
+  const issuerId: unknown = Object.hasOwn(config, "issuerId") ? config.issuerId : undefined;
+  if (!issuerOk(issuerId)) {
     return refuse("hybrid-policy-invalid", "issuer-id");
   }
   const allowed = new Set(["mode", "issuerId", "receiptPairs", "checkpointPairs"]);
@@ -220,7 +241,7 @@ export function createHybridPolicy(config: HybridPolicyConfig): HybridPolicyResu
   ) => HybridPolicy;
   return {
     ok: true,
-    policy: new Policy(POLICY_BRAND, config.issuerId.slice(), receiptKeys.pairs, checkpointKeys.pairs),
+    policy: new Policy(POLICY_BRAND, issuerId.slice(), receiptKeys.pairs, checkpointKeys.pairs),
   };
 }
 

@@ -104,6 +104,9 @@ const (
 	kindMap  = 'm'
 	kindBool = 'f'
 	kindNull = 'z'
+	// kindSimple is a simple value in its two-octet form (0xf8 n, n >= 32),
+	// read only by decodeCborSimple: the SD-CWT redacted-claim-keys label 59.
+	kindSimple = 's'
 )
 
 // The same limits as packages/cose/src/cbor.ts. A declared count is refused
@@ -117,15 +120,26 @@ const (
 )
 
 type reader struct {
-	b []byte
-	i int
+	b      []byte
+	i      int
+	simple bool
 }
 
 func decodeCbor(b []byte) (cborVal, error) {
+	return decodeWith(b, false)
+}
+
+// decodeCborSimple is decodeCbor that also reads two-octet simple values, as
+// the blinded receipt's payload carries one as a map key.
+func decodeCborSimple(b []byte) (cborVal, error) {
+	return decodeWith(b, true)
+}
+
+func decodeWith(b []byte, simple bool) (cborVal, error) {
 	if len(b) > maxBytes {
 		return cborVal{}, errors.New("cbor-too-large")
 	}
-	r := reader{b: b}
+	r := reader{b: b, simple: simple}
 	v, err := r.val(0)
 	if err != nil {
 		return cborVal{}, err
@@ -162,6 +176,13 @@ func (r *reader) val(depth int) (cborVal, error) {
 	}
 	if ib == 0xf6 {
 		return cborVal{kind: kindNull}, nil
+	}
+	if ib == 0xf8 && r.simple {
+		if r.i >= len(r.b) || r.b[r.i] < 32 {
+			return cborVal{}, errors.New("cbor-simple")
+		}
+		r.i++
+		return cborVal{kind: kindSimple, uint: uint64(r.b[r.i-1])}, nil
 	}
 	if major > 5 {
 		return cborVal{}, errors.New("cbor-unsupported")
@@ -328,6 +349,8 @@ func encodeVal(v cborVal) ([]byte, error) {
 		return encodeBool(v.tf), nil
 	case kindNull:
 		return encodeNull(), nil
+	case kindSimple:
+		return []byte{0xf8, byte(v.uint)}, nil
 	case kindArr:
 		parts := make([][]byte, len(v.arr))
 		for i, item := range v.arr {

@@ -21,8 +21,11 @@ import {
   decodeProtectedHeader,
   encodeCbor,
   CBOR_MAX_BYTES,
+  CBOR_MAX_ELEMENTS,
+  HybridPolicy,
   hexToBytes,
   isCborMap,
+  isPinnedPolicy,
   mapGet,
   signCoseSign1,
   signPqCoseSign1,
@@ -32,7 +35,6 @@ import {
   verifyHybridEnvelopeWithPair,
   type CborMap,
   type CborVal,
-  type HybridPolicy,
   type HybridVerifiedPair,
   type HybridVerifyResult,
   type PqSigner,
@@ -239,6 +241,48 @@ export type DisclosureBinding = {
 export type RetentionVerifyResult =
   | { ok: true; claims: RetentionClaims }
   | { ok: false; code: string; claims?: RetentionClaims };
+
+/** A dispute opening in the hybrid wrapper: the classic opening and an ML-DSA-87 half over its COSE_Sign1 octets. */
+export type HybridDisputeOpening = {
+  hybrid: 1;
+  receipt: DisputeOpening;
+  pqCoseHex: string;
+};
+
+/** A recipient retention statement in the hybrid wrapper. */
+export type HybridRecipientRetention = {
+  hybrid: 1;
+  receipt: RecipientRetention;
+  pqCoseHex: string;
+};
+
+/**
+ * The caller's pairs for a hybrid opening, each a policy `createHybridPolicy`
+ * built: the paying side, the paid side, and the arbiter. Only the `receipt`
+ * role pairs are read.
+ */
+export type HybridDisputeRoots = {
+  issuer: HybridPolicy;
+  payee?: HybridPolicy;
+  arbiter?: HybridPolicy;
+};
+
+/**
+ * The 0.23.0 opening result with `detail`: the hybrid layer's detail for its
+ * own codes, the empty string for a dispute code.
+ */
+export type HybridOpeningVerifyResult =
+  | { ok: true; claims: DisputeOpeningClaims; openingHash: string }
+  | { ok: false; code: string; detail: string };
+
+/**
+ * The 0.23.0 retention result with `detail`. `claims` is set on a refusal
+ * only for `retention-until-exceeded` and `retention-claim-undisclosed`, after
+ * both halves of the statement verified.
+ */
+export type HybridRetentionVerifyResult =
+  | { ok: true; claims: RetentionClaims }
+  | { ok: false; code: string; detail: string; claims?: RetentionClaims };
 
 type Norm<T> = { ok: true; value: T } | { ok: false; code: string };
 
@@ -931,6 +975,26 @@ function snapshotOpening(opening: unknown): { coseHex: string; claims: DisputeOp
   return { coseHex: coseHex.value, claims: claims.value as DisputeOpeningClaims };
 }
 
+/**
+ * Whether a disclosure record has a wrapper member other than `hybrid`,
+ * `receipt` and `pqCoseHex`, as pq-hybrid-01 reads a wrapper: an enumerable
+ * own string key (`Object.keys`). It runs after the record's shape is read,
+ * and reads the key list once; only a key outside the three is read again,
+ * for its enumerability.
+ */
+function hasExtraWrapperMember(record: object): boolean {
+  // An index loop and plain comparisons: no iterator, no Set method, nothing
+  // read from a prototype the caller may have changed.
+  const keys = Reflect.ownKeys(record);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    if (typeof key !== "string" || key === "hybrid" || key === "receipt" || key === "pqCoseHex") continue;
+    const desc = Reflect.getOwnPropertyDescriptor(record, key);
+    if (desc !== undefined && desc.enumerable === true) return true;
+  }
+  return false;
+}
+
 function snapshotDisclosureRecord(record: unknown): DisclosureRecord | null {
   if (record === null || typeof record !== "object") return null;
   const hybrid = ownData(record, "hybrid");
@@ -1169,6 +1233,7 @@ function verifyDisclosureRecordInner(
 ): DisclosureVerifyResult {
   const snap = snapshotDisclosureRecord(record);
   if (snap === null) return { ok: false, code: "dispute-shape" };
+  if (hasExtraWrapperMember(record as object)) return { ok: false, code: "pq-suite-mismatch" };
   const hybrid = verifyHybridEnvelopeWithPair(snap, policy, "receipt", CTY_DISCLOSURE_RECORD, disclosurePayloadOk);
   if (!hybrid.ok) return { ok: false, code: hybrid.code };
   if (box !== undefined) {
@@ -1182,26 +1247,13 @@ function verifyDisclosureRecordInner(
   if (!verifiedOpening.ok || !sameHash(decoded.value.openingHash, verifiedOpening.openingHash)) {
     return { ok: false, code: "opening-unverified" };
   }
-  if (decoded.value.disputeId !== verifiedOpening.claims.disputeId) {
-    return { ok: false, code: "dispute-id-mismatch" };
-  }
-  if (!allowedRecipients(verifiedOpening.claims, pins).has(decoded.value.recipient)) {
-    return { ok: false, code: "recipient-not-party" };
-  }
-  const requestedByHash = new Map(verifiedOpening.claims.claims.map((row) => [row.receiptHash, new Set(row.claims)]));
-  const readable = claimsReadByChecks(verifiedOpening.claims.checks);
-  const openedHashes = new Set(verifiedOpening.claims.receiptHashes);
-  const held = new Set(heldReceiptHashes);
-  for (const row of decoded.value.claims) {
-    if (!openedHashes.has(row.receiptHash) || !held.has(row.receiptHash)) {
-      return { ok: false, code: "receipt-unheld" };
-    }
-    const requested = requestedByHash.get(row.receiptHash);
-    for (const name of row.claims) {
-      const refusal = claimRefusal(name, requested ?? new Set<string>(), readable);
-      if (refusal !== null) return { ok: false, code: refusal };
-    }
-  }
+  const refusal = bindToOpening(
+    decoded.value,
+    verifiedOpening.claims,
+    allowedRecipients(verifiedOpening.claims, pins),
+    heldReceiptHashes,
+  );
+  if (refusal !== null) return { ok: false, code: refusal };
   return {
     ok: true,
     claims: decoded.value,
@@ -1209,6 +1261,34 @@ function verifyDisclosureRecordInner(
     coseBytes: opened.value.bytes,
     disclosureHash: sha256Hex(opened.value.bytes),
   };
+}
+
+/**
+ * The record's signed claims against the verified opening: the dispute, the
+ * recipient, and each claim row. The refusal code, or null when the record is
+ * bound to the opening.
+ */
+function bindToOpening(
+  disclosed: DisclosureClaims,
+  opening: DisputeOpeningClaims,
+  allowed: ReadonlySet<string>,
+  heldReceiptHashes: readonly string[],
+): string | null {
+  if (disclosed.disputeId !== opening.disputeId) return "dispute-id-mismatch";
+  if (!allowed.has(disclosed.recipient)) return "recipient-not-party";
+  const requestedByHash = new Map(opening.claims.map((row) => [row.receiptHash, new Set(row.claims)]));
+  const readable = claimsReadByChecks(opening.checks);
+  const openedHashes = new Set(opening.receiptHashes);
+  const held = new Set(heldReceiptHashes);
+  for (const row of disclosed.claims) {
+    if (!openedHashes.has(row.receiptHash) || !held.has(row.receiptHash)) return "receipt-unheld";
+    const requested = requestedByHash.get(row.receiptHash);
+    for (const name of row.claims) {
+      const refusal = claimRefusal(name, requested ?? new Set<string>(), readable);
+      if (refusal !== null) return refusal;
+    }
+  }
+  return null;
 }
 
 export function signRecipientRetention(
@@ -1321,5 +1401,484 @@ export function verifyRecipientRetentionBound(
     return { ok: true, claims: decoded.value };
   } catch {
     return { ok: false, code: "dispute-shape" };
+  }
+}
+
+type HybridDisputeRefusal = { ok: false; code: string; detail: string };
+
+function refuse(code: string, detail = ""): HybridDisputeRefusal {
+  return { ok: false, code, detail };
+}
+
+/** The hybrid layer's claims hook. The dispute grammar is checked after both halves verified. */
+function noClaimsCheck(): null {
+  return null;
+}
+
+/**
+ * A policy `createHybridPolicy` built: pinned, and an instance of the class.
+ * Nothing on the value is read or called.
+ */
+function builtPolicy(value: unknown): value is HybridPolicy {
+  if (value === null || typeof value !== "object") return false;
+  return isPinnedPolicy(value as HybridPolicy) && value instanceof HybridPolicy;
+}
+
+function plainPrototype(value: object): boolean {
+  const proto = Reflect.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Every own member of a presented object, each read once by its descriptor.
+ * A symbol key, an accessor, or a non-enumerable member refuses the object;
+ * a getter is never called.
+ */
+function dataMembers(value: object): Map<string, unknown> | null {
+  const out = new Map<string, unknown>();
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== "string") return null;
+    const desc = Reflect.getOwnPropertyDescriptor(value, key);
+    if (desc === undefined || !("value" in desc) || desc.enumerable !== true) return null;
+    out.set(key, desc.value);
+  }
+  return out;
+}
+
+function dataCopy(members: ReadonlyMap<string, unknown>): Record<string, unknown> {
+  const copy = Object.create(null) as Record<string, unknown>;
+  for (const [key, value] of members) {
+    Object.defineProperty(copy, key, { value, enumerable: true, writable: false, configurable: false });
+  }
+  return copy;
+}
+
+/**
+ * A copy of presented claims as plain data: objects with a plain prototype and
+ * data members only, arrays of index members only and at most
+ * `CBOR_MAX_ELEMENTS` long, checked before their elements are read.
+ */
+function plainCopy(value: unknown, depth: number): { ok: true; value: unknown } | { ok: false } {
+  if (value === null || typeof value !== "object") return { ok: true, value };
+  if (depth === 0) return { ok: false };
+  if (Array.isArray(value)) {
+    if (Reflect.getPrototypeOf(value) !== Array.prototype) return { ok: false };
+    const length = Reflect.getOwnPropertyDescriptor(value, "length");
+    if (length === undefined || typeof length.value !== "number" || length.value > CBOR_MAX_ELEMENTS) return { ok: false };
+    const count = length.value;
+    if (Reflect.ownKeys(value).length !== count + 1) return { ok: false };
+    const items: unknown[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const desc = Reflect.getOwnPropertyDescriptor(value, String(i));
+      if (desc === undefined || !("value" in desc) || desc.enumerable !== true) return { ok: false };
+      const item = plainCopy(desc.value, depth - 1);
+      if (!item.ok) return item;
+      items.push(item.value);
+    }
+    return { ok: true, value: items };
+  }
+  if (!plainPrototype(value)) return { ok: false };
+  const members = dataMembers(value);
+  if (members === null) return { ok: false };
+  const out: Record<string, unknown> = {};
+  for (const [key, member] of members) {
+    const item = plainCopy(member, depth - 1);
+    if (!item.ok) return item;
+    Object.defineProperty(out, key, { value: item.value, enumerable: true, writable: true, configurable: true });
+  }
+  return { ok: true, value: out };
+}
+
+/** The members of the classic opening and of the classic retention statement. */
+const CLASSIC_MEMBERS = new Set(["claims", "coseHex", "publicKeyPem", "signature"]);
+
+/** The depth of the presented claims: an object of rows, a row, and its list of names. */
+const CLAIMS_DEPTH = 4;
+
+/**
+ * The classic half, copied once. Its members are the classic record's;
+ * `publicKeyPem` and `signature` are unsigned and are not acceptance
+ * conditions, the pair comes from the caller's policy.
+ */
+function readClassicHalf(value: object): Record<string, unknown> | null {
+  if (!plainPrototype(value)) return null;
+  const members = dataMembers(value);
+  if (members === null) return null;
+  for (const [key, member] of members) {
+    if (!CLASSIC_MEMBERS.has(key)) return null;
+    if ((key === "publicKeyPem" || key === "signature") && typeof member !== "string") return null;
+  }
+  if (members.has("claims")) {
+    const claims = plainCopy(members.get("claims"), CLAIMS_DEPTH);
+    if (!claims.ok) return null;
+    members.set("claims", claims.value);
+  }
+  return dataCopy(members);
+}
+
+type WrapperCopy = { ok: true; copy: Record<string, unknown> } | HybridDisputeRefusal;
+
+/**
+ * The presented wrapper, copied once before the hybrid layer reads it. The
+ * copy keeps the wrapper's own shape, so the hybrid layer decides by that
+ * shape: a bare classic record is `legacy-object`, a wrapper without its PQ
+ * half is `pq-absent`, and another member is `wrapper-members`.
+ */
+function readWrapper(evidence: unknown): WrapperCopy {
+  let members: Map<string, unknown> | null;
+  try {
+    if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence) || !plainPrototype(evidence)) {
+      return refuse("pq-suite-mismatch", "wrapper-type");
+    }
+  } catch {
+    return refuse("pq-suite-mismatch", "wrapper-type");
+  }
+  try {
+    members = dataMembers(evidence);
+  } catch {
+    members = null;
+  }
+  if (members === null) return refuse("pq-suite-mismatch", "wrapper-members");
+  const receipt = members.get("receipt");
+  if (receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)) {
+    const classic = readClassicHalf(receipt);
+    if (classic === null) return refuse("dispute-shape");
+    members.set("receipt", classic);
+  }
+  return { ok: true, copy: dataCopy(members) };
+}
+
+/** Both halves under one policy's `receipt` pairs; the pair that verified them. */
+function bothHalves(
+  copy: Record<string, unknown>,
+  policy: HybridPolicy,
+  contentType: string,
+): { ok: true; pair: HybridVerifiedPair } | HybridDisputeRefusal {
+  const verified = verifyHybridEnvelopeWithPair(copy, policy, "receipt", contentType, noClaimsCheck);
+  if (verified.ok) return { ok: true, pair: verified.pair };
+  return refuse(verified.code, verified.detail);
+}
+
+/** The thumbprint of the Ed25519 half of a verified pair: SHA-256 of its SPKI DER. */
+function pairThumbprint(pair: HybridVerifiedPair): string {
+  return sha256Hex(pair.edKey.export({ type: "spki", format: "der" }));
+}
+
+/** The classic half of a copy that passed the hybrid layer. */
+function classicOf(copy: Record<string, unknown>): { coseHex: string; claims: unknown } {
+  const receipt = copy.receipt as Record<string, unknown>;
+  return { coseHex: receipt.coseHex as string, claims: receipt.claims };
+}
+
+function sealHybrid<T extends { coseHex: string }>(
+  classic: T,
+  signer: Signer,
+  pqSigner: PqSigner,
+  contentType: string,
+): { hybrid: 1; receipt: T; pqCoseHex: string } {
+  const pq = signPqCoseSign1(hexToBytes(classic.coseHex), pqSigner, contentType);
+  const record = { hybrid: 1 as const, receipt: classic, pqCoseHex: Buffer.from(pq).toString("hex") };
+  const pair = { ed25519Spki: signer.publicKeyPem, mlDsa87Spki: pqSigner.publicKeyPem };
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId: "dispute-self-check",
+    receiptPairs: [pair],
+    checkpointPairs: [pair],
+  });
+  if (!created.ok) throw new Error(created.code);
+  const verified = verifyHybridEnvelope(record, created.policy, "receipt", contentType, noClaimsCheck);
+  if (!verified.ok) throw new Error("pq-signer-failed");
+  return record;
+}
+
+/**
+ * The hybrid dispute opening: the classic opening `signDisputeOpening` makes,
+ * and an ML-DSA-87 half over its octets, both with the dispute opening content
+ * type. `openingHash` stays the hash of the classic octets.
+ */
+export function signHybridDisputeOpening(
+  claims: DisputeOpeningClaims,
+  signer: Signer,
+  pqSigner: PqSigner,
+): HybridDisputeOpening {
+  const normalized = normalizeOpening(claims, false);
+  if (!normalized.ok) throw new Error(normalized.code);
+  if (normalized.value.opener !== keyThumbprint(signer.publicKeyPem)) throw new Error("opener-mismatch");
+  assertHybridPayloadBound(encodeOpening(normalized.value));
+  return sealHybrid(sealOpening(normalized.value, signer), signer, pqSigner, CTY_DISPUTE_OPENING);
+}
+
+/** The hybrid retention statement, signed by the recipient's pair. */
+export function signHybridRecipientRetention(
+  claims: RetentionClaims,
+  signer: Signer,
+  pqSigner: PqSigner,
+): HybridRecipientRetention {
+  const normalized = normalizeRetention(claims);
+  if (!normalized.ok) throw new Error(normalized.code);
+  if (normalized.value.thumbprint !== keyThumbprint(signer.publicKeyPem)) {
+    throw new Error("retention-thumbprint-mismatch");
+  }
+  assertHybridPayloadBound(encodeRetention(normalized.value));
+  return sealHybrid(sealRetention(normalized.value, signer), signer, pqSigner, CTY_RECIPIENT_RETENTION);
+}
+
+const ROOT_NAMES = ["issuer", "payee", "arbiter"] as const;
+
+/**
+ * `roots` read once, before any evidence: a plain object whose own keys are
+ * `issuer`, `payee`, and `arbiter` only, each an own data member (a getter is
+ * never called), `issuer` present, and each present member a policy
+ * `createHybridPolicy` built. `undefined` counts as absent. The policies are
+ * returned in that order.
+ */
+type RootsRead = { ok: true; policies: HybridPolicy[]; arbiter: HybridPolicy | undefined };
+
+function readRoots(roots: unknown): RootsRead | HybridDisputeRefusal {
+  try {
+    return readRootsOnce(roots);
+  } catch {
+    return refuse("hybrid-policy-invalid", "roots");
+  }
+}
+
+function readRootsOnce(roots: unknown): RootsRead | HybridDisputeRefusal {
+  if (roots === null || typeof roots !== "object" || !plainPrototype(roots)) return refuse("hybrid-policy-invalid", "roots");
+  const keys = Reflect.ownKeys(roots);
+  for (const key of keys) {
+    if (typeof key !== "string" || !(ROOT_NAMES as readonly string[]).includes(key)) {
+      return refuse("hybrid-policy-invalid", "roots");
+    }
+  }
+  const values = new Map<string, unknown>();
+  for (const name of ROOT_NAMES) {
+    if (!keys.includes(name)) continue;
+    const desc = Reflect.getOwnPropertyDescriptor(roots, name);
+    if (desc === undefined || !("value" in desc) || desc.enumerable !== true) {
+      return refuse("hybrid-policy-invalid", `roots.${name}`);
+    }
+    if (desc.value !== undefined) values.set(name, desc.value);
+  }
+  if (!values.has("issuer")) return refuse("hybrid-policy-invalid", "roots.issuer");
+  const policies: HybridPolicy[] = [];
+  for (const name of ROOT_NAMES) {
+    if (!values.has(name)) continue;
+    const value = values.get(name);
+    if (!builtPolicy(value)) return refuse("hybrid-policy-invalid", `roots.${name}`);
+    policies.push(value);
+  }
+  const arbiter = values.get("arbiter");
+  return { ok: true, policies, arbiter: arbiter === undefined ? undefined : (arbiter as HybridPolicy) };
+}
+
+/**
+ * Both halves under the roots, in the order issuer, payee, arbiter. A pair no
+ * root pins moves to the next root; any other refusal is the result, since it
+ * does not depend on the root. The signatures are checked under one root only.
+ */
+function verifyUnderRoots(
+  copy: Record<string, unknown>,
+  policies: readonly HybridPolicy[],
+): { ok: true; pair: HybridVerifiedPair } | HybridDisputeRefusal {
+  let last = refuse("issuer-key-mismatch", "kid");
+  for (const policy of policies) {
+    const verified = bothHalves(copy, policy, CTY_DISPUTE_OPENING);
+    if (verified.ok) return verified;
+    if (verified.code !== "issuer-key-mismatch" || verified.detail !== "kid") return verified;
+    last = verified;
+  }
+  return last;
+}
+
+/**
+ * A hybrid dispute opening under the caller's roots. Both halves must verify
+ * under one pair of `roots`, and `opener` must be the thumbprint of that pair's
+ * Ed25519 key. A bare classic opening is `pq-signature-missing` /
+ * `legacy-object`; a wrapper without its PQ half is `pq-signature-missing` /
+ * `pq-absent`. The dispute codes keep their 0.23.0 names. Does not throw.
+ */
+export function verifyHybridDisputeOpening(
+  opening: HybridDisputeOpening,
+  roots: HybridDisputeRoots,
+  heldReceiptHashes: readonly string[],
+): HybridOpeningVerifyResult {
+  try {
+    const read = readRoots(roots);
+    if (!read.ok) return read;
+    const held = snapshotHeld(heldReceiptHashes);
+    if (held === null) return refuse("dispute-shape");
+    return hybridOpeningUnder(opening, read.policies, held);
+  } catch {
+    return refuse("dispute-shape");
+  }
+}
+
+/** The opening checks after the roots and the held list were read: the wrapper, both halves, then the 0.23.0 grammar. */
+function hybridOpeningUnder(
+  opening: unknown,
+  policies: readonly HybridPolicy[],
+  held: readonly string[],
+): HybridOpeningVerifyResult {
+  const wrapper = readWrapper(opening);
+  if (!wrapper.ok) return wrapper;
+  const verified = verifyUnderRoots(wrapper.copy, policies);
+  if (!verified.ok) return verified;
+  const classic = classicOf(wrapper.copy);
+  const opened = readPayload(classic.coseHex, CTY_DISPUTE_OPENING);
+  if (!opened.ok) return refuse(opened.code);
+  const decoded = openingFromPayload(opened.value.payload);
+  if (!decoded.ok) return refuse(decoded.code);
+  const presented = plainOpening(classic.claims as DisputeOpeningClaims);
+  const signed = plainOpening(decoded.value);
+  if (presented === null || signed === null || !samePlain(presented, signed)) return refuse("dispute-shape");
+  if (pairThumbprint(verified.pair) !== decoded.value.opener) return refuse("opener-mismatch");
+  const heldSet = new Set(held);
+  for (const hash of decoded.value.receiptHashes) {
+    if (!heldSet.has(hash)) return refuse("receipt-unheld");
+  }
+  return { ok: true, claims: decoded.value, openingHash: sha256Hex(opened.value.bytes) };
+}
+
+/**
+ * Who may receive a disclosure bound to a hybrid opening: a party, the opener,
+ * or the arbiter, by the thumbprint of an Ed25519 key in the `receipt` role of
+ * `roots.arbiter`. A key `roots.arbiter` pins only in its `checkpoint` role is
+ * not the arbiter's. The keys are read through the class's own method, never
+ * through a member of the policy object.
+ */
+function hybridRecipients(opening: DisputeOpeningClaims, arbiter: HybridPolicy | undefined): Set<string> {
+  const allowed = new Set<string>(opening.parties);
+  allowed.add(opening.opener);
+  if (arbiter === undefined) return allowed;
+  for (const pem of HybridPolicy.prototype.classicIssuerKeys.call(arbiter, "receipt")) {
+    const thumb = thumbOrNull(pem);
+    if (thumb !== null) allowed.add(thumb);
+  }
+  return allowed;
+}
+
+/**
+ * `verifyDisclosureRecordWithPair` for a dispute with a hybrid opening. The
+ * record is verified under `policy` as that function verifies it; the opening
+ * is verified under `roots` as `verifyHybridDisputeOpening` verifies it; and
+ * the record is bound to the classic octets inside that verified wrapper:
+ * its `openingHash` must be their hash, then its dispute, recipient, and claim
+ * rows are checked as in 0.23.0. An opening the hybrid verifier refuses gives
+ * that verifier's code (a stripped opening is `pq-signature-missing`); an
+ * `openingHash` of another opening is `opening-unverified`. On success the
+ * result carries the pair that verified the record. Does not throw.
+ */
+export function verifyDisclosureRecordWithHybridOpening(
+  record: DisclosureRecord,
+  opening: HybridDisputeOpening,
+  policy: HybridPolicy,
+  roots: HybridDisputeRoots,
+  heldReceiptHashes: readonly string[],
+): DisclosurePairResult {
+  try {
+    const read = readRoots(roots);
+    if (!read.ok) return { ok: false, code: read.code };
+    const held = snapshotHeld(heldReceiptHashes);
+    if (held === null) return { ok: false, code: "dispute-shape" };
+    const snap = snapshotDisclosureRecord(record);
+    if (snap === null) return { ok: false, code: "dispute-shape" };
+    const hybrid = verifyHybridEnvelopeWithPair(snap, policy, "receipt", CTY_DISCLOSURE_RECORD, disclosurePayloadOk);
+    if (!hybrid.ok) return { ok: false, code: hybrid.code };
+    const opened = readPayload(snap.receipt.coseHex, CTY_DISCLOSURE_RECORD);
+    if (!opened.ok) return opened;
+    const decoded = disclosureFromPayload(opened.value.payload);
+    if (!decoded.ok) return decoded;
+    const verifiedOpening = hybridOpeningUnder(opening, read.policies, held);
+    if (!verifiedOpening.ok) return { ok: false, code: verifiedOpening.code };
+    if (!sameHash(decoded.value.openingHash, verifiedOpening.openingHash)) return { ok: false, code: "opening-unverified" };
+    const refusal = bindToOpening(decoded.value, verifiedOpening.claims, hybridRecipients(verifiedOpening.claims, read.arbiter), held);
+    if (refusal !== null) return { ok: false, code: refusal };
+    return {
+      ok: true,
+      claims: decoded.value,
+      opening: verifiedOpening.claims,
+      coseBytes: opened.value.bytes,
+      disclosureHash: sha256Hex(opened.value.bytes),
+      pair: hybrid.pair,
+    };
+  } catch {
+    return { ok: false, code: "dispute-shape" };
+  }
+}
+
+/** The disclosure's classic octets, own data only: a getter is never called. */
+function disclosureCoseHexOwn(disclosure: unknown): string | null {
+  if (disclosure === null || typeof disclosure !== "object") return null;
+  const receipt = ownData(disclosure, "receipt");
+  if (!receipt.ok || receipt.value === null || typeof receipt.value !== "object") return null;
+  const coseHex = ownData(receipt.value, "coseHex");
+  return coseHex.ok && typeof coseHex.value === "string" ? coseHex.value : null;
+}
+
+/**
+ * The 0.23.0 retention checks on a statement whose halves verified under the
+ * recipient's pair. Every value that decides is the signed one.
+ */
+function retentionAgainst(
+  classic: { coseHex: string; claims: unknown },
+  signerThumbprint: string,
+  disclosed: { claims: DisclosureClaims; hash: string },
+): HybridRetentionVerifyResult {
+  const opened = readPayload(classic.coseHex, CTY_RECIPIENT_RETENTION);
+  if (!opened.ok) return refuse(opened.code);
+  const decoded = retentionFromPayload(opened.value.payload);
+  if (!decoded.ok) return refuse(decoded.code);
+  const presented = plainRetention(classic.claims as RetentionClaims);
+  const signed = plainRetention(decoded.value);
+  if (presented === null || signed === null || !samePlain(presented, signed)) return refuse("dispute-shape");
+  if (decoded.value.disputeId !== disclosed.claims.disputeId) return refuse("retention-dispute-mismatch");
+  if (decoded.value.thumbprint !== disclosed.claims.recipient) return refuse("retention-thumbprint-mismatch");
+  if (signerThumbprint !== decoded.value.thumbprint) return refuse("retention-thumbprint-mismatch");
+  if (!sameHash(decoded.value.disclosureHash, disclosed.hash)) return refuse("retention-record-hash");
+  if (decoded.value.retentionUntilMs > disclosed.claims.retentionUntilMs) {
+    return { ok: false, code: "retention-until-exceeded", detail: "", claims: decoded.value };
+  }
+  const disclosedNames = new Set<string>();
+  for (const row of disclosed.claims.claims) {
+    for (const name of row.claims) disclosedNames.add(name);
+  }
+  for (const name of decoded.value.claims) {
+    if (!disclosedNames.has(name)) {
+      return { ok: false, code: "retention-claim-undisclosed", detail: "", claims: decoded.value };
+    }
+  }
+  return { ok: true, claims: decoded.value };
+}
+
+/**
+ * A hybrid retention statement under the recipient's pair, bound to the
+ * disclosure record's classic octets. A bare classic statement is
+ * `pq-signature-missing` / `legacy-object`; a wrapper without its PQ half is
+ * `pq-signature-missing` / `pq-absent`. The dispute codes keep their 0.23.0
+ * names. Does not throw.
+ */
+export function verifyHybridRecipientRetention(
+  statement: HybridRecipientRetention,
+  disclosure: DisclosureRecord,
+  recipientPolicy: HybridPolicy,
+): HybridRetentionVerifyResult {
+  try {
+    if (!builtPolicy(recipientPolicy)) return refuse("hybrid-policy-invalid", "recipientPolicy");
+    const wrapper = readWrapper(statement);
+    if (!wrapper.ok) return wrapper;
+    const verified = bothHalves(wrapper.copy, recipientPolicy, CTY_RECIPIENT_RETENTION);
+    if (!verified.ok) return verified;
+    const coseHex = disclosureCoseHexOwn(disclosure);
+    if (coseHex === null) return refuse("dispute-shape");
+    const disclosed = readPayload(coseHex, CTY_DISCLOSURE_RECORD);
+    if (!disclosed.ok) return refuse(disclosed.code);
+    const disclosedClaims = disclosureFromPayload(disclosed.value.payload);
+    if (!disclosedClaims.ok) return refuse("dispute-shape");
+    return retentionAgainst(classicOf(wrapper.copy), pairThumbprint(verified.pair), {
+      claims: disclosedClaims.value,
+      hash: sha256Hex(disclosed.value.bytes),
+    });
+  } catch {
+    return refuse("dispute-shape");
   }
 }
