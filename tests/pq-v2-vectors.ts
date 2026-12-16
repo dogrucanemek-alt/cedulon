@@ -15,10 +15,22 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHybridPolicy, verifyHybridEnvelopeWithPair, type HybridPin, type HybridPolicy } from "@cedulon/cose";
+import {
+  cborMap,
+  createHybridPolicy,
+  decodeCbor,
+  encodeCbor,
+  isCborMap,
+  mapGet,
+  verifyHybridEnvelopeWithPair,
+  type CborVal,
+  type HybridPin,
+  type HybridPolicy,
+  type HybridPolicyConfig,
+} from "@cedulon/cose";
 import { CTY_SEALED_DISCLOSURE, openEncrypt0, openSealedDisclosure } from "@cedulon/disclosure-hpke";
 import { verifyDisputeHybrid } from "@cedulon/audit";
-import { verifyHybridInclusionEnvelope } from "@cedulon/checkpoint";
+import { verifyHybridCheckpoint, verifyHybridInclusionEnvelope } from "@cedulon/checkpoint";
 import { verifyHybridDecisionRecord } from "@cedulon/core";
 import { verifyHybridEffectExtract } from "@cedulon/effect-extract";
 import { verifyHybridManifest } from "@cedulon/manifest";
@@ -80,6 +92,63 @@ export function seedOf(label: string): Uint8Array {
   return new Uint8Array(createHash("sha256").update(label, "utf8").digest());
 }
 
+export type SlhSet = "slh-dsa-sha2-256s" | "slh-dsa-shake-256s";
+export type SlhSeedPart = "sk.seed" | "sk.prf" | "pk.seed";
+
+/** The three SLH-DSA seed parts, in the order of the 96-octet key generation seed. */
+export const SLH_SEED_PARTS: readonly SlhSeedPart[] = Object.freeze(["sk.seed", "sk.prf", "pk.seed"]);
+
+export function slhSeedLabel(signer: V2Signer, set: SlhSet, part: SlhSeedPart): string {
+  return `cedulon-pq-v2 ${signer} ${set} ${part}`;
+}
+
+/**
+ * An SLH-DSA key of the `checkpoint-slh` files: its pin name, signer,
+ * parameter set and COSE `alg`. `pkRoot` is PK.root, the public root that key
+ * generation computes from the seeds (`openssl genpkey -pkeyopt hexseed:`);
+ * Node cannot compute it, so it is held here. It is public: the last 32
+ * octets of the SPKI. `spkiSha256` is the SHA-256 of the SPKI DER, which
+ * checks the derivation.
+ */
+export type V2SlhKey = {
+  readonly name: string;
+  readonly signer: V2Signer;
+  readonly set: SlhSet;
+  readonly alg: -65537 | -65538;
+  readonly pkRoot: string;
+  readonly spkiSha256: string;
+};
+
+export const V2_SLH_KEYS: readonly V2SlhKey[] = Object.freeze([
+  Object.freeze({
+    name: "issuer-slh-sha2",
+    signer: "issuer",
+    set: "slh-dsa-sha2-256s",
+    alg: -65537,
+    pkRoot: "2748b891814fafd7d4541fe8f0cc40df88773cf3c6b494ae38ab3a04ae4654fb",
+    spkiSha256: "e994472c37ded329b44b7b3d92dfbfbaaf61d2bb81ad208d8772a22f4fd34c20",
+  }),
+  Object.freeze({
+    name: "issuer-slh-shake",
+    signer: "issuer",
+    set: "slh-dsa-shake-256s",
+    alg: -65538,
+    pkRoot: "8d8e69c0350fb08df9ba4166a24b6e0822d69b50b7f18d6d7258d553ba0bd48e",
+    spkiSha256: "bed9117cd9e2ee3a2ac2aa33469760b04cc031691820829fa74d7662cff1c490",
+  }),
+  Object.freeze({
+    name: "other-slh-sha2",
+    signer: "other",
+    set: "slh-dsa-sha2-256s",
+    alg: -65537,
+    pkRoot: "211f6d0f0566d2152c4bc4bf16ca2dab1f1363ba0801c60b54c148ed3d96b1b5",
+    spkiSha256: "2505be3bf1424257ab2bab0e82f98a4333f95099c042fbb666fbc32ab8a9f898",
+  }),
+] as const);
+
+/** The SLH-DSA pin names, `pins/<name>.json`. */
+export const V2_SLH_PINS: readonly string[] = Object.freeze(V2_SLH_KEYS.map((k) => k.name));
+
 /** Why a file is not a usable vector. The test fails with it; it is never a verdict. */
 export type VectorFault =
   | "json"
@@ -135,12 +204,14 @@ function own<T extends object>(entries: Array<[string, unknown]>): T {
 
 /**
  * How a `caller` member becomes an argument. `policy`: `{ issuerId, pins }`,
- * built by `createHybridPolicy`. `roots`: signer names, their Ed25519 PEMs.
+ * built by `createHybridPolicy`; with `slh`, the reference may also name
+ * `slhPins` (SLH-DSA pin names, the `checkpointSlh` pins) and `slhRequired`. `roots`: signer names, their Ed25519 PEMs.
  * `kemPins`: signer names, their `HybridPin`s. `seed`: a label, its SHA-256.
  * `value`: passed as parsed. `members`: an object whose own members are named.
  */
 export type CallerField =
-  | { readonly kind: "policy" | "roots" | "kemPins" | "seed" | "value"; readonly optional?: true }
+  | { readonly kind: "policy"; readonly optional?: true; readonly slh?: true }
+  | { readonly kind: "roots" | "kemPins" | "seed" | "value"; readonly optional?: true }
   | { readonly kind: "members"; readonly optional?: true; readonly members: CallerSpec };
 export type CallerSpec = Readonly<Record<string, CallerField>>;
 
@@ -169,6 +240,7 @@ const policy = { kind: "policy" } as const;
 const roots = { kind: "roots" } as const;
 const value = { kind: "value" } as const;
 const optionalPolicy = { kind: "policy", optional: true } as const;
+const slhPolicy = { kind: "policy", slh: true } as const;
 const disputeRoots = { kind: "members", members: { issuer: roots, payee: roots, arbiter: roots } } as const;
 const hybridRoots = { kind: "members", members: { issuer: policy, payee: optionalPolicy, arbiter: optionalPolicy } } as const;
 
@@ -333,6 +405,18 @@ const ARGUMENT_ROWS: ArgumentRow[] = [
     // Two stages; see sealedExpected.
     call: (e: Evidence, c: Built) => sealedExpected(e, c),
   },
+  {
+    record: "checkpoint-slh",
+    verify: "verifyHybridCheckpoint",
+    form: "single",
+    evidence: ["checkpoint", "slh"],
+    caller: { policy: slhPolicy },
+    // An absent object is the two-argument call.
+    call: (e: Evidence, c: Built) =>
+      e.slh === undefined
+        ? verifyHybridCheckpoint(e.checkpoint, c.policy as HybridPolicy)
+        : verifyHybridCheckpoint(e.checkpoint, c.policy as HybridPolicy, e.slh),
+  },
 ];
 export const V2_ARGUMENTS: readonly ArgumentRow[] = Object.freeze(ARGUMENT_ROWS.map((row) => Object.freeze(row)));
 
@@ -446,6 +530,81 @@ export function readPinFile(pinsDir: string, signer: string, file = `pins/${sign
   ]);
 }
 
+/** An SLH-DSA pin file: the SPKI PEM and the AKP COSE_Key of the same key, as lowercase hex. */
+export type SlhPinFile = { readonly slhDsaSpkiPem: string; readonly akpCoseKeyHex: string };
+
+const SLH_SPKI_PREFIX: Readonly<Record<SlhSet, string>> = Object.freeze({
+  "slh-dsa-sha2-256s": "3050300b0609608648016503040318034100",
+  "slh-dsa-shake-256s": "3050300b060960864801650304031e034100",
+});
+const SLH_PKCS8_PREFIX: Readonly<Record<SlhSet, string>> = Object.freeze({
+  "slh-dsa-sha2-256s": "308193020100300b0609608648016503040318048180",
+  "slh-dsa-shake-256s": "308193020100300b060960864801650304031e048180",
+});
+const SLH_PUBLIC_LEN = 64;
+const COSE_KEY_KTY = 1;
+const COSE_KEY_ALG = 3;
+const COSE_KTY_AKP = 7;
+const COSE_KEY_AKP_PUB = -1;
+
+function slhKeyOf(name: string, file: string): V2SlhKey {
+  const found = V2_SLH_KEYS.filter((k) => k.name === name);
+  if (found.length !== 1) throw new VectorFileError(file, "reference", "", `${JSON.stringify(name)} is not a v2 SLH-DSA pin`);
+  return found[0]!;
+}
+
+/** The DER of a PEM block: its base64 lines, nothing else. */
+function pemDer(pem: string): Buffer | null {
+  const found = /^-----BEGIN PUBLIC KEY-----\n((?:[A-Za-z0-9+/=]{1,64}\n)+)-----END PUBLIC KEY-----\n$/.exec(pem);
+  return found === null ? null : Buffer.from(found[1]!.replace(/\n/g, ""), "base64");
+}
+
+/** The 64-octet `pub` of an AKP COSE_Key with exactly kty 7, the key's `alg`, and `pub`; null for any other value. */
+export function akpPublicKey(hex: string, alg: number): Uint8Array | null {
+  if (!/^(?:[0-9a-f]{2})+$/.test(hex)) return null;
+  let key: CborVal;
+  try {
+    key = decodeCbor(Buffer.from(hex, "hex"));
+  } catch {
+    return null;
+  }
+  if (!isCborMap(key) || key.$map.length !== 3) return null;
+  if (mapGet(key, COSE_KEY_KTY) !== COSE_KTY_AKP || mapGet(key, COSE_KEY_ALG) !== alg) return null;
+  const pub = mapGet(key, COSE_KEY_AKP_PUB);
+  return pub instanceof Uint8Array && pub.length === SLH_PUBLIC_LEN ? pub : null;
+}
+
+/**
+ * `pins/<name>.json` of an SLH-DSA key, read with `readPresentedJson`: the
+ * two strings, no other member. The SPKI is the key's parameter set, and the
+ * AKP `pub` equals the SPKI's last 64 octets.
+ */
+export function readSlhPinFile(pinsDir: string, name: string, file = `pins/${name}.json`): SlhPinFile {
+  const key = slhKeyOf(name, file);
+  let parsed: unknown;
+  try {
+    parsed = readPresentedJson(readFileSync(join(pinsDir, `${name}.json`)));
+  } catch (err) {
+    throw new VectorFileError(file, "pin-file", "", err instanceof Error ? err.message : String(err));
+  }
+  const obj = exactMembers(file, "", parsed, ["akpCoseKeyHex", "slhDsaSpkiPem"], "pin-file", "pin-file");
+  if (typeof obj.slhDsaSpkiPem !== "string" || typeof obj.akpCoseKeyHex !== "string") {
+    throw new VectorFileError(file, "pin-file", "", "both members must be strings");
+  }
+  const der = pemDer(obj.slhDsaSpkiPem);
+  const prefix = Buffer.from(SLH_SPKI_PREFIX[key.set], "hex");
+  if (der === null || der.length !== prefix.length + SLH_PUBLIC_LEN || !der.subarray(0, prefix.length).equals(prefix)) {
+    throw new VectorFileError(file, "pin-file", "slhDsaSpkiPem", `not the SPKI of an ${key.set} key`);
+  }
+  const pub = akpPublicKey(obj.akpCoseKeyHex, key.alg);
+  if (pub === null) throw new VectorFileError(file, "pin-file", "akpCoseKeyHex", `not an AKP COSE_Key with alg ${key.alg} and a 64-octet pub`);
+  if (!der.subarray(prefix.length).equals(pub)) throw new VectorFileError(file, "pin-file", "akpCoseKeyHex", "the AKP pub is not the SPKI's last 64 octets");
+  return own<SlhPinFile>([
+    ["slhDsaSpkiPem", obj.slhDsaSpkiPem],
+    ["akpCoseKeyHex", obj.akpCoseKeyHex],
+  ]);
+}
+
 /** The function that builds a policy reference; `createHybridPolicy` unless a test records its input. */
 export type CreatePolicy = typeof createHybridPolicy;
 
@@ -455,6 +614,7 @@ class Resolver {
   readonly #pinsDir: string;
   readonly #createPolicy: CreatePolicy;
   readonly #pins = new Map<string, PinFile>();
+  readonly #slhPins = new Map<string, SlhPinFile>();
 
   constructor(file: string, pinsDir: string, createPolicy: CreatePolicy) {
     this.#file = file;
@@ -484,17 +644,45 @@ class Resolver {
     });
   }
 
-  /** `p(x)`: `{ issuerId, pins }` to the policy `createHybridPolicy` builds. */
-  policy(v: unknown, at: string): HybridPolicy {
-    const ref = exactMembers(this.#file, at, v, ["issuerId", "pins"], "reference", "reference");
+  #slhNames(v: unknown, at: string): string[] {
+    if (!Array.isArray(v) || v.length < 1) throw new VectorFileError(this.#file, "reference", at, "a list of one or more SLH-DSA pin names");
+    return v.map((name, i) => {
+      if (typeof name !== "string" || !V2_SLH_PINS.includes(name)) {
+        throw new VectorFileError(this.#file, "reference", `${at}[${i}]`, `${JSON.stringify(name)} is not a v2 SLH-DSA pin`);
+      }
+      if (!this.#slhPins.has(name)) this.#slhPins.set(name, readSlhPinFile(this.#pinsDir, name));
+      return name;
+    });
+  }
+
+  /**
+   * `p(x)`: `{ issuerId, pins }` to the policy `createHybridPolicy` builds.
+   * Where the field allows it, `slhPins` becomes `checkpointSlh.pins`, each
+   * pin's SPKI PEM as `slhDsaSpki`, and `slhRequired`, passed as parsed,
+   * `checkpointSlh.required`. Without `slhPins` the configuration has no
+   * `checkpointSlh`.
+   */
+  policy(v: unknown, at: string, slh = false): HybridPolicy {
+    const members = slh ? ["issuerId", "pins", "slhPins", "slhRequired"] : ["issuerId", "pins"];
+    const ref = exactMembers(this.#file, at, v, members, "reference", "reference", new Set(slh ? ["slhPins", "slhRequired"] : []));
     if (typeof ref.issuerId !== "string") throw new VectorFileError(this.#file, "reference", `${at}.issuerId`, "not a string");
     const names = this.#names(ref.pins, `${at}.pins`, 1);
-    const created = this.#createPolicy({
+    if (Object.hasOwn(ref, "slhRequired") && !Object.hasOwn(ref, "slhPins")) {
+      throw new VectorFileError(this.#file, "reference", `${at}.slhRequired`, "slhRequired without slhPins");
+    }
+    const config: Record<string, unknown> = {
       mode: "hybrid",
       issuerId: ref.issuerId,
       receiptPairs: names.map((n) => hybridPinOf(this.#pin(n, at))),
       checkpointPairs: names.map((n) => hybridPinOf(this.#pin(n, at))),
-    });
+    };
+    if (Object.hasOwn(ref, "slhPins")) {
+      const slhNames = this.#slhNames(ref.slhPins, `${at}.slhPins`);
+      const slhConfig: Record<string, unknown> = { pins: slhNames.map((n) => ({ slhDsaSpki: this.#slhPins.get(n)!.slhDsaSpkiPem })) };
+      if (Object.hasOwn(ref, "slhRequired")) slhConfig.required = ref.slhRequired;
+      config.checkpointSlh = slhConfig;
+    }
+    const created = this.#createPolicy(config as HybridPolicyConfig);
     if (!created.ok) throw new VectorFileError(this.#file, "policy-refused", at, `${created.code} / ${created.detail}`);
     return created.policy;
   }
@@ -523,7 +711,7 @@ class Resolver {
       const path = `${at}.${key}`;
       switch (field.kind) {
         case "policy":
-          entries.push([key, this.policy(item, path)]);
+          entries.push([key, this.policy(item, path, field.slh === true)]);
           break;
         case "roots":
           entries.push([key, this.roots(item, path)]);
@@ -739,7 +927,7 @@ export type GoRun = { readonly status: number | null; readonly stdout: string; r
  * and 1 when it is false, a report with findings and no refusal included.
  * The Go detail is on stderr and is not compared here:
  * the check table of the Go generator holds it (`checks` in `v2Records`,
- * tools/pq-interop/v2.go), as the design note states.
+ * tools/pq-interop/runner/v2.go), as the design note states.
  */
 export function checkGoResult(file: VectorFile, ran: GoRun): void {
   const mismatch = (detail: string): never => {
@@ -768,6 +956,81 @@ export function checkGoResult(file: VectorFile, ran: GoRun): void {
   if (canonicalJson(got) !== canonicalJson(stated)) mismatch(`gave ${canonicalJson(got)}, the file states ${canonicalJson(stated)}`);
   const status = stated.verdict === "accepted" ? 0 : 1;
   if (ran.status !== status) mismatch(`exited ${ran.status} for ${stated.verdict as string}, not ${status}`);
+}
+
+/**
+ * The `checkpoint-slh` files whose result depends on the SLH-DSA signature
+ * itself (step S9 of the SLH-DSA checkpoint design note). The Go standard
+ * library has no SLH-DSA, so the Go runner checks every other step of these
+ * files and exits with status 3 instead of a verdict.
+ */
+export const GO_SLH_UNCHECKED_FILES: readonly string[] = Object.freeze([
+  "checkpoint-slh/neg-signature-sha2.json",
+  "checkpoint-slh/neg-signature-shake.json",
+  "checkpoint-slh/positive-sha2.json",
+  "checkpoint-slh/positive-shake.json",
+]);
+
+/** The Go exit status for structure checked, SLH-DSA signature not checked. */
+export const GO_SLH_UNCHECKED_STATUS = 3;
+
+/**
+ * `checkGoResult` with the one status a v2 file may give besides its
+ * verdict: status 3 with nothing on stdout, for a file of
+ * `GO_SLH_UNCHECKED_FILES` only. Returns "slh-unchecked" for that run and
+ * "checked" for a run `checkGoResult` accepted. Status 3 for any other file,
+ * or with anything on stdout, fails. Whether status 3 is acceptable at all is
+ * `requireSlhFailure`'s decision.
+ */
+export function checkGoVectorRun(file: VectorFile, ran: GoRun): "checked" | "slh-unchecked" {
+  if (ran.status !== GO_SLH_UNCHECKED_STATUS) {
+    checkGoResult(file, ran);
+    return "checked";
+  }
+  const detail = ran.stderr === "" ? "" : ` (${ran.stderr.trim()})`;
+  if (!GO_SLH_UNCHECKED_FILES.includes(file.name)) {
+    throw new VectorFileError(file.name, "expected-mismatch", "expected", `Go exited 3, SLH-DSA signature not checked, for a file whose result does not depend on it${detail}`);
+  }
+  if (ran.stdout !== "") {
+    throw new VectorFileError(file.name, "expected-mismatch", "expected", `Go exited 3 and printed ${JSON.stringify(ran.stdout)}${detail}`);
+  }
+  return "slh-unchecked";
+}
+
+/**
+ * The failure of a Go run whose files in `unchecked` exited with status 3,
+ * or null. With CEDULON_REQUIRE_SLH=1 in `env`, status 3 fails, as a missing
+ * Go fails under CEDULON_REQUIRE_PQ=1; without it, status 3 is accepted.
+ */
+export function requireSlhFailure(unchecked: readonly string[], env: NodeJS.ProcessEnv): string | null {
+  if (env.CEDULON_REQUIRE_SLH !== "1" || unchecked.length === 0) return null;
+  return `Go exited 3, structure checked and SLH-DSA signature not checked, for ${unchecked.join(", ")}; CEDULON_REQUIRE_SLH=1 requires the SLH-DSA signature check`;
+}
+
+/**
+ * `checkGoVectorRun` for a file the SLH-DSA module (`tools/pq-interop-slh`,
+ * the runner with the SLH-DSA verification) also ran: `slh` is its run, null
+ * where the module is not built. The standard-library run `ran` is checked
+ * by `checkGoVectorRun`, so it may still exit 3 on the four files of
+ * `GO_SLH_UNCHECKED_FILES` only. The module's run must give the file's
+ * `expected` through `checkGoResult`, so status 3 fails for every file; where
+ * the standard-library run gave a verdict, the module's run must equal it in
+ * status, stdout, and stderr. Returns "slh-unchecked" only without the
+ * module.
+ */
+export function checkGoSlhRun(file: VectorFile, ran: GoRun, slh: GoRun | null): "checked" | "slh-unchecked" {
+  const standard = checkGoVectorRun(file, ran);
+  if (slh === null) return standard;
+  const detail = slh.stderr === "" ? "" : ` (${slh.stderr.trim()})`;
+  if (slh.status === GO_SLH_UNCHECKED_STATUS) {
+    throw new VectorFileError(file.name, "expected-mismatch", "expected", `the SLH-DSA module exited 3, SLH-DSA signature not checked${detail}`);
+  }
+  checkGoResult(file, slh);
+  if (standard === "checked" && (slh.status !== ran.status || slh.stdout !== ran.stdout || slh.stderr !== ran.stderr)) {
+    const shown = (run: GoRun) => JSON.stringify({ status: run.status, stdout: run.stdout, stderr: run.stderr });
+    throw new VectorFileError(file.name, "expected-mismatch", "expected", `the SLH-DSA module gave ${shown(slh)}, the standard-library runner ${shown(ran)}`);
+  }
+  return "checked";
 }
 
 const REPORT_MEMBERS: readonly string[] = ["findings", "guarantee", "ok", "refused", "warnings"];
@@ -866,8 +1129,8 @@ export type V2Place = "checksums" | "provenance" | "pin" | "vector";
 export function v2Place(rel: string): V2Place | null {
   if (rel === "SHA256SUMS") return "checksums";
   if (rel === "PROVENANCE.md") return "provenance";
-  const pin = /^pins\/([a-z]+)\.json$/.exec(rel);
-  if (pin !== null) return (V2_SIGNERS as readonly string[]).includes(pin[1]!) ? "pin" : null;
+  const pin = /^pins\/([a-z0-9-]+)\.json$/.exec(rel);
+  if (pin !== null) return (V2_SIGNERS as readonly string[]).includes(pin[1]!) || V2_SLH_PINS.includes(pin[1]!) ? "pin" : null;
   const vector = /^([a-z0-9-]+)\/[a-z0-9-]+\.json$/.exec(rel);
   if (vector !== null && vector[1] !== "pins") return "vector";
   return null;
@@ -903,7 +1166,8 @@ export type ReproClass = "bytes" | "verdict" | "checksums";
 
 /**
  * The Reproducibility table of the design note, by path under v2; the first
- * matching row decides. A part adds its files' class here. The eight sealed
+ * matching row decides. A part adds its files' class here. The fourteen
+ * `checkpoint-slh` files are Node-signed and verdict only. The twelve sealed
  * files are bytes when the running Go patch is the one PROVENANCE records,
  * and verdict otherwise. The eight dispute chains are Go-signed and bytes.
  * `sealed/node-positive.json` and `dispute/node-positive.json` have no row.
@@ -914,8 +1178,12 @@ export const REPRODUCIBILITY: readonly { readonly pattern: RegExp; readonly clas
   { pattern: /^PROVENANCE\.md$/, class: "bytes" },
   // Keys from seed labels.
   { pattern: /^pins\/[a-z]+\.json$/, class: "bytes" },
+  // SLH-DSA keys from seed labels and their public root, written by the Node writer.
+  { pattern: /^pins\/[a-z]+-slh-(?:sha2|shake)\.json$/, class: "bytes" },
   // A hedged Node signature: Go and TypeScript verdicts only.
   { pattern: /^(?!sealed\/|dispute\/)[a-z0-9-]+\/node-positive\.json$/, class: "verdict" },
+  // Node-written with hedged SLH-DSA and ML-DSA-87 signatures: verdicts only.
+  { pattern: /^checkpoint-slh\/[a-z0-9-]+\.json$/, class: "verdict" },
   // Sealed files. The patch gate may compare them by verdict; a missing file is still missing.
   { pattern: /^sealed\/(?!node-positive\.json$)[a-z0-9-]+\.json$/, class: "bytes" },
   // Dispute chains: Go-signed, SignDeterministic and Ed25519, with no Node-signed file.
@@ -924,15 +1192,19 @@ export const REPRODUCIBILITY: readonly { readonly pattern: RegExp; readonly clas
   { pattern: /^(?!sealed\/|pins\/|dispute\/)[a-z0-9-]+\/[a-z0-9-]+\.json$/, class: "bytes" },
 ]);
 
-/** The eight sealed vector files, in path order. */
+/** The twelve sealed vector files, in path order. */
 export const SEALED_VECTORS: readonly string[] = Object.freeze([
   "sealed/neg-aad.json",
   "sealed/neg-alg.json",
   "sealed/neg-ciphertext.json",
   "sealed/neg-detached.json",
+  "sealed/neg-holder-changed.json",
+  "sealed/neg-holder-missing.json",
+  "sealed/neg-issuer-payload.json",
   "sealed/neg-kid.json",
   "sealed/neg-pq-absent.json",
   "sealed/neg-statement-hash.json",
+  "sealed/positive-holder.json",
   "sealed/positive.json",
 ]);
 
@@ -1122,6 +1394,50 @@ export function signerKeys(signer: V2Signer): SignerKeys {
   };
 }
 
+export type SlhKeys = { readonly alg: -65537 | -65538; readonly publicKeyPem: string; readonly privateKeyPem: string };
+
+/**
+ * An SLH-DSA key of `V2_SLH_KEYS`: the 150-octet PKCS#8 holds SK.seed,
+ * SK.prf and PK.seed, the SHA-256 of their three labels, then PK.root. Throws
+ * when the SHA-256 of the resulting SPKI DER is not the key's. A wrong
+ * PK.root would still import, but its signatures would not verify; the
+ * writer's signer checks each signature under the pinned SPKI.
+ */
+export function slhKeys(name: string): SlhKeys {
+  const k = slhKeyOf(name, `pins/${name}.json`);
+  const der = Buffer.concat([
+    Buffer.from(SLH_PKCS8_PREFIX[k.set], "hex"),
+    ...SLH_SEED_PARTS.map((part) => seedOf(slhSeedLabel(k.signer, k.set, part))),
+    Buffer.from(k.pkRoot, "hex"),
+  ]);
+  const key = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
+  const spki = createPublicKey(key).export({ type: "spki", format: "der" });
+  const digest = createHash("sha256").update(spki).digest("hex");
+  if (digest !== k.spkiSha256) throw new Error(`${name}: the SPKI DER SHA-256 is ${digest}, not ${k.spkiSha256}`);
+  return {
+    alg: k.alg,
+    publicKeyPem: createPublicKey(key).export({ type: "spki", format: "pem" }).toString(),
+    privateKeyPem: key.export({ type: "pkcs8", format: "pem" }).toString(),
+  };
+}
+
+/** The value of `pins/<name>.json` for an SLH-DSA key: its SPKI PEM and its AKP COSE_Key (kty 7, alg, pub) as hex. */
+export function slhPinValue(name: string): SlhPinFile {
+  const keys = slhKeys(name);
+  const der = pemDer(keys.publicKeyPem)!;
+  const akp = encodeCbor(
+    cborMap([
+      [COSE_KEY_KTY, COSE_KTY_AKP],
+      [COSE_KEY_ALG, keys.alg],
+      [COSE_KEY_AKP_PUB, new Uint8Array(der.subarray(der.length - SLH_PUBLIC_LEN))],
+    ]),
+  );
+  return own<SlhPinFile>([
+    ["akpCoseKeyHex", Buffer.from(akp).toString("hex")],
+    ["slhDsaSpkiPem", keys.publicKeyPem],
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // The record directories and the files each one holds.
 
@@ -1163,8 +1479,8 @@ function hybridRecordFiles(claims: StatedResult, own: Readonly<Record<string, St
 }
 
 /**
- * Every file of each single-record directory and the result the design note
- * states for it ("`v2` vectors: each states its own result"). The erasure
+ * Every file of each single-record directory, `checkpoint-slh` included, and
+ * the result the design note states for it ("`v2` vectors: each states its own result"). The erasure
  * and disclosure results are the 0.23.0 ones, without a detail. A presented
  * `claims` member the signed payload lacks is accepted where the reference
  * compares named members only (the opening, the retention statement, and the
@@ -1224,6 +1540,24 @@ export const RECORD_FILES: Readonly<Record<string, Readonly<Record<string, State
     "neg-holder-key.json": ["pq-suite-mismatch", "holder-key"],
     "neg-holder-absent.json": ["pq-signature-missing", "pq-absent"],
     "neg-holder-on-wrapper.json": ["pq-suite-mismatch", "wrapper-members"],
+  }),
+  // The SLH-DSA signature of a hybrid checkpoint (section 6 of the SLH-DSA
+  // checkpoint design note). Node writes every file; none is Go-signed.
+  "checkpoint-slh": Object.freeze<Record<string, StatedResult>>({
+    "positive-sha2.json": "accepted",
+    "positive-shake.json": "accepted",
+    "absent.json": "accepted",
+    "unconfigured.json": "accepted",
+    "neg-required-absent.json": ["pq-signature-missing", "slh-absent"],
+    "neg-signature-sha2.json": ["pq-signature-bad", "slh-verify"],
+    "neg-signature-shake.json": ["pq-signature-bad", "slh-verify"],
+    "neg-wrong-key.json": ["issuer-key-mismatch", "slh-kid"],
+    "neg-key-alg.json": ["pq-suite-mismatch", "slh-key-alg"],
+    "neg-pair-digest.json": ["pq-suite-mismatch", "slh-pair-digest"],
+    "neg-pair-value.json": ["pq-suite-mismatch", "slh-pair-value"],
+    "neg-payload.json": ["pq-suite-mismatch", "slh-payload"],
+    "neg-signature-length.json": ["pq-signature-bad", "slh-signature-length"],
+    "neg-members.json": ["pq-suite-mismatch", "slh-members"],
   }),
 });
 

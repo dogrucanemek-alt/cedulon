@@ -21,6 +21,7 @@ import {
   openSealedDisclosure,
   sealDisclosure,
   verifyDisputeSealed,
+  verifyKemStatement,
   type HybridRecord,
   type OpenedReceipt,
   type VerifyDisputeSealedOptions,
@@ -339,6 +340,56 @@ describe("verifyDisputeSealed: end to end", () => {
   });
 });
 
+describe("verifyDisputeSealed: a successful receipt carries the opened presentation", () => {
+  it("a classic seal has no holder half and verifyDisputeSealed still returns the presentation", async () => {
+    if (!requirePositiveHpkeRuntime()) return;
+    const w = world();
+    const s = await sealedOnce();
+    const result = await verifyBaseline();
+    const receipts = opened(result);
+    assert.deepEqual(Object.keys(receipts[0]!), ["receiptHash", "claims", "presentation"]);
+    const verified = verifyKemStatement(s.key.statement, [w.recipient.pin]);
+    assert.equal(verified.ok, true, verified.ok ? "" : `${verified.code}: ${verified.detail}`);
+    if (!verified.ok) return;
+    const direct = await openSealedDisclosure({
+      record: {
+        recipient: w.recipient.thumbprint,
+        disclosureRecordHash: disclosureRecordHash(w.record),
+        receiptHashes: w.hashes,
+        claims: w.rows,
+        pair: { edKey: createPublicKey(w.sender.pin.ed25519Spki), pqKey: createPublicKey(w.sender.pin.mlDsa87Spki) },
+      },
+      recordPolicy: w.recordPolicy,
+      receiptPolicy: w.receiptPolicy,
+      kemStatementHash: hexOf(verified.statement.kemStatementHash),
+      recipientPrivateKey: s.key.privateKey,
+      sealed: s.sealed,
+    });
+    assert.equal(direct.ok, true, direct.ok ? "" : `${direct.code}: ${direct.detail}`);
+    if (!direct.ok) return;
+    assert.equal(receipts.length, direct.receipts.length);
+    for (let i = 0; i < receipts.length; i += 1) {
+      const presentation = receipts[i]!.presentation;
+      assert.ok(presentation, "the dispute receipt carries its presentation");
+      assert.equal(Object.hasOwn(presentation.receipt, "holderPqCoseHex"), false);
+      assert.equal(canonicalJson(presentation), canonicalJson(direct.receipts[i]!.presentation));
+      for (const claim of receipts[i]!.claims) assert.equal(STRUCTURAL_CLAIMS.includes(claim.name), false);
+    }
+  });
+
+  it("a refused classic dispute returns no receipts", async () => {
+    if (!requirePositiveHpkeRuntime()) return;
+    const w = world();
+    const result = await verifyBaseline(inputOf({ retention: retentionOf(w, w.record, { retentionUntilMs: RETENTION_UNTIL + DAY }) }));
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.report.ok, false);
+    assert.equal(result.report.refused, "retention-until-exceeded");
+    assert.equal(result.refusal, null);
+    assert.equal(Object.hasOwn(result, "receipts"), false);
+  });
+});
+
 /** A member whose keys are the v2 signer's, derived from its labels, so its pins are `interop/pq/v2/pins/<signer>.json`. */
 function v2Member(signer: V2Signer): Member {
   const k = signerKeys(signer);
@@ -365,7 +416,7 @@ type SealedVector = {
   hashes: string[];
   /** Each sealed object's plaintext, opened here from its classic payload with that object's own receipt hash. */
   plaintexts: { receiptHash: string; plaintextHex: string }[];
-  /** The receipts verifyDisputeSealed opens from the same objects: their business claims. */
+  /** The receipts verifyDisputeSealed opens from the same objects: business claims and the presentation. */
   receipts: readonly OpenedReceipt[];
   kemStatementHash: string;
   record: DisclosureRecord;
@@ -526,8 +577,12 @@ describe("v2 sealed form: a disclosure record listing two receipts, opened in tw
       reference.receipts.map((r) => r.receiptHash),
       v.hashes,
     );
-    const business = reference.receipts.map((r) => ({ receiptHash: r.receiptHash, claims: r.claims.filter((c) => !STRUCTURAL_CLAIMS.includes(c.name)) }));
-    assert.equal(canonicalJson(business), canonicalJson(JSON.parse(JSON.stringify(v.receipts))));
+    const disputeReceipts = reference.receipts.map((r) => ({
+      receiptHash: r.receiptHash,
+      claims: r.claims.filter((c) => !STRUCTURAL_CLAIMS.includes(c.name)),
+      presentation: r.presentation,
+    }));
+    assert.equal(canonicalJson(disputeReceipts), canonicalJson(JSON.parse(JSON.stringify(v.receipts))));
     await checkExpected(sealedFile(v, await statedExpected(v)));
   });
 

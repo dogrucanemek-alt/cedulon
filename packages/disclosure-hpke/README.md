@@ -144,9 +144,13 @@ opening's `disputeId` and the record's `openingHash`; then
 `openSealedDisclosure` opens the objects with the record's facts and pair
 from the structured result, the dispute input's own `policy` as the record
 policy and `options.receiptPolicy` for the receipts. On success `receipts`
-holds, per listed receipt, its business claims (the structural claims left
-out). Without a recipient retention statement the report stays conditional
-with the 0.22.x warning `recipient-retention-unstated`.
+holds, per listed receipt, `receiptHash`, its business claims (the structural
+claims left out), and `presentation`, the same object `openSealedDisclosure`
+returns for that receipt (`holderPqCoseHex` only when the plaintext carried
+the holder half). `verifyDisputeSealedHybrid` returns that same receipt
+shape. Without a recipient retention statement the report stays conditional
+with the 0.22.x warning `recipient-retention-unstated`. A refused dispute
+returns no receipts.
 
 ## Histories
 
@@ -169,9 +173,33 @@ production store.
 ## Sealed plaintext
 
 The deterministic CBOR map `{-71011: [presentation, pqHalf], -71012: pad}`:
-the presentation octets, the octets of its ML-DSA-87 COSE half, and the
+the presentation octets, the octets of its issuer ML-DSA-87 COSE half, and the
 smallest all-zero pad (at most 1279 octets) that makes the map a multiple of
 1024 octets. A padded plaintext is at most 14336 octets.
+
+`sealDisclosure` takes an optional `holderPq`, the holder's ML-DSA-87 signer,
+beside `holder`. With it, label -71011 holds
+`[presentation, detachedIssuerHalf, holderPqHalf]`: the issuer half is a
+COSE_Sign1 whose payload is the CBOR simple `null`, and the opener restores
+that payload from the issued SD-CWT inside the presentation's `kcwt` before
+verifying. Without `holderPq` the map stays the two-element map above. A
+receipt whose issued payload names claim -71101 is refused as
+`pq-signature-missing` when `holderPq` is absent; it is not sealed as a
+classic presentation. With `holderPq`, a receipt that names no claim -71101
+(`pq-signature-missing`) or a holder key other than the one claim -71101 names
+(`issuer-key-mismatch`) is refused before the seal transaction.
+
+`openSealedDisclosure` returns that presentation on each opened receipt
+(`{ hybrid: 1, receipt: { encoding, coseHex, holderPqCoseHex }, pqCoseHex }`,
+with `holderPqCoseHex` only when the plaintext carried the holder half), which
+is the object `auditHybrid` accepts with `holder: true`. A 0.24.0 two-element
+object still opens, except one whose receipt names claim -71101 and carries no
+holder half: that object is `pq-signature-missing`. A 0.24.0 opener refuses a
+compact triple inside the size bound as `disclosure-encoding` (`the value of
+-71011 has 3 elements, not 2`), a new label as `disclosure-padding` (`key
+-71013 is not one of -71011 and -71012`), and an object of 14337 octets as
+`disclosure-too-large` (`the sealed plaintext is 14337 octets; at most 14336`)
+before it reads the map.
 
 ## Labels
 

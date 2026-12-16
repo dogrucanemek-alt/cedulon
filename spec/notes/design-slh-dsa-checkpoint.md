@@ -399,8 +399,11 @@ object j:
 2. Two or more objects with different `slhCoseHex` that name the same
    checkpoint are each `pq-suite-mismatch` / `slh-duplicate`, and none
    of them is verified. Identical `slhCoseHex` strings count as one
-   object. So the result does not depend on the order of the list, and
-   repeating an object changes nothing.
+   object: they are not `slh-duplicate`, and the object is verified
+   once. Each index where it appears keeps its own result: an object
+   that fails has its finding at every one of those indexes, and a
+   valid object that is repeated adds no finding. So the result does
+   not depend on the order of the list.
 3. S6 to S9 run under the policy's SLH pins. Each object is verified
    once per run: the verdict is kept under the policy, the classic hex,
    and the SLH hex, as `pqVerdicts` keeps the ML-DSA-87 verdicts

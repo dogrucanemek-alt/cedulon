@@ -26,6 +26,10 @@ dist/
 
 # npm run mcpb staging and the .mcpb it produces (a release artifact, not source)
 build/
+
+# The binary `go build ./...` writes in the SLH-DSA module's directory
+/tools/pq-interop-slh/pq-interop-slh
+/tools/pq-interop-slh/pq-interop-slh.exe
 coverage/
 *.log
 .env

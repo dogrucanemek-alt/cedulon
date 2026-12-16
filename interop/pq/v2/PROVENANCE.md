@@ -136,13 +136,60 @@ format of `v1/go-pins.json`.
 - signers: `issuer`, `recipient`, `holder`
 - seeds: `cedulon-pq-v2 kem recipient seed`, `cedulon-pq-v2 kem ephemeral seed`
 - sealed-go: go1.27.0
-- The eight files are sealed under the ChaCha8 stream
+- The twelve files are sealed under the ChaCha8 stream
   `testing/cryptotest.SetGlobalRandom` installs for
   `binary.BigEndian.Uint64` of the first eight octets of SHA-256 of
   `cedulon-pq-v2 kem ephemeral seed`. The generator reads that stream
   itself, because the DRBG testing hook is reachable only from
   `testing/cryptotest`. On go1.27.0 the bytes match `crypto/hpke`
   `NewSender` under `SetGlobalRandom` with that seed, and two
-  generations write the same eight files. The pq job compares those
+  generations write the same twelve files. The pq job compares those
   files byte for byte when its `go version` is go1.27.0, and by
   verdict otherwise.
+
+### `checkpoint-slh`
+
+- signers: `issuer` (the hybrid checkpoint), `other` (the classic octets
+  `neg-pair-digest.json` is bound to), and the SLH-DSA keys `issuer-slh-sha2`,
+  `issuer-slh-shake`, and `other-slh-sha2`
+- seeds: none
+- writer: the second command above, after the `node-positive.json` files
+- reproducibility: verified, not regenerated. SLH-DSA signing in Node is
+  hedged, as ML-DSA-87 signing is, so the command writes only a file that
+  is absent, as it writes `node-positive.json`, and a second run does not
+  reproduce the bytes. `SHA256SUMS` pins the committed files; a regenerated
+  tree is compared with them by verdict.
+- SLH-DSA signature: the standard-library runner checks every step of
+  these files but the SLH-DSA verification, and exits 3 on
+  `positive-sha2.json`, `positive-shake.json`, `neg-signature-sha2.json`,
+  and `neg-signature-shake.json`. `tools/pq-interop-slh`, a separate Go
+  module that pins and vendors `github.com/cloudflare/circl` v1.6.5, is the
+  same runner with that verification (`sign/slhdsa`, pure SLH-DSA, the
+  empty context string, over the ToBeSigned octets) and decides those four
+  as well. From the repository root it builds offline with
+  `GOTOOLCHAIN=local GOPROXY=off go build -C tools/pq-interop-slh -o ../../build/pq-interop-slh .`
+  and takes the runner's arguments:
+  `build/pq-interop-slh verify -record checkpoint-slh -receipt interop/pq/v2/checkpoint-slh/positive-sha2.json -pins interop/pq/v2/pins`.
+
+## SLH-DSA keys
+
+Each SLH-DSA key is derived from three labels, each hashed with SHA-256.
+The 96 octets SK.seed, SK.prf, and PK.seed, in that order, are the seed of
+`openssl genpkey -algorithm SLH-DSA-SHA2-256s -pkeyopt hexseed:<hex>`
+(`SLH-DSA-SHAKE-256s` for `slh-dsa-shake-256s`). The keys are the result
+of that derivation with OpenSSL 3.5.9, and the OpenSSL 3.5.8 command line
+derives the same three keys. Node cannot compute PK.root, the public root
+of key generation, from the seeds, so the writer holds
+PK.root (the last 32 octets of the SPKI) and builds the PKCS#8 from the
+three seeds and PK.root. The SPKI DER SHA-256 below and an SLH-DSA
+signature that verifies under the pinned SPKI check the derivation.
+
+| Key | Signer | Parameter set | Labels | SPKI DER SHA-256 |
+| --- | --- | --- | --- | --- |
+| `issuer-slh-sha2` | `issuer` | `slh-dsa-sha2-256s` | `cedulon-pq-v2 issuer slh-dsa-sha2-256s sk.seed`, `cedulon-pq-v2 issuer slh-dsa-sha2-256s sk.prf`, `cedulon-pq-v2 issuer slh-dsa-sha2-256s pk.seed` | e994472c37ded329b44b7b3d92dfbfbaaf61d2bb81ad208d8772a22f4fd34c20 |
+| `issuer-slh-shake` | `issuer` | `slh-dsa-shake-256s` | `cedulon-pq-v2 issuer slh-dsa-shake-256s sk.seed`, `cedulon-pq-v2 issuer slh-dsa-shake-256s sk.prf`, `cedulon-pq-v2 issuer slh-dsa-shake-256s pk.seed` | bed9117cd9e2ee3a2ac2aa33469760b04cc031691820829fa74d7662cff1c490 |
+| `other-slh-sha2` | `other` | `slh-dsa-sha2-256s` | `cedulon-pq-v2 other slh-dsa-sha2-256s sk.seed`, `cedulon-pq-v2 other slh-dsa-sha2-256s sk.prf`, `cedulon-pq-v2 other slh-dsa-sha2-256s pk.seed` | 2505be3bf1424257ab2bab0e82f98a4333f95099c042fbb666fbc32ab8a9f898 |
+
+`pins/<key>.json` holds `slhDsaSpkiPem` and `akpCoseKeyHex`: the AKP
+COSE_Key (kty 7, `alg` -65537 or -65538, and `pub`), whose 64-octet `pub`
+is the SPKI's last 64 octets.

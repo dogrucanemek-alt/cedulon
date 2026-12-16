@@ -1,6 +1,19 @@
 import { createHash, createPrivateKey, createPublicKey, verify } from "node:crypto";
 import { asSigner, type Signer } from "./signer.ts";
-import { asArray, asMap, cborMap, decodeCbor, encodeCbor, hexToBytes, isCborMap, mapGet, namedDecodeRefusal, type CborMap } from "./cbor.ts";
+import {
+  CBOR_MAX_STRING,
+  asArray,
+  asMap,
+  cborMap,
+  decodeCbor,
+  decodeCborWithStringBound,
+  encodeCbor,
+  hexToBytes,
+  isCborMap,
+  mapGet,
+  namedDecodeRefusal,
+  type CborMap,
+} from "./cbor.ts";
 
 /** RFC 9052 EdDSA. Deprecated for this profile; use Ed25519 (-19). */
 export const COSE_ALG_EDDSA = -8;
@@ -212,7 +225,17 @@ export function encodeCoseSign1(msg: CoseSign1): Uint8Array {
 }
 
 export function decodeCoseSign1(bytes: Uint8Array): CoseSign1 {
-  const arr = asArray(decodeCbor(bytes));
+  return decodeCoseSign1WithSignatureBound(bytes, CBOR_MAX_STRING);
+}
+
+/**
+ * `decodeCoseSign1` whose signature may be up to `maxSignature` octets. The
+ * protected header and the payload keep the bound of every other string, so
+ * only the signature is longer. With `CBOR_MAX_STRING` this is
+ * `decodeCoseSign1`.
+ */
+export function decodeCoseSign1WithSignatureBound(bytes: Uint8Array, maxSignature: number): CoseSign1 {
+  const arr = asArray(decodeCborWithStringBound(bytes, Math.max(maxSignature, CBOR_MAX_STRING)));
   if (arr.length !== 4) {
     throw new Error("cose-sign1-length");
   }
@@ -225,6 +248,9 @@ export function decodeCoseSign1(bytes: Uint8Array): CoseSign1 {
   // a signature over one identity while the hash named another.
   if (!isCborMap(arr[1]) || arr[1].$map.length !== 0) {
     throw new Error("cose-sign1-unprotected");
+  }
+  if (arr[0].length > CBOR_MAX_STRING || arr[2].length > CBOR_MAX_STRING) {
+    throw new Error("cbor-too-large");
   }
   return {
     protectedHeader: arr[0],

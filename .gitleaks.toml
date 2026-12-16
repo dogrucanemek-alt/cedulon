@@ -11,6 +11,14 @@ useDefault = true
 # secret are printed in that document so that implementations can compare
 # bytes. A fingerprint names the commit that added the file, which a squash
 # merge changes, so the file is allowed by path.
+#
+# interop/pq/v2/pins/*-slh-*.json are SLH-DSA public key pins of the
+# pq-hybrid-02 vectors: an AKP COSE key and an SPKI, both public. Their long
+# hex value matches the generic API key rule. They are allowed by path for the
+# same reason.
 [allowlist]
-description = "published HPKE test vectors"
-paths = ['''^tests/fixtures/hpke-pq-05-a6\.json$''']
+description = "published HPKE test vectors and public SLH-DSA pins"
+paths = [
+  '''^tests/fixtures/hpke-pq-05-a6\.json$''',
+  '''^interop/pq/v2/pins/[a-z]+-slh-(sha2|shake)\.json$''',
+]

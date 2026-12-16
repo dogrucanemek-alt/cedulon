@@ -5,7 +5,9 @@
  *
  *  1. present the issued receipt with the disclosures the caller gives for the
  *     authorized redacted claims and a Key Binding Token for `aud` = the
- *     record's `recipient` (`presentBlindedReceipt`);
+ *     record's `recipient` (`presentBlindedReceipt`, or
+ *     `presentHybridBlindedReceipt` when `holderPq` is given). A receipt whose
+ *     issued payload names claim -71101 and no `holderPq` is refused first;
  *  2. verify that presentation and check its claim scope against the
  *     record's row for the receipt hash the caller lists for it, in one call
  *     (`checkClaimScope`);
@@ -15,9 +17,10 @@
  *     this opening (`checkKemStatement`, once, at the first receipt that gets
  *     this far), and the seal transaction (`commitSeal`) with that statement
  *     and the caller's accepted status;
- *  5. the padded plaintext `[presentation, pqHalf]`, sealed as a
- *     COSE_Encrypt0 to the statement's KEM key, `kid` = `recipient`,
- *     `external_aad` = `disclosureRecordHash`;
+ *  5. the padded plaintext `[presentation, pqHalf]`, or, when the holder half
+ *     is present, the compact `[presentation, detached issuer half, holder
+ *     half]`, sealed as a COSE_Encrypt0 to the statement's KEM key,
+ *     `kid` = `recipient`, `external_aad` = `disclosureRecordHash`;
  *  6. a hybrid COSE_Sign1 over the COSE_Encrypt0 by the record's key pair.
  *
  * Sealing a record is all or nothing: when one receipt is refused, no object
@@ -30,7 +33,12 @@
  */
 import { KeyObject } from "node:crypto";
 import { toSpkiDer, type HybridPin, type HybridPolicy, type HybridVerifiedPair, type PqSigner, type Signer } from "@cedulon/cose";
-import { presentBlindedReceipt, type HybridBlindedStructuredFailure } from "@cedulon/receipts";
+import {
+  presentBlindedReceipt,
+  presentHybridBlindedReceipt,
+  verifyHybridHolderPresentation,
+  type HybridBlindedStructuredFailure,
+} from "@cedulon/receipts";
 
 import { checkClaimScope, type ClaimScopeResult, type ClaimScopeRow } from "./claim-scope.ts";
 import { sealEncrypt0 } from "./encrypt0.ts";
@@ -38,7 +46,7 @@ import { signHybrid, toHex, type HybridRecord } from "./hybrid.ts";
 import { copyView, isHashText, readList, readOptions, readTime, readValue, readView, sameOctets, viewOf, type FieldRead } from "./input.ts";
 import { checkKemStatement, type KemStatementCheckOptions, type VerifiedKemStatement } from "./kem-statement.ts";
 import type { AcceptedKemKeyStatus } from "./kem-status.ts";
-import { encodeSealedPlaintext } from "./plaintext.ts";
+import { encodeSealedPlaintext, issuedNamesHolderPq } from "./plaintext.ts";
 import { refuse, type DisclosureRefusalCode } from "./refusal.ts";
 import { commitSeal, type SenderHistoryState, type SenderHistoryStore, type SenderHistoryWrite } from "./sender-history.ts";
 import { storeOf } from "./store.ts";
@@ -87,6 +95,12 @@ export type SealDisclosureInput = {
   receiptPolicy: HybridPolicy;
   /** The holder's signer for the Key Binding Token. */
   holder: Signer;
+  /**
+   * The holder's ML-DSA-87 signer. With it, the sealed plaintext carries that
+   * half. Without it, the plaintext stays the two-element map, except a
+   * receipt whose issued payload names claim -71101, which is refused.
+   */
+  holderPq?: PqSigner;
   /** The recipient's signed KEM key statement, as the party signed it. */
   kemStatement: HybridRecord;
   /** The pairs the sender pins independently for the recipient (1 to 32). */
@@ -142,6 +156,7 @@ const INPUT_FIELDS = [
   "receipts",
   "receiptPolicy",
   "holder",
+  "holderPq",
   "kemStatement",
   "kemPins",
   "status",
@@ -323,6 +338,28 @@ function pqSignerCopy(value: unknown): { ok: true; signer: PqSigner; der: Uint8A
   return { ok: true, signer, der: base.der! };
 }
 
+/** The holder's ML-DSA-87 signer, read once as plain data. `sign` runs on the caller's object. */
+function holderPqCopy(value: unknown): { ok: true; signer: PqSigner } | Fault {
+  const read = readOptions(value, ["alg", "publicKeyPem", "sign"] as const, "holderPq");
+  if (!read.ok) return { ok: false, detail: read.detail };
+  const alg = readValue(read.fields.alg, "holderPq.alg");
+  if (!alg.ok) return alg;
+  if (alg.value !== -50) return { ok: false, detail: "holderPq.alg is not -50 (ML-DSA-87)" };
+  const pem = readValue(read.fields.publicKeyPem, "holderPq.publicKeyPem");
+  if (!pem.ok) return pem;
+  if (typeof pem.value !== "string") return { ok: false, detail: "holderPq is not a signer" };
+  const signField = readValue(read.fields.sign, "holderPq.sign");
+  if (!signField.ok) return signField;
+  if (typeof signField.value !== "function") return { ok: false, detail: "holderPq is not a signer" };
+  const sign = signField.value as (this: unknown, bytes: Uint8Array) => Uint8Array;
+  const signer: PqSigner = Object.freeze({
+    alg: -50 as const,
+    publicKeyPem: pem.value,
+    sign: (bytes: Uint8Array) => Reflect.apply(sign, value, [bytes]) as Uint8Array,
+  });
+  return { ok: true, signer };
+}
+
 type ReceiptCopy = {
   readonly receiptHash: string;
   readonly issued: Uint8Array;
@@ -375,6 +412,7 @@ type SealContext = {
   readonly recipientRetention: FieldRead;
   readonly receiptPolicy: unknown;
   readonly holder: Signer;
+  readonly holderPq: PqSigner | undefined;
   readonly kemStatement: unknown;
   readonly kemPins: unknown;
   readonly status: unknown;
@@ -417,6 +455,15 @@ export async function sealDisclosure(history: SenderHistoryStore, input: SealDis
   if (!holderValue.ok) return encodingRefusal(holderValue.detail);
   const holder = signerCopy(holderValue.value, "holder", false);
   if (!holder.ok) return encodingRefusal(holder.detail);
+  let holderPq: PqSigner | undefined;
+  if (f.holderPq.kind === "accessor" || f.holderPq.kind === "hidden") {
+    const fault = readValue(f.holderPq, "holderPq");
+    if (!fault.ok) return encodingRefusal(fault.detail);
+  } else if (f.holderPq.kind === "value" && f.holderPq.value !== undefined) {
+    const copied = holderPqCopy(f.holderPq.value);
+    if (!copied.ok) return encodingRefusal(copied.detail);
+    holderPq = copied.signer;
+  }
   const disputeId = readValue(f.disputeId, "disputeId");
   if (!disputeId.ok) return encodingRefusal(disputeId.detail);
   if (typeof disputeId.value !== "string") return encodingRefusal("disputeId is not a string");
@@ -469,6 +516,7 @@ export async function sealDisclosure(history: SenderHistoryStore, input: SealDis
     recipientRetention,
     receiptPolicy: receiptPolicy.value,
     holder: holder.signer,
+    holderPq,
     kemStatement: kemStatement.value,
     kemPins: kemPins.value,
     status: status.value,
@@ -507,12 +555,32 @@ async function sealOne(
   const where = `receipt ${receipt.receiptHash}`;
   const row = facts.rows.get(receipt.receiptHash)!;
 
-  // 1. Present for the recipient.
+  // 1. Present for the recipient. A receipt that names claim -71101 is not
+  // presented as a classic Key Binding Token: without the holder ML-DSA-87
+  // signer that half would be missing from the plaintext.
   let presentation: Uint8Array;
-  try {
-    presentation = presentBlindedReceipt(receipt.issued, receipt.disclosures, context.holder, { aud: facts.recipient });
-  } catch (err) {
-    return encodingRefusal(`${where}: the issued receipt cannot be presented (${err instanceof Error ? err.message.slice(0, 80) : "not an Error"})`);
+  let holderHalf: Uint8Array | undefined;
+  if (context.holderPq === undefined) {
+    if (issuedNamesHolderPq(receipt.issued)) {
+      return refuse("pq-signature-missing", `${where}: claim -71101 names a holder ML-DSA-87 key and holderPq is absent`);
+    }
+    try {
+      presentation = presentBlindedReceipt(receipt.issued, receipt.disclosures, context.holder, { aud: facts.recipient });
+    } catch (err) {
+      return encodingRefusal(`${where}: the issued receipt cannot be presented (${err instanceof Error ? err.message.slice(0, 80) : "not an Error"})`);
+    }
+  } else {
+    try {
+      const presented = presentHybridBlindedReceipt(receipt.issued, receipt.disclosures, context.holder, context.holderPq, {
+        aud: facts.recipient,
+      });
+      presentation = octetsOf(presented.coseHex);
+      holderHalf = octetsOf(presented.holderPqCoseHex);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "not an Error";
+      if (message === "pq-unsupported-runtime") return refuse("pq-unsupported-runtime", `${where}: ${message}`);
+      return encodingRefusal(`${where}: the issued receipt cannot be presented (${message.slice(0, 80)})`);
+    }
   }
 
   // 2. Verify the presentation and check its claim scope, once.
@@ -527,6 +595,20 @@ async function sealOne(
   const receiptHash = scope.verified.receiptHash;
   if (!facts.rows.has(receiptHash) || receiptHash !== row.receiptHash) {
     return refuse("disclosure-receipt-set", `${where}: the verified receipt is not the listed receipt the row is for`);
+  }
+
+  // With the holder ML-DSA-87 half, the check the opener runs, before the
+  // seal transaction: a receipt that names no claim -71101, or a holder key
+  // that is not the one claim -71101 names, is refused here with the code the
+  // opener would give, not sealed into an object that cannot be opened.
+  if (holderHalf !== undefined) {
+    const holderEvidence = {
+      hybrid: 1,
+      receipt: { encoding: "cose", coseHex: toHex(presentation), holderPqCoseHex: toHex(holderHalf) },
+      pqCoseHex: receipt.pqCoseHex,
+    };
+    const holderCheck = verifyHybridHolderPresentation(holderEvidence, context.receiptPolicy as HybridPolicy, facts.recipient);
+    if (!holderCheck.ok) return { ok: false, code: holderCheck.code, detail: `${where}: ${holderCheck.detail}` };
   }
 
   // 4. The recipient's KEM key statement under this record and this opening, then the seal transaction.
@@ -554,10 +636,12 @@ async function sealOne(
   if (!committed.ok) return committed;
 
   // 5. The padded plaintext, sealed to the statement's KEM key.
-  const plaintext = encodeSealedPlaintext({
-    presentation,
-    pqHalf: receipt.pqCoseHex === undefined ? new Uint8Array(0) : octetsOf(receipt.pqCoseHex),
-  });
+  const pqHalf = receipt.pqCoseHex === undefined ? new Uint8Array(0) : octetsOf(receipt.pqCoseHex);
+  const presented: { presentation: Uint8Array; pqHalf: Uint8Array; holderPqHalf?: Uint8Array } = { presentation, pqHalf };
+  if (holderHalf !== undefined) {
+    Object.defineProperty(presented, "holderPqHalf", { value: holderHalf, enumerable: true, writable: true, configurable: true });
+  }
+  const plaintext = encodeSealedPlaintext(presented);
   if (!plaintext.ok) return plaintext;
   const encrypted = await sealEncrypt0({
     plaintext: plaintext.plaintext,

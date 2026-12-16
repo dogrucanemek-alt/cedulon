@@ -37,9 +37,11 @@ import { disputeFacts, openVerifiedDispute, type VerifyDisputeSealedOptions, typ
  * Verify the hybrid dispute (`verifyDisputeHybridStructured`) under the
  * caller's `trust` and, when its report's `ok` is true, open the sealed
  * objects presented for its disclosure record. The result has the form of
- * `verifyDisputeSealed`'s: the report and the opened receipts with their
- * business claims, or the report and the first refusal of the options, the
- * KEM key statement or the sealed objects (`null` when the report failed).
+ * `verifyDisputeSealed`'s: the report and the opened receipts, each with its
+ * business claims and the presentation `openSealedDisclosure` returns, or
+ * the report and the first refusal of the options, the KEM key statement or
+ * the sealed objects (`null` when the report failed). A refused dispute
+ * returns no receipts.
  */
 export async function verifyDisputeSealedHybrid(
   input: HybridDisputeInput,

@@ -28,6 +28,7 @@ import {
   SD_CWT_TYP,
   decodeCoseSign1,
   decodeCoseSign1AllowingUnprotected,
+  decodeCoseSign1WithSignatureBound,
   decodeProtectedHeader,
   encodeCoseSign1,
   sigStructure,
@@ -85,18 +86,34 @@ export type HybridVerifiedPair = {
  */
 export type HybridEnvelopePairResult = { ok: true; pair: HybridVerifiedPair } | HybridVerifyFailure;
 
+/**
+ * `verifyHybridEnvelopeWithClassic`: on success the pair that verified and
+ * `classicOctets`, the classic COSE_Sign1 octets that this verification read
+ * once and accepted; on failure the code and detail `verifyHybridEnvelope`
+ * returns for the same input.
+ */
+export type HybridEnvelopeClassicResult =
+  | { ok: true; pair: HybridVerifiedPair; classicOctets: Uint8Array }
+  | HybridVerifyFailure;
+
 export function fail(code: HybridVerifyFailure["code"], detail: string): HybridVerifyFailure {
   return { ok: false, code, detail };
 }
 
 /**
  * What one run of the shared path decided. Success is the pair this call
- * verified, written into a box the call itself made; a failure is the refusal
- * as the path produced it, which may be the object the claims callback
- * returned. Nothing outside the call can make a failure read as success, and
- * a callback refusal's `ok` is read once, as in 0.22.0.
+ * verified and the classic octets it verified, written into a box the call
+ * itself made; a failure is the refusal as the path produced it, which may be
+ * the object the claims callback returned. Nothing outside the call can make
+ * a failure read as success, and a callback refusal's `ok` is read once, as
+ * in 0.22.0.
  */
-type SharedOutcome = { pair: HybridVerifiedPair } | { pair: null; result: HybridVerifyFailure };
+type SharedOutcome =
+  | { pair: HybridVerifiedPair; classicOctets: Uint8Array }
+  | { pair: null; result: HybridVerifyFailure };
+
+/** What a successful run writes into its box, on its last line. */
+type VerifiedHalves = { pair: HybridVerifiedPair; classicOctets: Uint8Array };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -163,6 +180,8 @@ function looksClassic(value: Record<string, unknown>): boolean {
 
 type Opened = {
   nested: Record<string, unknown>;
+  /** The classic COSE_Sign1 octets the pair label binds and the classic signature is checked over. */
+  classicBytes: Uint8Array;
   classicProtected: Uint8Array;
   pqProtected: Uint8Array;
   payload: Uint8Array;
@@ -245,6 +264,32 @@ export function verifyHybridEnvelopeWithPair(
   return outcome.pair !== null ? { ok: true, pair: outcome.pair } : outcome.result;
 }
 
+/**
+ * The same inputs, checks, reads and refusals as `verifyHybridEnvelope`,
+ * through the same inner path. On success it also returns the pair that
+ * verified both halves and `classicOctets`: the classic COSE_Sign1 octets
+ * that path read from `coseHex` once, bound to the PQ half by
+ * `cedulon-pair` and checked under the classic signature. A caller that
+ * needs those octets after verification (an SLH-DSA binding, a digest
+ * index) takes them from here and does not read `coseHex` again. Under the
+ * blinded-receipt content type they are the issued SD-CWT octets that
+ * verification used. Each call returns an array of its own. On failure it
+ * returns the code and detail `verifyHybridEnvelope` returns for the same
+ * input.
+ */
+export function verifyHybridEnvelopeWithClassic(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentType: string,
+  checkClaims: ClaimsCheck,
+): HybridEnvelopeClassicResult {
+  const outcome = verifyHybridShared(evidence, policy, role, expectedContentType, checkClaims);
+  return outcome.pair !== null
+    ? { ok: true, pair: outcome.pair, classicOctets: outcome.classicOctets }
+    : outcome.result;
+}
+
 /** The one path both public functions run. */
 function verifyHybridShared(
   evidence: unknown,
@@ -257,26 +302,26 @@ function verifyHybridShared(
     typeof expectedContentTypeOrCheck === "string" ? expectedContentTypeOrCheck : defaultHybridContentType(role);
   const check = typeof expectedContentTypeOrCheck === "function" ? expectedContentTypeOrCheck : checkClaims;
   if (check === undefined) return { pair: null, result: fail("pq-suite-mismatch", "content-type") };
-  const box: { pair: HybridVerifiedPair | null } = { pair: null };
+  const box: { verified: VerifiedHalves | null } = { verified: null };
   let failure: HybridVerifyFailure | null;
   try {
     failure = verifyHybridInner(evidence, policy, role, expectedContentType, check, box);
   } catch {
     return { pair: null, result: fail("pq-signature-bad", "pq-verify") };
   }
-  // `box.pair` is written only on the last line of a successful run of this call.
-  if (box.pair !== null) return { pair: box.pair };
+  // `box.verified` is written only on the last line of a successful run of this call.
+  if (box.verified !== null) return { pair: box.verified.pair, classicOctets: box.verified.classicOctets };
   return { pair: null, result: failure ?? fail("pq-signature-bad", "pq-verify") };
 }
 
-/** Returns the refusal, or null after writing the verified pair into `box`. */
+/** Returns the refusal, or null after writing the verified pair and classic octets into `box`. */
 function verifyHybridInner(
   evidence: unknown,
   policy: HybridPolicy,
   role: HybridRole,
   expectedContentType: string,
   checkClaims: (payload: Uint8Array, nested: Record<string, unknown>) => HybridVerifyResult | null,
-  box: { pair: HybridVerifiedPair | null },
+  box: { verified: VerifiedHalves | null },
 ): HybridVerifyFailure | null {
   if (!(policy instanceof HybridPolicy) || !isPinnedPolicy(policy)) {
     return fail("hybrid-policy-invalid", "policy");
@@ -315,8 +360,13 @@ function verifyHybridInner(
   // Changes since -05): it is an unsigned surface and is not read here.
   const verdict = pqVerify(opened.value, pair.pqKey);
   if (!verdict.ok) return verdict;
-  // The keys that just verified both halves, as the policy holds them.
-  box.pair = Object.freeze({ edKey: pair.edKey, pqKey: pair.pqKey });
+  // The keys that just verified both halves, as the policy holds them, and
+  // the classic octets both halves were checked against. `openHalves` made
+  // that array from this call's one read of coseHex; nothing else holds it.
+  box.verified = {
+    pair: Object.freeze({ edKey: pair.edKey, pqKey: pair.pqKey }),
+    classicOctets: opened.value.classicBytes,
+  };
   return null;
 }
 
@@ -383,7 +433,20 @@ function trustedCacheSet(
 }
 
 export type PqHalfResult =
-  | { ok: true; inner: Record<string, unknown> }
+  | {
+      ok: true;
+      inner: Record<string, unknown>;
+      /**
+       * The classic COSE_Sign1 octets the verdict covers, from the one read of
+       * `coseHex`. For a receipt or a checkpoint they are those octets. For a
+       * blinded receipt they are the issued SD-CWT: a holder presentation's
+       * `kcwt` restored to that COSE_Sign1 with an empty unprotected header,
+       * or an issued SD-CWT returned with an empty unprotected header. A
+       * caller takes them here and does not read `coseHex` again. A cache hit
+       * returns the same octets.
+       */
+      classicOctets: Uint8Array;
+    }
   | { ok: false; code: Exclude<HybridVerifyResult, { ok: true }>["code"]; detail: string };
 
 /**
@@ -476,7 +539,28 @@ function verifyPqHalfInner(
   if (ownData(wrapped.nested, "coseHex").value !== classicHex) {
     return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex-changed" };
   }
-  return { ok: true, inner: wrapped.nested };
+  // The verdict covers the issued classic COSE_Sign1. For a blinded
+  // presentation that is not the presented KBT. A cache hit returns it too.
+  if (typeof classicHex !== "string") {
+    return { ok: false, code: "pq-suite-mismatch", detail: "classic-hex-absent" };
+  }
+  const parsed = readHex(classicHex, "classic-hex-too-long");
+  if (!parsed.ok) {
+    return { ok: false, code: "pq-suite-mismatch", detail: parsed.detail };
+  }
+  const issued = classicBytesOf(parsed.bytes, expectedContentType);
+  return {
+    ok: true,
+    inner: wrapped.nested,
+    classicOctets: issued === parsed.bytes ? parsed.bytes : Uint8Array.from(issued),
+  };
+}
+
+/** Issued SD-CWT octets when the content type is a blinded receipt; otherwise the octets themselves. */
+function classicBytesOf(classicHexBytes: Uint8Array, expectedContentType: string): Uint8Array {
+  if (expectedContentType !== CTY_BLINDED_RECEIPT) return classicHexBytes;
+  const blinded = classifyBlindedClassic(classicHexBytes);
+  return blinded.kind === "other" ? classicHexBytes : blinded.issued;
 }
 
 function pqHalfVerdict(
@@ -665,9 +749,7 @@ function openHalves(
   if (!classicHex.ok) {
     return { ok: false, result: fail("pq-suite-mismatch", classicHex.detail) };
   }
-  const parsedBlinded =
-    expectedContentType === CTY_BLINDED_RECEIPT ? classifyBlindedClassic(classicHex.bytes) : { kind: "other" as const };
-  const classicBytes = parsedBlinded.kind === "other" ? classicHex.bytes : parsedBlinded.issued;
+  const classicBytes = classicBytesOf(classicHex.bytes, expectedContentType);
   const classic = openCose(classicBytes);
   if (!classic.ok) {
     return { ok: false, result: fail("pq-suite-mismatch", classic.detail) };
@@ -696,6 +778,7 @@ function openHalves(
     ok: true,
     value: {
       nested,
+      classicBytes,
       classicProtected: classic.msg.protectedHeader,
       pqProtected: pq.msg.protectedHeader,
       payload: classic.msg.payload,
@@ -707,11 +790,16 @@ function openHalves(
   };
 }
 
+/**
+ * `maxSignature` is the signature bound: `CBOR_MAX_STRING`, the bound of every
+ * string, unless the caller decodes an SLH-DSA signature.
+ */
 export function openCose(
   bytes: Uint8Array,
+  maxSignature: number = CBOR_MAX_STRING,
 ): { ok: true; msg: ReturnType<typeof decodeCoseSign1>; header: CborMap } | { ok: false; detail: string } {
   try {
-    const msg = decodeCoseSign1(bytes);
+    const msg = decodeCoseSign1WithSignatureBound(bytes, maxSignature);
     decodeProtectedHeader(msg.protectedHeader);
     const header = decodeCbor(msg.protectedHeader);
     if (!isCborMap(header)) {
@@ -991,7 +1079,7 @@ export function assertHybridPayloadBound(payload: Uint8Array): void {
   decodeCbor(payload);
 }
 
-function classicPayload(classicCoseBytes: Uint8Array, expectedContentType: string): Uint8Array {
+export function classicPayload(classicCoseBytes: Uint8Array, expectedContentType: string): Uint8Array {
   try {
     const msg = decodeCoseSign1(classicCoseBytes);
     const header = decodeProtectedHeader(msg.protectedHeader);

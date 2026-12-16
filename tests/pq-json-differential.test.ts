@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -19,16 +19,21 @@ import {
   PRESENTED_JSON_MAX_DEPTH,
   readPresentedJson,
 } from "../packages/cose/src/presented-json.ts";
+import { CBOR_MAX_BYTES, cborMap, decodeCbor, decodeCborWithStringBound, encodeCbor, type CborMap, type CborVal } from "../packages/cose/src/cbor.ts";
 import { requirePositiveHpkeRuntime } from "./helpers/disclosure-hpke.ts";
 import { PQ_V1, ed25519Pair, mlDsa87Pair, receiptClaims, requirePositiveRuntime, type PinFile } from "./pq-fixtures.ts";
 import { tempDir } from "./helpers/temp-dir.ts";
 import {
+  GO_SLH_UNCHECKED_FILES,
+  GO_SLH_UNCHECKED_STATUS,
   PQ_V2,
   V2_ARGUMENTS,
   V2_PINS,
   VectorFileError,
   checkExpected,
   checkGoResult,
+  checkGoSlhRun,
+  checkGoVectorRun,
   compareRegenerated,
   formatVectorJson,
   hybridPinOf,
@@ -36,6 +41,7 @@ import {
   readPinFile,
   readVectorFile,
   recordInventoryProblems,
+  requireSlhFailure,
   sealedRegenerationGaps,
   signerKeys,
   V2_NODE_RECORDS,
@@ -614,6 +620,31 @@ function goTool(t: TestContext): GoTool | null {
   return goBuilt;
 }
 
+/** The SLH-DSA module: the runner with the SLH-DSA verification, CIRCL vendored. */
+const goSlhDir = join(root, "tools", "pq-interop-slh");
+let goSlhBuilt: GoTool | null | undefined;
+
+/**
+ * The SLH-DSA module's binary, built once per run with the Go tool's offline
+ * environment, or null where the module is not in the tree. Without Go the
+ * caller skips, as for the Go tool. A module that is present and does not
+ * build fails.
+ */
+function goSlhTool(t: TestContext): GoTool | null {
+  const tool = goTool(t);
+  if (tool === null) return null;
+  if (goSlhBuilt !== undefined) return goSlhBuilt;
+  if (!existsSync(join(goSlhDir, "go.mod"))) {
+    goSlhBuilt = null;
+    return null;
+  }
+  const bin = join(buildDir, process.platform === "win32" ? "pq-interop-slh.exe" : "pq-interop-slh");
+  const built = spawnSync("go", ["build", "-o", bin, "."], { cwd: goSlhDir, env: tool.env, encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  goSlhBuilt = { bin, env: tool.env };
+  return goSlhBuilt;
+}
+
 describe("presented JSON agrees", () => {
   it("Go and TypeScript give the same answer on each byte input", { timeout: 900_000 }, (t) => {
     // The inputs include keys generated here, so the runtime must have
@@ -1015,8 +1046,13 @@ describe("the pq job requires Go", () => {
 /**
  * The Go subcommand per v2 record: `verify -record` for a single record,
  * `dispute` for a dispute chain, `sealed` for a sealed case. A row stays
- * pending until its subcommand exists; a file of a pending row fails. All
- * thirteen rows are bound.
+ * pending until its subcommand exists: the Go walk skips the files of a
+ * record listed in GO_PENDING_RECORDS and names their count, and a file of
+ * any other pending row fails. All fourteen rows are bound. `checkpoint-slh`
+ * checks every step but the SLH-DSA signature, and exits 3 on the four files
+ * whose result depends on it (GO_SLH_UNCHECKED_FILES); the SLH-DSA module
+ * (tools/pq-interop-slh), where built, runs the same subcommand with that
+ * signature checked.
  */
 const verifyRecord = (record: string) => (file: string, pins: string) => ["verify", "-record", record, "-receipt", file, "-pins", pins];
 const GO_BOUND: Readonly<Record<string, (file: string, pins: string) => string[]>> = Object.freeze({
@@ -1031,9 +1067,12 @@ const GO_BOUND: Readonly<Record<string, (file: string, pins: string) => string[]
   inclusion: verifyRecord("inclusion"),
   countersign: verifyRecord("countersign"),
   "blinded-holder": verifyRecord("blinded-holder"),
+  "checkpoint-slh": verifyRecord("checkpoint-slh"),
   dispute: (file, pins) => ["dispute", "-case", file, "-pins", pins],
   sealed: (file, pins) => ["sealed", "-case", file, "-pins", pins],
 });
+/** Records whose files the Go walk skips while their row is pending; every TypeScript check still reads them. */
+const GO_PENDING_RECORDS: readonly string[] = Object.freeze([]);
 const GO_SUBCOMMANDS: Readonly<Record<string, ((file: string, pins: string) => string[]) | "pending">> = Object.freeze(
   Object.fromEntries(V2_ARGUMENTS.map((row) => [row.record, Object.hasOwn(GO_BOUND, row.record) ? GO_BOUND[row.record]! : ("pending" as const)])),
 );
@@ -1043,9 +1082,9 @@ describe("v2 differential", () => {
     assert.deepEqual(Object.keys(GO_SUBCOMMANDS), V2_ARGUMENTS.map((row) => row.record));
   });
 
-  it("binds all thirteen records with files; none stays pending", () => {
+  it("binds the fourteen records with Go subcommands; none stays pending", () => {
     const bound = Object.entries(GO_SUBCOMMANDS).filter(([, row]) => row !== "pending").map(([record]) => record);
-    assert.equal(bound.length, 13);
+    assert.equal(bound.length, 14);
     assert.deepEqual(bound, [
       "erasure-record",
       "disclosure-record",
@@ -1060,12 +1099,14 @@ describe("v2 differential", () => {
       "blinded-holder",
       "dispute",
       "sealed",
+      "checkpoint-slh",
     ]);
-    assert.deepEqual(Object.entries(GO_SUBCOMMANDS).filter(([, row]) => row === "pending").map(([record]) => record), []);
+    assert.deepEqual(GO_PENDING_RECORDS, []);
+    assert.deepEqual(Object.entries(GO_SUBCOMMANDS).filter(([, row]) => row === "pending").map(([record]) => record), [...GO_PENDING_RECORDS]);
     const dispute = GO_SUBCOMMANDS.dispute;
     assert.ok(dispute !== undefined && dispute !== "pending");
     assert.deepEqual(dispute("f.json", "pins"), ["dispute", "-case", "f.json", "-pins", "pins"]);
-    for (const record of ["dispute-opening", "recipient-retention", "rail-extract", "effect-extract", "manifest", "decision-record", "inclusion", "countersign", "blinded-holder"]) {
+    for (const record of ["dispute-opening", "recipient-retention", "rail-extract", "effect-extract", "manifest", "decision-record", "inclusion", "countersign", "blinded-holder", "checkpoint-slh"]) {
       const bound = GO_SUBCOMMANDS[record];
       assert.ok(bound !== undefined && bound !== "pending", record);
       assert.deepEqual(bound("f.json", "pins"), ["verify", "-record", record, "-receipt", "f.json", "-pins", "pins"]);
@@ -1103,6 +1144,94 @@ describe("v2 differential", () => {
     fails(() => checkGoResult(opened, go(0, `${JSON.stringify({ plaintexts, receipts: [], verdict: "opened" })}\n`)), "a receipts member");
     fails(() => checkGoResult(opened, go(1, openedOut)), "opened with exit status 1");
     fails(() => checkGoResult(kid, go(0, '{"code":"disclosure-kid","verdict":"refused"}\n')), "a refusal with exit status 0");
+  });
+
+  it("accepts Go status 3 with nothing on stdout for the four checkpoint-slh files whose result depends on the SLH-DSA signature", () => {
+    const read = (rel: string) => readVectorFile(readFileSync(join(PQ_V2, ...rel.split("/"))), rel);
+    const unchecked = { status: 3, stdout: "", stderr: "pq-interop: checkpoint-slh: structure checked, SLH-DSA signature not checked" };
+    assert.deepEqual(GO_SLH_UNCHECKED_FILES, ["checkpoint-slh/neg-signature-sha2.json", "checkpoint-slh/neg-signature-shake.json", "checkpoint-slh/positive-sha2.json", "checkpoint-slh/positive-shake.json"]);
+    for (const rel of GO_SLH_UNCHECKED_FILES) assert.equal(checkGoVectorRun(read(rel), unchecked), "slh-unchecked", rel);
+    // A verdict for one of the four is compared with its expected as for any other file.
+    assert.equal(checkGoVectorRun(read("checkpoint-slh/positive-sha2.json"), { status: 0, stdout: '{"verdict":"accepted"}\n', stderr: "" }), "checked");
+    assert.equal(checkGoVectorRun(read("checkpoint-slh/neg-signature-sha2.json"), { status: 1, stdout: '{"code":"pq-signature-bad","verdict":"refused"}\n', stderr: "" }), "checked");
+  });
+
+  it("fails Go status 3 for a file whose result does not depend on the SLH-DSA signature, status 3 with a verdict on stdout, and a wrong verdict for one of the four", () => {
+    const read = (rel: string) => readVectorFile(readFileSync(join(PQ_V2, ...rel.split("/"))), rel);
+    const fails = (fn: () => unknown, why: string) => assert.throws(fn, (err: unknown) => err instanceof VectorFileError && err.fault === "expected-mismatch", why);
+    for (const rel of ["checkpoint-slh/absent.json", "checkpoint-slh/unconfigured.json", "checkpoint-slh/neg-pair-digest.json", "erasure-record/positive.json"]) {
+      fails(() => checkGoVectorRun(read(rel), { status: 3, stdout: "", stderr: "" }), rel);
+    }
+    fails(() => checkGoVectorRun(read("checkpoint-slh/positive-sha2.json"), { status: 3, stdout: '{"verdict":"accepted"}\n', stderr: "" }), "status 3 with a verdict");
+    fails(() => checkGoVectorRun(read("checkpoint-slh/neg-signature-sha2.json"), { status: 0, stdout: '{"verdict":"accepted"}\n', stderr: "" }), "a forged signature accepted");
+  });
+
+  it("accepts status 3 where CEDULON_REQUIRE_SLH is unset, and fails it where CEDULON_REQUIRE_SLH=1, as a missing Go fails under CEDULON_REQUIRE_PQ=1", () => {
+    const four = [...GO_SLH_UNCHECKED_FILES];
+    assert.equal(requireSlhFailure(four, {}), null);
+    assert.equal(requireSlhFailure(four, { CEDULON_REQUIRE_SLH: "0" }), null);
+    assert.equal(requireSlhFailure([], { CEDULON_REQUIRE_SLH: "1" }), null);
+    const failure = requireSlhFailure(four, { CEDULON_REQUIRE_SLH: "1" });
+    assert.ok(failure !== null, "status 3 accepted under CEDULON_REQUIRE_SLH=1");
+    assert.match(failure, /CEDULON_REQUIRE_SLH=1 requires the SLH-DSA signature check/);
+    for (const rel of four) assert.ok(failure.includes(rel), rel);
+  });
+
+  it("fails status 3 from the SLH-DSA module for each file it runs, the four signature files included", () => {
+    const read = (rel: string) => readVectorFile(readFileSync(join(PQ_V2, ...rel.split("/"))), rel);
+    const fails = (fn: () => unknown, why: string) => assert.throws(fn, (err: unknown) => err instanceof VectorFileError && err.fault === "expected-mismatch", why);
+    const unchecked = { status: 3, stdout: "", stderr: "pq-interop: checkpoint-slh: structure checked, SLH-DSA signature not checked" };
+    const accepted = { status: 0, stdout: '{"verdict":"accepted"}\n', stderr: "" };
+    for (const rel of GO_SLH_UNCHECKED_FILES) fails(() => checkGoSlhRun(read(rel), unchecked, unchecked), rel);
+    fails(() => checkGoSlhRun(read("checkpoint-slh/absent.json"), accepted, unchecked), "checkpoint-slh/absent.json");
+    fails(() => checkGoSlhRun(read("checkpoint-slh/positive-sha2.json"), unchecked, { ...unchecked, stdout: '{"verdict":"accepted"}\n' }), "status 3 with a verdict");
+  });
+
+  it("takes the SLH-DSA module's verdict for the four signature files when it equals expected, and fails another verdict", () => {
+    const read = (rel: string) => readVectorFile(readFileSync(join(PQ_V2, ...rel.split("/"))), rel);
+    const fails = (fn: () => unknown, why: string) => assert.throws(fn, (err: unknown) => err instanceof VectorFileError && err.fault === "expected-mismatch", why);
+    const unchecked = { status: 3, stdout: "", stderr: "" };
+    const accepted = { status: 0, stdout: '{"verdict":"accepted"}\n', stderr: "" };
+    const bad = { status: 1, stdout: '{"code":"pq-signature-bad","verdict":"refused"}\n', stderr: "pq-interop: pq-signature-bad: slh-verify\n" };
+    for (const rel of ["checkpoint-slh/positive-sha2.json", "checkpoint-slh/positive-shake.json"]) {
+      assert.equal(checkGoSlhRun(read(rel), unchecked, accepted), "checked", rel);
+      fails(() => checkGoSlhRun(read(rel), unchecked, bad), `${rel}: a valid signature refused`);
+    }
+    for (const rel of ["checkpoint-slh/neg-signature-sha2.json", "checkpoint-slh/neg-signature-shake.json"]) {
+      assert.equal(checkGoSlhRun(read(rel), unchecked, bad), "checked", rel);
+      fails(() => checkGoSlhRun(read(rel), unchecked, accepted), `${rel}: a changed signature accepted`);
+    }
+  });
+
+  it("fails an SLH-DSA module result that differs from the standard-library runner's where that runner gave a verdict", () => {
+    const read = (rel: string) => readVectorFile(readFileSync(join(PQ_V2, ...rel.split("/"))), rel);
+    const fails = (fn: () => unknown, why: string) => assert.throws(fn, (err: unknown) => err instanceof VectorFileError && err.fault === "expected-mismatch", why);
+    const members = read("checkpoint-slh/neg-members.json");
+    const refused = { status: 1, stdout: '{"code":"pq-suite-mismatch","verdict":"refused"}\n', stderr: "pq-interop: pq-suite-mismatch: slh-members\n" };
+    assert.equal(checkGoSlhRun(members, refused, refused), "checked");
+    fails(() => checkGoSlhRun(members, refused, { ...refused, stderr: "pq-interop: pq-suite-mismatch: slh-pair-value\n" }), "another detail");
+    const absent = read("checkpoint-slh/absent.json");
+    const accepted = { status: 0, stdout: '{"verdict":"accepted"}\n', stderr: "" };
+    assert.equal(checkGoSlhRun(absent, accepted, accepted), "checked");
+    fails(() => checkGoSlhRun(absent, accepted, { ...accepted, stderr: "pq-interop: note\n" }), "another stderr");
+  });
+
+  it("without the SLH-DSA module keeps the standard-library result: status 3 for the four files is slh-unchecked", () => {
+    const read = (rel: string) => readVectorFile(readFileSync(join(PQ_V2, ...rel.split("/"))), rel);
+    const unchecked = { status: 3, stdout: "", stderr: "" };
+    for (const rel of GO_SLH_UNCHECKED_FILES) assert.equal(checkGoSlhRun(read(rel), unchecked, null), "slh-unchecked", rel);
+    assert.throws(() => checkGoSlhRun(read("checkpoint-slh/absent.json"), unchecked, null), VectorFileError);
+  });
+
+  it("has the SLH-DSA module with CIRCL v1.6.5 pinned and vendored, and builds it offline; the main runner's go.mod requires nothing", (t) => {
+    assert.ok(existsSync(join(goSlhDir, "go.mod")), "tools/pq-interop-slh/go.mod");
+    assert.match(readFileSync(join(goSlhDir, "go.mod"), "utf8"), /^\tgithub\.com\/cloudflare\/circl v1\.6\.5$/m);
+    assert.match(readFileSync(join(goSlhDir, "vendor", "modules.txt"), "utf8"), /^# github\.com\/cloudflare\/circl v1\.6\.5$/m);
+    assert.ok(existsSync(join(goSlhDir, "vendor", "github.com", "cloudflare", "circl", "LICENSE")), "CIRCL's LICENSE");
+    assert.doesNotMatch(readFileSync(join(goDir, "go.mod"), "utf8"), /require|circl/);
+    const tool = goSlhTool(t);
+    if (tool === null) return;
+    assert.ok(existsSync(tool.bin), tool.bin);
   });
 
   it("compares a Go dispute report whole: ok, guarantee, refused present exactly when stated, the ordered codes, and the exit status of ok", () => {
@@ -1158,19 +1287,42 @@ describe("v2 differential", () => {
     if (!requirePositiveRuntime()) return;
     const tool = goTool(t);
     if (tool === null) return;
+    const slhTool = goSlhTool(t);
     assert.deepEqual(recordInventoryProblems(PQ_V2), []);
     let vectors = 0;
+    let pending = 0;
+    let slhRuns = 0;
+    const unchecked: string[] = [];
+    const standardUnchecked: string[] = [];
     for (const rel of listTree(PQ_V2)) {
       if (v2Place(rel) !== "vector") continue;
       const file = readVectorFile(readFileSync(join(PQ_V2, ...rel.split("/"))), rel);
       const row = GO_SUBCOMMANDS[file.record];
+      if (row === "pending" && GO_PENDING_RECORDS.includes(file.record)) {
+        pending += 1;
+        continue;
+      }
       if (row === undefined || row === "pending") assert.fail(`${rel}: no Go subcommand for ${file.record} yet`);
-      const ran: SpawnSyncReturns<string> = spawnSync(tool.bin, row(join(PQ_V2, ...rel.split("/")), join(PQ_V2, "pins")), { encoding: "utf8", env: tool.env, timeout: 60_000 });
+      const args = row(join(PQ_V2, ...rel.split("/")), join(PQ_V2, "pins"));
+      const ran: SpawnSyncReturns<string> = spawnSync(tool.bin, args, { encoding: "utf8", env: tool.env, timeout: 60_000 });
       assert.equal(ran.error, undefined, `${rel}: ${ran.error?.message}`);
-      checkGoResult(file, ran);
+      let slhRan: SpawnSyncReturns<string> | null = null;
+      if (slhTool !== null && file.record === "checkpoint-slh") {
+        slhRan = spawnSync(slhTool.bin, args, { encoding: "utf8", env: slhTool.env, timeout: 60_000 });
+        assert.equal(slhRan.error, undefined, `${rel}: ${slhRan.error?.message}`);
+        slhRuns += 1;
+      }
+      if (ran.status === GO_SLH_UNCHECKED_STATUS) standardUnchecked.push(rel);
+      if (checkGoSlhRun(file, ran, slhRan) === "slh-unchecked") unchecked.push(rel);
       vectors += 1;
     }
-    console.log(`pq v2 vector files checked in Go: ${vectors}`);
+    console.log(`pq v2 vector files checked in Go: ${vectors}, of which SLH-DSA signature not checked: ${unchecked.length}; checked by the SLH-DSA module: ${slhRuns}; not yet in Go: ${pending} (${GO_PENDING_RECORDS.join(", ")})`);
+    const required = requireSlhFailure(unchecked, process.env);
+    if (required !== null) assert.fail(required);
+    // The standard-library runner decides every other file and leaves exactly these four.
+    assert.deepEqual(standardUnchecked, [...GO_SLH_UNCHECKED_FILES]);
+    // The SLH-DSA module, where built, decides those four as well and leaves none.
+    assert.deepEqual(unchecked, slhTool === null ? [...GO_SLH_UNCHECKED_FILES] : []);
   });
 
   it("verify -record: -role checkpoint, -vector, an unknown record, a file of another record, and a missing pins directory are usage errors", (t) => {
@@ -1188,6 +1340,8 @@ describe("v2 differential", () => {
       ["verify", "-record", "disclosure-record", "-receipt", file, "-pins", pins],
       ["verify", "-record", "erasure-record", "-receipt", file],
       ["verify", "-record", "erasure-record", "-receipt", file, "-pins", join(PQ_V2, "no-such-pins")],
+      ["verify", "-record", "checkpoint-slh", "-receipt", file, "-pins", pins],
+      ["verify", "-record", "checkpoint-slh", "-role", "receipt", "-receipt", join(PQ_V2, "checkpoint-slh", "absent.json"), "-pins", pins],
     ]) {
       const ran = runGo(tool, args);
       assert.equal(ran.status, 2, `${args.join(" ")}: ${ran.stdout}${ran.stderr}`);
@@ -1652,6 +1806,172 @@ describe("v2 generation, with the Go tool", () => {
     for (const rel of listTree(PQ_V1)) {
       if (rel === "PROVENANCE.md" || rel === "SHA256SUMS") continue;
       assert.deepEqual(readFileSync(join(out, rel)), readFileSync(join(PQ_V1, rel)), rel);
+    }
+  });
+});
+
+/**
+ * Inputs a caller could pass as the SLH-DSA signature of a hybrid checkpoint,
+ * each derived from a committed checkpoint-slh file with its expected stated
+ * here. Every one is decided before the SLH-DSA verification, so TypeScript
+ * and the standard-library Go runner must both give it. They live only in the
+ * tests; the v2 inventory does not change.
+ */
+function slhDerived(name: string, expected: unknown, change: (doc: Record<string, any>) => void, from = "positive-sha2"): DerivedInput {
+  const doc = JSON.parse(readFileSync(join(PQ_V2, "checkpoint-slh", `${from}.json`), "utf8"));
+  change(doc);
+  doc.expected = expected;
+  return { record: "checkpoint-slh", name: `checkpoint-slh/${name}.json`, bytes: Buffer.from(formatVectorJson(doc)) };
+}
+
+/** The object's COSE_Sign1 with its protected header rewritten by `edit`; the payload and signature octets are kept. */
+function slhHeaderEdited(slhCoseHex: string, edit: (entries: Array<[CborVal, CborVal]>) => Array<[CborVal, CborVal]>): string {
+  const outer = decodeCborWithStringBound(Buffer.from(slhCoseHex, "hex"), CBOR_MAX_BYTES) as CborVal[];
+  const header = decodeCbor(outer[0] as Uint8Array) as CborMap;
+  const rewritten = encodeCbor(cborMap(edit([...header.$map])));
+  return Buffer.from(encodeCbor([rewritten, cborMap([]), outer[2]!, outer[3]!])).toString("hex");
+}
+
+function slhEdgeCases(): DerivedInput[] {
+  const refused = (code: string, detail: string) => ({ verdict: "refused", code, detail });
+  const slhOf = (doc: Record<string, any>) => doc.input.evidence.slh;
+  const header = (doc: Record<string, any>, edit: (entries: Array<[CborVal, CborVal]>) => Array<[CborVal, CborVal]>) => {
+    slhOf(doc).slhCoseHex = slhHeaderEdited(slhOf(doc).slhCoseHex, edit);
+  };
+  return [
+    // S1: the object's shape.
+    slhDerived("object-array", refused("pq-suite-mismatch", "slh-members"), (doc) => {
+      doc.input.evidence.slh = [];
+    }),
+    slhDerived("object-null", refused("pq-suite-mismatch", "slh-members"), (doc) => {
+      doc.input.evidence.slh = null;
+    }),
+    slhDerived("object-without-version", refused("pq-suite-mismatch", "slh-members"), (doc) => {
+      delete slhOf(doc).slh;
+    }),
+    slhDerived("version-2", refused("pq-suite-mismatch", "slh-version"), (doc) => {
+      slhOf(doc).slh = 2;
+    }),
+    // A present object with an empty signature is absent, also where the policy does not require it.
+    slhDerived("hex-empty", refused("pq-signature-missing", "slh-absent"), (doc) => {
+      slhOf(doc).slhCoseHex = "";
+    }),
+    slhDerived("hex-number", refused("pq-signature-bad", "slh-hex-type"), (doc) => {
+      slhOf(doc).slhCoseHex = 7;
+    }),
+    // S2 and S3: the length before the characters.
+    slhDerived("hex-too-long", refused("pq-signature-bad", "slh-hex-too-long"), (doc) => {
+      slhOf(doc).slhCoseHex = "0".repeat(131_073);
+    }),
+    slhDerived("hex-odd", refused("pq-signature-bad", "slh-hex-odd"), (doc) => {
+      slhOf(doc).slhCoseHex = slhOf(doc).slhCoseHex.slice(0, -1);
+    }),
+    slhDerived("hex-uppercase", refused("pq-signature-bad", "slh-hex-not-lowercase"), (doc) => {
+      slhOf(doc).slhCoseHex = slhOf(doc).slhCoseHex.toUpperCase();
+    }),
+    // S4: a second value after the COSE_Sign1.
+    slhDerived("cose-trailing", refused("pq-signature-bad", "slh-cbor-trailing"), (doc) => {
+      slhOf(doc).slhCoseHex += "00";
+    }),
+    // S5: the profile.
+    slhDerived("protected-label", refused("pq-suite-mismatch", "slh-protected-label"), (doc) => {
+      header(doc, (entries) => [...entries, [5, new Uint8Array(1)]]);
+    }),
+    slhDerived("pair-missing", refused("pq-suite-mismatch", "slh-pair-missing"), (doc) => {
+      header(doc, (entries) => entries.filter(([key]) => key !== "cedulon-slh-pair"));
+    }),
+    slhDerived("alg-other", refused("pq-suite-mismatch", "slh-alg"), (doc) => {
+      header(doc, (entries) => entries.map(([key, value]): [CborVal, CborVal] => [key, key === 1 ? -65539 : value]));
+    }),
+    slhDerived("content-type-receipt", refused("pq-suite-mismatch", "slh-content-type"), (doc) => {
+      header(doc, (entries) => entries.map(([key, value]): [CborVal, CborVal] => [key, key === 3 ? "application/cedulon-receipt+cbor" : value]));
+    }),
+    // The binding names the classic octets: a digest of the ML-DSA-87 half is not it.
+    slhDerived("pair-digest-of-pq-half", refused("pq-suite-mismatch", "slh-pair-digest"), (doc) => {
+      const pq = Buffer.from(doc.input.evidence.checkpoint.pqCoseHex, "hex");
+      const digest = new Uint8Array(createHash("sha384").update(pq).digest());
+      header(doc, (entries) => entries.map(([key, value]): [CborVal, CborVal] => [key, key === "cedulon-slh-pair" ? [1, [-19, -65537], digest] : value]));
+    }),
+    // S6: the key comes from the caller's slhPins, not from the object.
+    slhDerived("other-key-pinned", refused("issuer-key-mismatch", "slh-kid"), (doc) => {
+      doc.input.caller.policy.slhPins = ["other-slh-sha2"];
+    }),
+    // The hybrid pair comes first: without its ML-DSA-87 half the checkpoint is refused before the object is read.
+    slhDerived("pq-half-stripped", refused("pq-signature-missing", "pq-absent"), (doc) => {
+      delete doc.input.evidence.checkpoint.pqCoseHex;
+    }),
+    // Without slhPins the object is not read, whatever it holds; with them the same object is refused.
+    slhDerived("unconfigured-not-an-object", { verdict: "accepted" }, (doc) => {
+      doc.input.evidence.slh = "not an object";
+    }, "unconfigured"),
+    slhDerived("configured-not-an-object", refused("pq-suite-mismatch", "slh-members"), (doc) => {
+      doc.input.evidence.slh = "not an object";
+    }),
+  ];
+}
+
+describe("checkpoint-slh: edge-case inputs decided before the SLH-DSA verification", () => {
+  it("TypeScript gives each derived input its stated result", async () => {
+    if (!requirePositiveRuntime()) return;
+    for (const input of slhEdgeCases()) await checkExpected(readVectorFile(input.bytes, input.name));
+  });
+
+  it("Go verify -record checkpoint-slh gives each derived input the same verdict and code", (t) => {
+    if (!requirePositiveRuntime()) return;
+    const tool = goTool(t);
+    if (tool === null) return;
+    const dir = tempDir(t, "cedulon-v2-slh-edge-");
+    for (const input of slhEdgeCases()) {
+      const path = join(dir, input.name.replace("/", "-"));
+      writeFileSync(path, input.bytes);
+      checkGoResult(readVectorFile(input.bytes, input.name), runGo(tool, verifyRecord("checkpoint-slh")(path, join(PQ_V2, "pins"))));
+    }
+  });
+});
+
+/** A copy of the v2 pins directory with pins/issuer-slh-sha2.json rewritten by `change`, which gets its SPKI DER and AKP hex. */
+function slhPinsWith(t: TestContext, change: (der: Buffer, akp: string) => [Buffer, string]): string {
+  const dir = tempDir(t, "cedulon-v2-slh-pins-");
+  cpSync(V2_PINS, dir, { recursive: true });
+  const file = join(dir, "issuer-slh-sha2.json");
+  const pin = JSON.parse(readFileSync(file, "utf8"));
+  const body = (pin.slhDsaSpkiPem as string).split("\n").filter((line) => line !== "" && !line.startsWith("-----")).join("");
+  const [der, akp] = change(Buffer.from(body, "base64"), pin.akpCoseKeyHex);
+  const lines = der.toString("base64").match(/.{1,64}/g)!;
+  pin.slhDsaSpkiPem = `-----BEGIN PUBLIC KEY-----\n${lines.join("\n")}\n-----END PUBLIC KEY-----\n`;
+  pin.akpCoseKeyHex = akp;
+  writeFileSync(file, `${JSON.stringify(pin, null, 2)}\n`);
+  return dir;
+}
+
+describe("checkpoint-slh: an SLH-DSA pin is read by its fixed SPKI prefix", () => {
+  const variants: ReadonlyArray<readonly [string, (der: Buffer, akp: string) => [Buffer, string]]> = [
+    ["the SHAKE prefix under the SHA2 pin", (der, akp) => [Buffer.concat([Buffer.from("3050300b060960864801650304031e034100", "hex"), der.subarray(18)]), akp]],
+    ["one OID octet changed", (der, akp) => [Buffer.concat([der.subarray(0, 14), Buffer.from([der[14]! ^ 1]), der.subarray(15)]), akp]],
+    ["the AKP COSE_Key of another key", (der) => [der, JSON.parse(readFileSync(join(V2_PINS, "other-slh-sha2.json"), "utf8")).akpCoseKeyHex]],
+  ];
+
+  it("TypeScript reads the unchanged copy, and refuses each changed pin as a pin file, never as a verdict", async (t) => {
+    if (!requirePositiveRuntime()) return;
+    const file = readVectorFile(readFileSync(join(PQ_V2, "checkpoint-slh", "neg-wrong-key.json")), "checkpoint-slh/neg-wrong-key.json");
+    await checkExpected(file, slhPinsWith(t, (der, akp) => [der, akp]));
+    for (const [name, change] of variants) {
+      await assert.rejects(checkExpected(file, slhPinsWith(t, change)), (err: unknown) => err instanceof VectorFileError && err.fault === "pin-file", name);
+    }
+  });
+
+  it("Go reaches the signature step with the unchanged copy, and exits 2 with nothing on stdout for each changed pin", (t) => {
+    if (!requirePositiveRuntime()) return;
+    const tool = goTool(t);
+    if (tool === null) return;
+    const path = join(PQ_V2, "checkpoint-slh", "positive-sha2.json");
+    const same = runGo(tool, verifyRecord("checkpoint-slh")(path, slhPinsWith(t, (der, akp) => [der, akp])));
+    assert.equal(same.status, 3, same.stderr);
+    for (const [name, change] of variants) {
+      const ran = runGo(tool, verifyRecord("checkpoint-slh")(path, slhPinsWith(t, change)));
+      assert.equal(ran.status, 2, `${name}: ${ran.stdout}${ran.stderr}`);
+      assert.equal(ran.stdout, "", name);
+      assert.match(ran.stderr, /pins\/issuer-slh-sha2\.json: (slhDsaSpkiPem|akpCoseKeyHex): /, name);
     }
   });
 });

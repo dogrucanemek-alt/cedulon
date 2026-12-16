@@ -1,5 +1,11 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify, type KeyObject } from "node:crypto";
-import { kidFromDer, parseMlDsa87Private, parsePublicSpki } from "./pq-spki.ts";
+import {
+  kidFromDer,
+  parseMlDsa87Private,
+  parsePublicSpki,
+  parseSlhDsaPrivate,
+  slhDsaAlgOfKind,
+} from "./pq-spki.ts";
 
 /**
  * Process-local signing. The first implementation is a PEM pair; a KMS
@@ -146,6 +152,54 @@ export function pemPqSigner(privateKeyPem: string, publicKeyPem: string): PqSign
   }
   return {
     alg: -50,
+    publicKeyPem,
+    sign(bytes: Uint8Array): Uint8Array {
+      return new Uint8Array(sign(null, Buffer.from(bytes), key));
+    },
+  };
+}
+
+/**
+ * SLH-DSA-SHA2-256s (-65537) or SLH-DSA-SHAKE-256s (-65538) signer for the
+ * checkpoint's third signature. `alg` is the COSE identifier, not a hint. The
+ * signature is pure SLH-DSA with the empty context, 29,792 octets.
+ */
+export type SlhSigner = {
+  readonly alg: -65537 | -65538;
+  readonly publicKeyPem: string;
+  sign(bytes: Uint8Array): Uint8Array;
+};
+
+/**
+ * The private PEM is bounded (512 characters) and checked as the 150-octet
+ * PKCS#8 of one SLH-DSA parameter set before any import. The public key must
+ * be the canonical SPKI of the same set, the imported key must be that set,
+ * and its SPKI must be the supplied public key. `alg` is the set's value.
+ */
+export function pemSlhSigner(privateKeyPem: string, publicKeyPem: string): SlhSigner {
+  const privateParsed = parseSlhDsaPrivate(privateKeyPem);
+  if (privateParsed === null) {
+    throw new Error("cose-key-type");
+  }
+  const publicParsed = parsePublicSpki(publicKeyPem, privateParsed.kind);
+  if (!publicParsed.ok) {
+    throw new Error("cose-key-type");
+  }
+  let key: KeyObject;
+  try {
+    key = createPrivateKey({ key: privateParsed.der, format: "der", type: "pkcs8" });
+  } catch {
+    throw new Error("cose-key-type");
+  }
+  if ((key.asymmetricKeyType as string | undefined) !== privateParsed.kind) {
+    throw new Error("cose-key-type");
+  }
+  const derived = createPublicKey(key).export({ type: "spki", format: "der" });
+  if (!Buffer.from(derived).equals(publicParsed.der)) {
+    throw new Error("cose-key-mismatch");
+  }
+  return {
+    alg: slhDsaAlgOfKind(privateParsed.kind),
     publicKeyPem,
     sign(bytes: Uint8Array): Uint8Array {
       return new Uint8Array(sign(null, Buffer.from(bytes), key));

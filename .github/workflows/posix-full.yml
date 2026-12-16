@@ -74,6 +74,11 @@ jobs:
       - name: require Node 24.7 or newer
         run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if (!(maj>24 || (maj===24 && min>=7))) { console.error(process.version); process.exit(1); }"
       - run: npm ci --ignore-scripts
+      - name: build the SLH-DSA runner
+        run: |
+          mkdir -p build
+          GOTOOLCHAIN=local GOPROXY=off go build -C tools/pq-interop-slh -o ../../build/pq-interop-slh .
       - run: npm run test:pq
         env:
           CEDULON_REQUIRE_PQ: "1"
+          CEDULON_REQUIRE_SLH: "1"

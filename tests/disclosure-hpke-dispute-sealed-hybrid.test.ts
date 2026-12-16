@@ -383,7 +383,7 @@ function assertRowsOpened(receipts: readonly OpenedReceipt[]): void {
   for (let i = 0; i < w.rows.length; i += 1) {
     const row = w.rows[i]!;
     const receipt = receipts[i]!;
-    assert.deepEqual(Object.keys(receipt), ["receiptHash", "claims"]);
+    assert.deepEqual(Object.keys(receipt), ["receiptHash", "claims", "presentation"]);
     assert.deepEqual(receipt.claims.map((c) => c.name).sort(), [...row.claims].sort());
     for (const claim of receipt.claims) {
       assert.equal(STRUCTURAL_CLAIMS.includes(claim.name), false, `${claim.name} is a business claim`);
@@ -458,7 +458,7 @@ describe("verifyDisputeSealedHybrid: the entry point", () => {
 });
 
 describe("verifyDisputeSealedHybrid: a hybrid dispute opens with valid HPKE options", () => {
-  it("opens the objects sealDisclosure sealed for the verified record: the report is verifyDisputeHybrid's, the receipts carry the business claims only", async () => {
+  it("opens the objects sealDisclosure sealed for the verified record: the report is verifyDisputeHybrid's, the receipts carry the business claims and the presentation", async () => {
     if (!positive()) return;
     const w = world();
     const s = await bySender();

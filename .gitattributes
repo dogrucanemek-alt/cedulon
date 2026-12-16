@@ -37,6 +37,10 @@
 /interop/pq/** text eol=lf
 /tools/** text eol=lf
 
+# Vendored third-party Go source in the SLH-DSA module, kept as its module
+# ships it: no whitespace rule applies to it.
+/tools/pq-interop-slh/vendor/** -whitespace
+
 # Binary. Last match wins, so this overrides /site/** for the PNG.
 *.png binary
 site/og.png binary

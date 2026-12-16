@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { types } from "node:util";
 import { canonical, hashClaimRefusal, isValidAmountText } from "@cedulon/core";
 import {
+  CBOR_MAX_BYTES,
   CTY_CHECKPOINT,
   asMap,
   assertHybridPayloadBound,
@@ -16,14 +17,19 @@ import {
   sameSpkiKey,
   signCoseSign1,
   signPqCoseSign1,
+  policyHasCheckpointSlh,
+  signSlhCoseSign1,
+  verifyCheckpointSlh,
   verifyCoseSign1,
-  verifyHybridEnvelope,
+  verifyHybridEnvelopeWithClassic,
   type CborMap,
   type CborVal,
+  type CheckpointSlhSignature,
   type HybridPolicy,
   type HybridVerifyResult,
   type PqSigner,
   type Signer,
+  type SlhSigner,
 } from "@cedulon/cose";
 import { receiptHash, type SignedReceipt } from "@cedulon/receipts";
 import { strictHexBytes } from "./transparency.ts";
@@ -930,7 +936,7 @@ export function findEquivocation(
   return null;
 }
 
-export type { HybridVerifyResult } from "@cedulon/cose";
+export type { CheckpointSlhSignature, HybridVerifyResult } from "@cedulon/cose";
 
 /** Classic checkpoint plus the ML-DSA-87 COSE_Sign1 that binds its bytes. */
 export type HybridCheckpoint = {
@@ -981,11 +987,119 @@ export function signHybridCheckpoint(
  * or a file. TypeScript reads those bytes through `readPresentedJson`.
  * A byte limit cannot apply to an object. Read a file through
  * `readPresentedJson` before calling this function.
+ *
+ * `slh` is the optional SLH-DSA signature of the checkpoint, a
+ * `CheckpointSlhSignature` presented beside it. Under a policy without
+ * `checkpointSlh` it is never read, and the result is the result without it.
+ * Under a policy with `checkpointSlh`, the nine hybrid steps run first and
+ * their refusal is the result. Then `verifyCheckpointSlh` checks the object
+ * against the classic octets those steps verified, as the hybrid verifier
+ * returns them: `coseHex` is read once, by the hybrid steps. An absent object
+ * is `slh-absent` when the policy requires the signature. A present object
+ * that fails is refused whether or not the signature is required.
  */
-export function verifyHybridCheckpoint(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
-  return verifyHybridEnvelope(evidence, policy, "checkpoint", CTY_CHECKPOINT, (payload, nested) =>
+export function verifyHybridCheckpoint(evidence: unknown, policy: HybridPolicy, slh?: unknown): HybridVerifyResult {
+  const verified = verifyHybridEnvelopeWithClassic(evidence, policy, "checkpoint", CTY_CHECKPOINT, (payload, nested) =>
     checkpointClaimsOk(payload, nested),
   );
+  if (!verified.ok) {
+    return verified;
+  }
+  if (!policyHasCheckpointSlh(policy)) {
+    // The object is not read, and the result is the hybrid result.
+    return { ok: true };
+  }
+  return verifyCheckpointSlh(verified.classicOctets, slh, policy);
+}
+
+/**
+ * The optional SLH-DSA signature of a hybrid checkpoint, made separately
+ * from `signHybridCheckpoint`, so an issuer can add it later, or in a
+ * worker, to a checkpoint already published. The wrapper is opened with
+ * the reads and refusals of the hybrid verifier's opener. The signature is
+ * over the classic payload, and `cedulon-slh-pair` binds it to SHA-384 of
+ * the exact classic COSE_Sign1 octets (`signSlhCoseSign1`). The pair is not
+ * verified, because no policy is given. The returned object's SLH-DSA
+ * signature has verified under the signer's declared key, and the hybrid
+ * checkpoint is not changed. For a wrapper the opener refuses, the error
+ * message is that refusal's detail. The signer's failures throw as in
+ * `signSlhCoseSign1`.
+ */
+export function signCheckpointSlh(checkpoint: HybridCheckpoint, slhSigner: SlhSigner): CheckpointSlhSignature {
+  const classic = hybridClassicOctets(checkpoint);
+  const signed = signSlhCoseSign1(classic, slhSigner, CTY_CHECKPOINT);
+  return { slh: 1, slhCoseHex: Buffer.from(signed).toString("hex") };
+}
+
+/** The hybrid verifier's bound on each COSE hex string: twice the CBOR byte bound. */
+const HYBRID_HEX_MAX = 2 * CBOR_MAX_BYTES;
+
+const WRAPPER_MEMBERS: ReadonlySet<string> = new Set(["hybrid", "checkpoint", "pqCoseHex"]);
+
+/** The members whose presence marks a classic checkpoint presented without its wrapper. */
+const CLASSIC_MEMBERS = ["claims", "coseHex", "encoding", "signature", "publicKeyPem"] as const;
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * The classic COSE_Sign1 octets of a hybrid checkpoint wrapper. The reads
+ * follow the order of the hybrid verifier's wrapper opener and its checks
+ * of the classic hex. Every member is read once as own data, and an
+ * accessor is never called. Throws the detail the verifier returns for the
+ * same wrapper.
+ */
+function hybridClassicOctets(wrapper: unknown): Uint8Array {
+  if (!isObjectRecord(wrapper)) {
+    throw new Error("wrapper-type");
+  }
+  for (const key of Object.keys(wrapper)) {
+    const desc = Object.getOwnPropertyDescriptor(wrapper, key);
+    if (desc !== undefined && !("value" in desc)) {
+      throw new Error("wrapper-members");
+    }
+  }
+  const hybrid = Object.getOwnPropertyDescriptor(wrapper, "hybrid");
+  if (hybrid === undefined || !("value" in hybrid)) {
+    const classicAlone = CLASSIC_MEMBERS.some((name) => Object.hasOwn(wrapper, name));
+    throw new Error(classicAlone ? "legacy-object" : "wrapper-members");
+  }
+  if (hybrid.value !== 1) {
+    throw new Error("wrapper-version");
+  }
+  if (Object.hasOwn(wrapper, "receipt") && !Object.hasOwn(wrapper, "checkpoint")) {
+    throw new Error("wrapper-role");
+  }
+  for (const key of Object.keys(wrapper)) {
+    if (!WRAPPER_MEMBERS.has(key)) {
+      throw new Error("wrapper-members");
+    }
+  }
+  const nested = ownCheckpointField(wrapper, "checkpoint");
+  if (!isObjectRecord(nested)) {
+    throw new Error("wrapper-role");
+  }
+  const pqHex = ownCheckpointField(wrapper, "pqCoseHex");
+  if (pqHex === undefined || pqHex === "") {
+    throw new Error("pq-absent");
+  }
+  if (typeof pqHex !== "string") {
+    throw new Error("pq-hex-type");
+  }
+  // The PQ length is decided before the classic hex is read, as in the verifier.
+  if (pqHex.length > HYBRID_HEX_MAX) {
+    throw new Error("pq-hex-too-long");
+  }
+  const classicHex = ownCheckpointField(nested, "coseHex");
+  if (typeof classicHex !== "string" || classicHex.length === 0) {
+    throw new Error("classic-hex-absent");
+  }
+  if (classicHex.length > HYBRID_HEX_MAX) {
+    throw new Error("classic-hex-too-long");
+  }
+  // hex-odd, hex-not-lowercase and hex-not-hex, in the verifier's order.
+  return hexToBytes(classicHex);
 }
 
 function checkpointClaimsOk(payload: Uint8Array, nested: Record<string, unknown>): HybridVerifyResult | null {

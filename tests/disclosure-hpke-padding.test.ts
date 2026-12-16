@@ -64,6 +64,30 @@ function padOf(plaintext: Uint8Array): number {
   return (pad as Uint8Array).length;
 }
 
+/** A COSE_Sign1 with `payload`, or with a null payload when `payload` is null. */
+function coseSign1(payload: Uint8Array | null): Uint8Array {
+  const protectedHeader = new Uint8Array(encodeCbor(cborMap([[1, -50]])));
+  return new Uint8Array(encodeCbor([protectedHeader, cborMap([]), payload, new Uint8Array([1, 2, 3, 4])]));
+}
+
+/** A presentation whose `kcwt` holds `issuedPayload` as the issued SD-CWT payload. */
+function presentationAround(issuedPayload: Uint8Array): Uint8Array {
+  const issuedProtected = new Uint8Array(encodeCbor(cborMap([[1, -19]])));
+  const kcwt = [issuedProtected, cborMap([]), issuedPayload, new Uint8Array([9])];
+  const protectedHeader = new Uint8Array(encodeCbor(cborMap([[1, -19], [13, kcwt]])));
+  const kbtPayload = new Uint8Array(encodeCbor(cborMap([[3, "aud"]])));
+  return new Uint8Array(encodeCbor([protectedHeader, cborMap([]), kbtPayload, new Uint8Array([7])]));
+}
+
+/** Octets of the sealed map before the pad, for a three-element presentation array. */
+function unpaddedTriple(p: number, q: number, h: number): number {
+  return 1 + 5 + 1 + head(p) + p + head(q) + q + head(h) + h + 5;
+}
+
+function writeTriple(presentation: Uint8Array, pqHalf: Uint8Array, holder: Uint8Array, pad: Uint8Array): Uint8Array {
+  return new Uint8Array(encodeCbor(cborMap([[PRESENTATION, [presentation, pqHalf, holder]], [PAD, pad]])));
+}
+
 function expectDecodeRefusal(bytes: Uint8Array, code: string, detail?: RegExp) {
   const result = decodeSealedPlaintext(bytes);
   assert.equal(outcome(result), code, result.ok ? "decoded" : result.detail);
@@ -234,10 +258,31 @@ describe("disclosure-hpke sealed plaintext decoder", () => {
     expectDecodeRefusal(bytes, "disclosure-encoding", /has 0 elements/);
   });
 
-  it("refuses a presentation array of three as disclosure-encoding", () => {
+  it("refuses a presentation array of four as disclosure-encoding", () => {
+    const p = parts(681);
+    const bytes = new Uint8Array(encodeCbor(cborMap([[PRESENTATION, [p.presentation, p.pqHalf, p.pqHalf, p.pqHalf]], [PAD, new Uint8Array(0)]])));
+    expectDecodeRefusal(bytes, "disclosure-encoding", /has 4 elements, not 2 or 3/);
+  });
+
+  it("accepts a compact triple and restores the issuer half's payload from the presentation", () => {
+    const issuedPayload = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8]);
+    const full = coseSign1(issuedPayload);
+    const detached = coseSign1(null);
+    const presentation = presentationAround(issuedPayload);
+    const holder = Uint8Array.from({ length: 40 }, (_, i) => i + 1);
+    const pad = new Uint8Array(sealedPadLength(unpaddedTriple(presentation.length, detached.length, holder.length)));
+    const decoded = decodeSealedPlaintext(writeTriple(presentation, detached, holder, pad));
+    assert.equal(outcome(decoded), "ok", decoded.ok ? "" : `${decoded.code}: ${decoded.detail}`);
+    if (!decoded.ok) return;
+    assert.equal(toHex(decoded.pqHalf), toHex(full));
+    assert.equal(toHex(decoded.holderPqHalf ?? new Uint8Array()), toHex(holder));
+    assert.equal(toHex(decoded.presentation), toHex(presentation));
+  });
+
+  it("refuses a three-element array whose issuer half still carries its payload as disclosure-encoding", () => {
     const value = parts(681);
     const bytes = new Uint8Array(encodeCbor(cborMap([[PRESENTATION, [value.presentation, value.pqHalf, value.pqHalf]], [PAD, new Uint8Array(1046)]])));
-    expectDecodeRefusal(bytes, "disclosure-encoding", /has 3 elements/);
+    expectDecodeRefusal(bytes, "disclosure-encoding", /not a detached COSE_Sign1/);
   });
 
   it("refuses a presentation that is not a bstr as disclosure-encoding", () => {
@@ -281,6 +326,100 @@ describe("disclosure-hpke sealed plaintext encoder", () => {
   it("refuses a presentation without its PQ half as pq-signature-missing", () => {
     const result = encodeSealedPlaintext({ presentation: parts(705).presentation } as SealedPresentation);
     assert.equal(outcome(result), "pq-signature-missing");
+  });
+
+  it("decodes a compact triple without calling a pqHalf setter on Object.prototype", () => {
+    const issuedPayload = Uint8Array.from([9, 8, 7, 6, 5, 4, 3, 2]);
+    const full = coseSign1(issuedPayload);
+    const presentation = presentationAround(issuedPayload);
+    const holder = Uint8Array.from({ length: 24 }, (_, i) => 200 - i);
+    const encoded = encodeSealedPlaintext({ presentation, pqHalf: full, holderPqHalf: holder });
+    assert.equal(outcome(encoded), "ok", encoded.ok ? "" : `${encoded.code}: ${encoded.detail}`);
+    if (!encoded.ok) return;
+    let reads = 0;
+    const previous = Object.getOwnPropertyDescriptor(Object.prototype, "pqHalf");
+    Object.defineProperty(Object.prototype, "pqHalf", {
+      configurable: true,
+      enumerable: true,
+      set() {
+        reads += 1;
+      },
+      get() {
+        reads += 1;
+        return new Uint8Array([9]);
+      },
+    });
+    try {
+      const decoded = decodeSealedPlaintext(encoded.plaintext);
+      assert.equal(reads, 0);
+      assert.equal(outcome(decoded), "ok", decoded.ok ? "" : decoded.detail);
+      if (!decoded.ok) return;
+      assert.equal(toHex(decoded.pqHalf), toHex(full));
+    } finally {
+      if (previous === undefined) delete (Object.prototype as { pqHalf?: unknown }).pqHalf;
+      else Object.defineProperty(Object.prototype, "pqHalf", previous);
+    }
+  });
+
+  it("encodes a holder half as a compact triple and decodes the issuer half unchanged", () => {
+    const issuedPayload = Uint8Array.from([9, 8, 7, 6, 5, 4, 3, 2]);
+    const full = coseSign1(issuedPayload);
+    const presentation = presentationAround(issuedPayload);
+    const holder = Uint8Array.from({ length: 24 }, (_, i) => 200 - i);
+    const encoded = encodeSealedPlaintext({ presentation, pqHalf: full, holderPqHalf: holder });
+    assert.equal(outcome(encoded), "ok", encoded.ok ? "" : `${encoded.code}: ${encoded.detail}`);
+    if (!encoded.ok) return;
+    const decoded = decodeSealedPlaintext(encoded.plaintext);
+    assert.equal(outcome(decoded), "ok", decoded.ok ? "" : decoded.detail);
+    if (!decoded.ok) return;
+    assert.equal(toHex(decoded.pqHalf), toHex(full));
+    assert.equal(toHex(decoded.holderPqHalf ?? new Uint8Array()), toHex(holder));
+    assert.equal(encoded.plaintext.length % 1024, 0);
+  });
+
+  it("refuses an empty holder half as pq-signature-missing", () => {
+    const encoded = encodeSealedPlaintext({ ...parts(705), holderPqHalf: new Uint8Array(0) });
+    assert.equal(outcome(encoded), "pq-signature-missing");
+  });
+
+  it("leaves a holderPqHalf only on the prototype out of the two-element plaintext and does not call it", () => {
+    const value = parts(705);
+    let reads = 0;
+    const previous = Object.getOwnPropertyDescriptor(Object.prototype, "holderPqHalf");
+    Object.defineProperty(Object.prototype, "holderPqHalf", {
+      configurable: true,
+      enumerable: true,
+      get() {
+        reads += 1;
+        return new Uint8Array([1, 2, 3, 4]);
+      },
+    });
+    try {
+      const encoded = encodeSealedPlaintext(value);
+      assert.equal(reads, 0);
+      assert.equal(outcome(encoded), "ok", encoded.ok ? "" : encoded.detail);
+      if (encoded.ok) assert.equal(toHex(encoded.plaintext.subarray(0, 7)), "a23a0001156282");
+    } finally {
+      if (previous === undefined) delete (Object.prototype as { holderPqHalf?: unknown }).holderPqHalf;
+      else Object.defineProperty(Object.prototype, "holderPqHalf", previous);
+    }
+  });
+
+  it("refuses a holderPqHalf getter as disclosure-encoding and does not call it", () => {
+    let reads = 0;
+    const value = parts(705) as SealedPresentation & { holderPqHalf?: Uint8Array };
+    Object.defineProperty(value, "holderPqHalf", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return new Uint8Array([1, 2, 3, 4]);
+      },
+    });
+    const encoded = encodeSealedPlaintext(value);
+    assert.equal(reads, 0);
+    assert.equal(outcome(encoded), "disclosure-encoding");
+    if (!encoded.ok) assert.match(encoded.detail, /accessor/);
   });
 
   it("refuses an empty PQ half as pq-signature-missing", () => {
@@ -396,6 +535,23 @@ describe("disclosure-hpke size bound", () => {
 
   it("decodes a padded plaintext of exactly 14336 octets", () => {
     assert.equal(outcome(decodeSealedPlaintext(writeMap(at(14336), new Uint8Array(0)))), "ok");
+  });
+
+  it("refuses a padded plaintext of 14337 octets in the decoder as disclosure-too-large", () => {
+    expectDecodeRefusal(new Uint8Array(14337), "disclosure-too-large", /14337 octets/);
+  });
+
+  it("refuses a new label before it reads a presentation array, as disclosure-padding", () => {
+    const issuedPayload = Uint8Array.from([1, 2, 3, 4]);
+    const detached = coseSign1(null);
+    const presentation = presentationAround(issuedPayload);
+    const holder = new Uint8Array(8);
+    const pad = new Uint8Array(sealedPadLength(unpaddedTriple(presentation.length, detached.length, holder.length)));
+    const bytes = new Uint8Array(
+      encodeCbor(cborMap([[PRESENTATION, [presentation, detached, holder]], [PAD, pad], [-71013, new Uint8Array(0)]])),
+    );
+    assert.ok(bytes.length <= SEALED_PLAINTEXT_MAX);
+    expectDecodeRefusal(bytes, "disclosure-padding", /key -71013 is not one of/);
   });
 
   it("refuses a padded plaintext of 15360 octets in the decoder as disclosure-too-large", () => {

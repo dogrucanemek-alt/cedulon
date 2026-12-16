@@ -214,6 +214,40 @@ accessor is `presented-object-malformed` (`hybrid-policy-invalid`) on
 `record-pairs-not-input`. The records' hex counts toward
 `HYBRID_AUDIT_HEX_BUDGET`.
 
+Under a policy with `checkpointSlh` (the optional SLH-DSA checkpoint
+signature of `@cedulon/cose`), `audit(input, policy)`, `auditHybrid` and
+`auditWindowsHybrid` read the SLH-DSA members of the input:
+`checkpointSlh`, a list of `CheckpointSlhSignature` objects for the
+checkpoints (on the input, or on each window of a run), and
+`anchorCheckpointSlh`, one object for `anchorCheckpoint`. A `checkpointSlh`
+that is present and not a list is `presented-object-malformed` /
+`not-array` on its name (`checkpointSlh`, `windows[<i>].checkpointSlh`). A
+list holds at most `AUDIT_MAX_CHECKPOINTS` objects; a longer one throws
+`audit-too-large` before any of its elements is inspected. Each
+`slhCoseHex` counts toward `HYBRID_AUDIT_HEX_BUDGET`.
+
+Each object names its checkpoint by the SHA-384 digest it signs, and is
+matched against the accepted checkpoints of its own input or window only
+(the anchor's object against the anchor). An object that names none of them
+is `pq-suite-mismatch` / `slh-pair-digest`; two or more different objects
+for one checkpoint are each `slh-duplicate` and none is verified (the same
+object twice is one); the others are verified once per run under the
+policy's SLH-DSA pins, and a failure is the refusal of
+`verifyCheckpointSlh`. Each such finding is named `checkpointSlh[<j>]` (with
+its `window` in a run) or `anchorCheckpointSlh`. When the policy does not
+require the signature, a failing object leaves its checkpoint accepted, and
+the report is `ok: false` and `conditional`. When it does, each accepted
+checkpoint without an accepted object is also `pq-signature-missing` /
+`slh-absent` on `checkpoints[<i>]` or `anchor` and is refused: the classic
+audit does not receive it and the next window does not anchor on it. An
+inclusion body is then used only when its classic octets are those of a
+checkpoint accepted with its object, and is `slh-absent` on
+`inclusionReceipts[<i>].checkpoint` otherwise. An accepted object never
+accepts a checkpoint on its own: the classic audit still decides it. The
+findings use the existing hybrid codes. Without `checkpointSlh`,
+nothing specific to these members runs: like every other member they must
+be plain data, and the report is the one without the feature.
+
 `auditHybrid` also takes the decision profile, which `audit(input, policy)`
 refuses. Pass the exported `DECISION_PROFILE` object itself as `profile`,
 from the same copy of the package as `auditHybrid`:

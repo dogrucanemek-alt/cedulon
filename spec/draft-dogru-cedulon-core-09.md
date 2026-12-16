@@ -3351,13 +3351,21 @@ the protected-header bstr are checked separately.
 ## Sealed plaintext {#sealed-plaintext}
 
 The plaintext MUST be a deterministic CBOR map of exactly two labels.
--71011 holds `[presentation, pqHalf]`: the SD-CWT presentation of the
-issued blinded receipt, with the disclosures for the authorized
-claims that are redacted and a Key Binding Token whose `aud` is the
-recipient, and the octets of that receipt's ML-DSA-87 half. -71012 is
+-71011 holds the SD-CWT presentation of the issued blinded receipt,
+with the disclosures for the authorized claims that are redacted and
+a Key Binding Token whose `aud` is the recipient, and the ML-DSA-87
+halves that bind it. For a receipt that does not name claim -71101
+the value is `[presentation, pqHalf]`: the presentation and the
+octets of the issuer's ML-DSA-87 half. For a receipt that names claim
+-71101 the value is `[presentation, detachedIssuerHalf,
+holderPqHalf]`. The issuer half is a COSE_Sign1 whose payload is the
+CBOR simple value `null`; the opener restores that payload byte for
+byte from the issued SD-CWT in the presentation's `kcwt` before
+verifying. The holder half is the third element. A two-element value
+whose receipt names claim -71101 is `pq-signature-missing`. -71012 is
 `pad`, a bstr of zero octets of the smallest length that makes the
-whole plaintext a multiple of 1024 octets. A padded plaintext is at
-most 14336 octets.
+whole plaintext a multiple of 1024 octets, computed from the stored
+lengths. A padded plaintext is at most 14336 octets.
 
 The business claims the recipient sees, in the clear and disclosed,
 counted as a list, MUST equal the record's authorized row for that
@@ -3507,7 +3515,7 @@ wrapper's `pq-suite-mismatch`:
 | `disclosure-structural` | A disclosure names a claim that is not redactable, or one that is also in the clear |
 | `hybrid-policy-invalid` | The receipt policy is not a pinned hybrid policy |
 | `pq-unsupported-runtime` | The runtime has no ML-DSA-87 |
-| `pq-signature-missing` | The presentation has no ML-DSA-87 half |
+| `pq-signature-missing` | The presentation has no ML-DSA-87 half, or a two-element plaintext whose receipt names claim -71101 |
 | `pq-suite-mismatch` | The presentation's envelope is not the hybrid receipt profile |
 | `pq-signature-bad` | The presentation's ML-DSA-87 signature does not verify |
 | `issuer-key-mismatch` | The presentation's key identifiers match no pinned pair |
@@ -3523,9 +3531,11 @@ A verifier that checks a dispute together with its sealed objects
 returns the report of {{dispute-records}} for the same input. When
 that report fails, nothing is opened. Otherwise the result carries the
 first refusal of the options, the KEM key statement, or the sealed
-objects. A missing recipient retention statement leaves the report
-conditional, with the warning `recipient-retention-unstated`, and
-opening continues.
+objects. When opening succeeds, the result carries each receipt's
+presentation beside the receipt hash and the business claims. A
+missing recipient retention statement leaves the report conditional,
+with the warning `recipient-retention-unstated`, and opening
+continues.
 
 ## KEM key statement {#kem-key-statement}
 
@@ -4353,7 +4363,7 @@ the dispute records and the sealed disclosure name theirs in
 
 # Changes since -08 {#changes-08}
 
-- The local Windows measurement in Implementation Status is 4416 cases, 4 skipped. The ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0. The 0.24.0 and 0.23.0 sections of the companion repository's `docs/UPGRADING.md` list the changes.
+- The local Windows measurement in Implementation Status is 4668 cases, 4 skipped. The ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0. The 0.25.0 and 0.24.0 sections of the companion repository's `docs/UPGRADING.md` list the changes.
 - New sections specify the records of release 0.23.0 that no posted revision carries: the erasure record ({{erasure-record}}), the dispute opening, disclosure record and recipient retention statement ({{dispute-records}}), and the sealed disclosure with its KEM key statement, status and proof of possession ({{sealed-disclosure}}). Their eight content types join the closed list of COSE_Sign1 headers, and IANA Considerations lists their private-use values. This revision requests no new media type registration.
 - Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
 - In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
@@ -4505,7 +4515,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  4416 cases, 4 skipped with a stated reason rather than passing
+  4668 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to
@@ -4533,13 +4543,13 @@ ought to announce.
 Note on distribution: the posted series {{CEDULON-DT}} is not all in
 the packages at version 0.9.0. That series itself places the extended
 `MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
-and the ten workspace packages are prepared at 0.24.0 as this
+and the ten workspace packages are prepared at 0.25.0 as this
 revision is written and are not a published npm release; npm serves
-those ten at 0.23.0. Private packages
+those ten at 0.24.0. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those ten
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: every change the 0.24.0 section of
+working tree, with one limit: every change the 0.25.0 section of
 the companion repository's `docs/UPGRADING.md` lists as new is in this
 working tree and in no published version yet. That section is the
 list. This sentence does not repeat it.

@@ -37,7 +37,7 @@
  */
 import { verifyDisputeStructured, type DisputeReport, type DisputeVerified } from "@cedulon/audit";
 import type { HybridPin, HybridPolicy } from "@cedulon/cose";
-import type { HybridBlindedClaim } from "@cedulon/receipts";
+import type { HybridBlindedClaim, HybridBlindedPresentation } from "@cedulon/receipts";
 
 import { STRUCTURAL_CLAIMS } from "./claim-scope.ts";
 import { toHex, type HybridRecord } from "./hybrid.ts";
@@ -59,14 +59,32 @@ export type VerifyDisputeSealedOptions = {
   recipientPrivateKey: Uint8Array;
 };
 
+/**
+ * One receipt of a successful sealed dispute. `claims` are the business
+ * claims only. `presentation` is the object `openSealedDisclosure` returns
+ * for that receipt.
+ */
+export type DisputeSealedReceipt = {
+  readonly receiptHash: string;
+  /** The business claims, clear and disclosed. The structural claims (`STRUCTURAL_CLAIMS`), which no record row lists, are left out. */
+  readonly claims: readonly HybridBlindedClaim[];
+  /**
+   * The presentation `openSealedDisclosure` returns for this receipt, in the
+   * shape `auditHybrid` reads with `holder: true`. `holderPqCoseHex` is
+   * present when the plaintext carried the holder's ML-DSA-87 half.
+   */
+  readonly presentation: HybridBlindedPresentation;
+};
+
 export type VerifyDisputeSealedResult =
   /**
    * The dispute verified and every sealed object opened. `receipts` has one
    * entry per receipt the record lists, in the order of its `receiptHashes`,
-   * with the receipt's business claims, clear and disclosed; the structural
-   * claims (`STRUCTURAL_CLAIMS`), which no record row lists, are left out.
+   * with the receipt's business claims and the presentation
+   * `openSealedDisclosure` returns for it. The structural claims
+   * (`STRUCTURAL_CLAIMS`), which no record row lists, are left out of `claims`.
    */
-  | { readonly ok: true; readonly report: DisputeReport; readonly receipts: readonly OpenedReceipt[] }
+  | { readonly ok: true; readonly report: DisputeReport; readonly receipts: readonly DisputeSealedReceipt[] }
   /**
    * `refusal` is null when the dispute report's `ok` is false (nothing was
    * opened); otherwise the report verified and `refusal` is the first refusal
@@ -183,21 +201,41 @@ function isStructural(name: string): boolean {
   return false;
 }
 
-/** One opened receipt with its business claims only, in the order the verified presentation gives them. */
-function businessOf(receipt: OpenedReceipt): OpenedReceipt {
+/** The presentation open returned, frozen so a caller cannot change it or its receipt. */
+function frozenPresentation(presentation: HybridBlindedPresentation): HybridBlindedPresentation {
+  const inner = presentation.receipt;
+  Object.freeze(inner);
+  return Object.freeze(presentation);
+}
+
+/**
+ * One opened receipt. `claims` are the business claims, in the order the
+ * verified presentation gives them. `presentation` is the object
+ * `openSealedDisclosure` returned for this receipt.
+ */
+function businessOf(receipt: OpenedReceipt): DisputeSealedReceipt {
   const claims: HybridBlindedClaim[] = [];
   for (let i = 0; i < receipt.claims.length; i += 1) {
     const claim = receipt.claims[i]!;
     if (isStructural(claim.name)) continue;
     Object.defineProperty(claims, claims.length, { value: claim, enumerable: true, writable: false, configurable: false });
   }
-  return Object.freeze({ receiptHash: receipt.receiptHash, claims: Object.freeze(claims) });
+  const out = { receiptHash: receipt.receiptHash, claims: Object.freeze(claims) };
+  Object.defineProperty(out, "presentation", {
+    value: frozenPresentation(receipt.presentation),
+    enumerable: true,
+    writable: false,
+    configurable: false,
+  });
+  return Object.freeze(out) as DisputeSealedReceipt;
 }
 
 /**
  * Verify the dispute (`verifyDisputeStructured`) and, when its report's `ok`
  * is true, open the sealed objects presented for its disclosure record. The
- * report is the one `verifyDispute` returns for the same input.
+ * report is the one `verifyDispute` returns for the same input. On success
+ * each receipt carries its business claims and the presentation
+ * `openSealedDisclosure` returns for it.
  */
 export async function verifyDisputeSealed(
   input: DisputeInput,
@@ -273,7 +311,7 @@ export async function openVerifiedDispute(
     sealed: frozenList(list.items),
   });
   if (!opened.ok) return failed(opened);
-  const receipts: OpenedReceipt[] = [];
+  const receipts: DisputeSealedReceipt[] = [];
   for (let i = 0; i < opened.receipts.length; i += 1) {
     Object.defineProperty(receipts, i, { value: businessOf(opened.receipts[i]!), enumerable: true, writable: false, configurable: false });
   }

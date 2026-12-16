@@ -41,6 +41,14 @@ normative:
     seriesinfo:
       FIPS: "204"
     target: https://doi.org/10.6028/NIST.FIPS.204
+  FIPS205:
+    title: "Stateless Hash-Based Digital Signature Standard"
+    author:
+      - org: National Institute of Standards and Technology
+    date: 2024-08-13
+    seriesinfo:
+      FIPS: "205"
+    target: https://doi.org/10.6028/NIST.FIPS.205
   CEDULON-CORE:
     title: "Spend Receipts and Payment Rail Reconciliation for AI Agents"
     author:
@@ -61,6 +69,7 @@ normative:
     target: https://datatracker.ietf.org/doc/draft-dogru-cedulon-decision-profile/04/
 informative:
   RFC7942:
+  RFC9053:
   RFC9338:
   RFC9942:
   RFC9943:
@@ -68,6 +77,7 @@ informative:
   I-D.ietf-jose-pq-composite-sigs:
   I-D.durga-pquip-pqc-agentic-delegation:
   I-D.ietf-spice-sd-cwt:
+  I-D.dogru-cose-slh-dsa-256s:
   NIST-IR-8547:
     title: "Transition to Post-Quantum Cryptography Standards"
     author:
@@ -96,7 +106,10 @@ reads: the dispute opening, the recipient retention statement, the
 trade manifest, the decision record, the rail and effect extracts, the
 payee countersignature, and the witness inclusion envelope. It also
 gives the holder of a blinded receipt an ML-DSA-87 key beside its
-Ed25519 key. The nested object
+Ed25519 key, and specifies an optional third signature on an epoch
+checkpoint, made with SLH-DSA and carried in a separate object, which
+a verifier checks only when its own policy pins an SLH-DSA key. The
+nested object
 keeps the core profile, including its Ed25519 signature; for the rail
 and effect extracts that signature is the raw Ed25519 signature the
 core document defines, not a COSE_Sign1. A wrapper
@@ -155,6 +168,8 @@ states. {{records}} gives each of them, and the dispute records, a
 hybrid form with its own verifier, and `auditHybrid` checks those forms
 when the caller gives a pair for the record type ({{records-audit}}).
 {{holder}} adds an ML-DSA-87 holder key to the blinded receipt.
+{{slh}} adds an optional SLH-DSA signature to a checkpoint, in a
+separate object presented beside it.
 
 {{design}} explains why the profile uses two COSE_Sign1 objects and
 what it does not provide.
@@ -266,6 +281,11 @@ test vectors include both cases.
 
 This profile does not define an object signed with ML-DSA-87 alone. `createHybridPolicy`
 refuses a `mode` other than `hybrid`, including `pq-only` ({{policy}}).
+
+{{slh}} adds an optional third signature, made with SLH-DSA, to a
+checkpoint only. It replaces neither half, and it adds no signature
+to a receipt or to a record of {{records}}. Its keys are a policy role
+of their own, with 1 to 32 pins ({{slh-policy}}).
 
 Each role of a policy lists 1 to 32 pairs ({{policy}}). An issuer can
 add a new pair before it stops signing with an old one, and objects
@@ -502,8 +522,9 @@ imported. When both have passed, a bad runtime is
 # Policy {#policy}
 
 `createHybridPolicy` takes one object. `mode`, `issuerId`,
-`receiptPairs`, and `checkpointPairs` MUST be own properties. Any
-other own enumerable string key is `hybrid-policy-invalid` with
+`receiptPairs`, and `checkpointPairs` MUST be own properties.
+`checkpointSlh` MAY be an own enumerable property ({{slh-policy}}).
+Any other own enumerable string key is `hybrid-policy-invalid` with
 detail `config-shape`. A non-enumerable key or a symbol key is not
 that check.
 
@@ -527,6 +548,9 @@ thrown.
    `runtime`. No pin is imported.
 4. After that probe, a native key whose type is not the expected
    algorithm is `hybrid-pin-invalid` with detail `spki-type`.
+
+With `checkpointSlh`, its checks are added after steps 2, 3, and 4
+({{slh-policy}}).
 
 Each role is an array of 1 to 32 entries. Each index MUST be an own
 property. A pin entry passes the member check when `Object.keys`
@@ -557,7 +581,8 @@ copied into the audit report.
 
 # Bounds {#bounds}
 
-Each hex envelope, classic or PQ, is at most 131072. TypeScript
+Each hex envelope, classic or PQ, is at most 131072, and so is
+`slhCoseHex` ({{slh-refusals}}). TypeScript
 measures that length in UTF-16 code units. The Go runner measures it
 in bytes. A valid ASCII hex string meets the same limit in both. On a
 string that is not ASCII, the first refusal and its detail can
@@ -567,8 +592,11 @@ of an ASCII encoding.
 
 CBOR input is at most 65536 bytes. Nesting deeper than 16 levels is
 refused. An array or a map of more than 4096 entries is refused. A
-text or byte string of more than 16384 bytes is refused. Both
-decoders also refuse a non-deterministic encoding, a duplicate map
+text or byte string of more than 16384 bytes is refused, with one
+exception: the signature of the SLH-DSA checkpoint object, 29792
+octets, is bounded only by the 65536-byte input limit
+({{slh-refusals}}), and that object's protected header and payload
+keep the 16384-byte limit. Both decoders also refuse a non-deterministic encoding, a duplicate map
 key, a truncated item, trailing bytes, a tag, a floating-point value,
 an indefinite length, ill-formed UTF-8, and an integer outside
 -(2^53-1) through 2^53-1. The detail name is the decoder's name. When
@@ -578,7 +606,7 @@ detail `claims` instead of that name.
 Public pin text is at most 4096, in UTF-16 code units in TypeScript
 and in bytes in the Go runner, checked before base64 or PEM decode.
 Valid ASCII text meets the same limit in both. Ed25519 SPKI DER is 44
-octets. ML-DSA-87 SPKI DER is 2614
+octets. SLH-DSA SPKI DER is 82 octets ({{slh-alg}}). ML-DSA-87 SPKI DER is 2614
 octets. The ML-DSA-87 algorithm identifier is OID
 2.16.840.1.101.3.4.3.19, parameters are absent, and the bit string's
 unused-bits octet is zero. The check is the whole canonical prefix and
@@ -595,7 +623,7 @@ Base64 is canonical when decoding it and encoding it again yields the
 same text.
 
 Private ML-DSA-87 PEM text is at most 512 characters, checked before
-import.
+import. So is private SLH-DSA PEM text ({{slh-signing}}).
 
 `issuerId` is a string of 1 to 256 UTF-16 code units. It MUST be
 well-formed UTF-16. A high surrogate that is not followed by a low
@@ -692,7 +720,13 @@ In the TypeScript implementation, verification and signing each run
 one capability probe per loaded instance of the module. The result is
 cached, whether it succeeded or failed, and a later call through that
 instance does not probe again. The Go runner does not probe; it
-verifies the signatures directly.
+verifies the signatures directly. The SLH-DSA verification probe of
+{{slh-policy}} runs for a configuration with `checkpointSlh`, once for
+each parameter set that its pins name, and when an SLH-DSA signature
+is made ({{slh-signing}}), for the signer's parameter set. Its result
+is cached for each parameter set, whether it succeeded or failed, so
+verification and signing in one loaded instance run it at most once
+for a parameter set.
 
 The verification probe uses the ML-DSA-87 public key, message, and
 signature compiled into the implementation. It does not read a fixture
@@ -758,7 +792,10 @@ the classic `coseHex` nested inside a wrapper. It does not cover the
 witness receipt's own COSE. Crossing the budget throws
 `audit-too-large` on the `hybrid-hex` axis before a decode. The data
 walk of {{presented}} throws on `hybrid-depth`, `hybrid-objects`, or
-`hybrid-array-length` before the evidence is judged.
+`hybrid-array-length` before the evidence is judged. Under a policy
+with `checkpointSlh`, a list of more than 256 SLH-DSA objects throws
+`audit-too-large` on the `checkpointSlh` axis, and the budget also
+covers each `slhCoseHex` ({{slh-audit}}).
 
 The PQ layer judges only the PQ half of each object: the wrapper,
 algorithm -50, the `cedulon-pair` header bound to the classic COSE
@@ -806,7 +843,9 @@ hybrid refusal sets `guarantee` to conditional, including
 | pq-unsupported-runtime | audit fails; guarantee conditional | This process cannot verify ML-DSA-87. The evidence is not read |
 
 These four codes follow the codes of {{CEDULON-CORE}} in the finding
-list.
+list. The SLH-DSA checkpoint signature uses them and
+`issuer-key-mismatch`, with details that start with `slh-`, and adds
+no code ({{slh-audit}}).
 
 A PQ half that names no configured pair is `issuer-key-mismatch`,
 which is a code of {{CEDULON-CORE}}. The object is left out, and that
@@ -1264,7 +1303,8 @@ out). `classic-signature-bad`, `hybrid-policy-invalid`, and
 `pq-suite-mismatch` with the same detail. A record type whose member
 is absent, without `strict`, goes to the classic audit as presented.
 When `records` is given, the hex members of these records count toward
-the hex budget of {{audit}}.
+the hex budget of {{audit}}. `auditHybrid` also reads the SLH-DSA
+members of {{slh-audit}} under a policy with `checkpointSlh`.
 
 # Hybrid Holder Key {#holder}
 
@@ -1407,6 +1447,503 @@ labels MUST be refused with `pq-suite-mismatch` and detail
 `holder-key`. The verifier decides by the labels the signed credential
 carries, not by a time the issuer writes.
 
+# Optional SLH-DSA Checkpoint Signature {#slh}
+
+This section specifies an optional third signature on a hybrid
+checkpoint, made with SLH-DSA-SHA2-256s or SLH-DSA-SHAKE-256s
+{{FIPS205}}. It is implemented in the integration tree of the
+companion repository, after Cedulon 0.24.0. No published Cedulon
+release implements it, and 0.24.0 does not.
+
+The signature helps only a verifier whose own policy configures it
+({{slh-policy}}). The policy and the SLH-DSA key come from the
+verifier's configuration, never from the presented object. The
+signature is carried in a separate object, presented beside the hybrid
+checkpoint. The hybrid checkpoint of {{wire}} does not change: its
+wrapper has no new member, its two halves are the bytes {{wire}}
+defines, and `checkpointHash` and the chain links do not change. A
+verifier that does not implement this section verifies the hybrid
+checkpoint as before. This section adds no third signature to a
+receipt or to a record of {{records}}.
+
+## The object {#slh-object}
+
+The object is `CheckpointSlhSignature`, a JSON object with exactly two
+members, `{ "slh": 1, "slhCoseHex": "<hex>" }`. `slh` is the number 1.
+`slhCoseHex` is the lowercase hex of the SLH-DSA COSE_Sign1 of
+{{slh-binding}}.
+
+Each member is read once from its own descriptor. A value that is not
+an object, including null, an accessor, which is not called, a symbol
+key, a non-enumerable own key, a key other than `slh` and
+`slhCoseHex`, a name of these two that answers only through the
+prototype chain, and an object without an own `slh` are
+`pq-suite-mismatch` with detail `slh-members`. An `slh` other than 1
+is `pq-suite-mismatch` with detail `slh-version`. An `slhCoseHex` that
+is absent, undefined, or the empty string is `pq-signature-missing`
+with detail `slh-absent`. An `slhCoseHex` that is not a string is
+`pq-signature-bad` with detail `slh-hex-type`.
+
+The object has no member that names its checkpoint. It names the
+checkpoint only through the signed digest in `cedulon-slh-pair`, so a
+presented field that no signature covers never selects the checkpoint.
+
+## The signature and its binding {#slh-binding}
+
+The SLH-DSA signature is an untagged COSE_Sign1: a CBOR array of four,
+with no tag, as the PQ half of {{pq-half}} is. The unprotected header
+MUST be an empty map. The payload MUST be the same bytes as the
+classic payload of the checkpoint, which the ML-DSA-87 half also
+carries. The protected header carries:
+
+* label 1 (`alg`): -65537 for SLH-DSA-SHA2-256s or -65538 for
+  SLH-DSA-SHAKE-256s ({{slh-alg}});
+* label 3 (content type): `application/cedulon-checkpoint+cbor`;
+* label 4 (`kid`): the leading 8 octets of SHA-256 of the SLH-DSA
+  key's canonical SubjectPublicKeyInfo DER, the rule of the other two
+  halves ({{pq-half}});
+* the text label `cedulon-slh-pair`.
+
+A protected `crit` (label 2) is accepted under the rule of
+{{pq-half}}. `cedulon-slh-pair` is not an integer label and cannot
+appear in `crit`. Any other protected label is refused. The value of
+`cedulon-slh-pair` MUST be a CBOR array of three items: the integer 1,
+an array of the integer -19 and the value of label 1, in that order,
+and a byte string of 48 octets. That byte string MUST be SHA-384 of
+the entire presented classic COSE_Sign1 of the checkpoint, signature
+included. These are the original classic bytes, not a re-encoding,
+and not the wrapper, the PQ half, or the object.
+
+The signature is pure SLH-DSA {{FIPS205}} over the COSE
+`Sig_structure` {{RFC9052}}. The external additional authenticated
+data is empty, and the SLH-DSA context string is empty. A signature
+produced under any other context does not verify. HashSLH-DSA is not
+this signature. The signature value is 29792 octets for both
+parameter sets.
+
+The verifier checks the object only after the hybrid checkpoint has
+passed under the policy's pair. All three signatures are then over one
+payload, and both bound signatures name the same classic bytes.
+
+The binding by SHA-384 of the exact classic COSE bytes is deliberate.
+The classic bytes are the checkpoint's identity: `checkpointHash` and
+the chain links are computed from them. The same classic checkpoint
+may be presented with different valid ML-DSA-87 signatures, because
+ML-DSA-87 signing can be hedged ({{v1}}), and an object bound to one
+PQ half would be refused beside another. The binding gives no
+uniqueness of time or of presentation: it does not show when the
+SLH-DSA signature was made, and it does not make one object the only
+valid object for its checkpoint.
+
+## Algorithms and keys {#slh-alg}
+
+| Parameter set | COSE `alg` | SPKI algorithm OID | SPKI DER | Public key | Signature |
+|---|---|---|---|---|---|
+| SLH-DSA-SHA2-256s | -65537 | 2.16.840.1.101.3.4.3.24 | 82 octets | 64 octets | 29792 octets |
+| SLH-DSA-SHAKE-256s | -65538 | 2.16.840.1.101.3.4.3.30 | 82 octets | 64 octets | 29792 octets |
+
+-65537 and -65538 are in the private-use range of the COSE Algorithms
+registry, the integers less than -65536 (Section 10.2 of {{RFC9053}}).
+They are the values of
+{{I-D.dogru-cose-slh-dsa-256s}}, which asks for the registration of
+these two algorithms; until then they are private-use values.
+{{slh-migration}} states the rule for assigned values.
+
+The key is an AKP COSE_Key (kty 7), as for ML-DSA in {{RFC9964}},
+with `alg` and `pub` (label -1). `pub` is 64 octets: PK.seed followed
+by PK.root. A policy pins the canonical SubjectPublicKeyInfo: the
+18-octet prefix of its parameter set, with the algorithm OID above,
+absent parameters, and zero unused bits, followed by the 64 octets of
+`pub`. The check is the whole canonical prefix and the whole length,
+as for ML-DSA-87 ({{bounds}}). A pin is a `PUBLIC KEY` PEM or
+canonical padded base64 within the pin bounds of {{bounds}}. The pin
+files of {{slh-vectors}} carry both forms, and their AKP `pub` MUST
+equal the last 64 octets of their SPKI.
+
+## Migration to assigned values {#slh-migration}
+
+The rule keeps the private-use values accepted:
+
+1. Until IANA assigns values to these two algorithms, a signer writes
+   -65537 or -65538, and a verifier accepts exactly these two values.
+2. A verifier that accepts an assigned value for a parameter set also
+   accepts that parameter set's private-use value. A checkpoint stays
+   evidence for years, and its issuer may no longer be able to sign it
+   again.
+3. The `alg` inside `cedulon-slh-pair` MUST equal label 1. An object
+   that names an assigned value in one and a private-use value in the
+   other is `pq-suite-mismatch` with detail `slh-pair-value`.
+4. The pin and the `kid` do not change, because the SPKI names the
+   parameter set by its NIST object identifier, not by a COSE value.
+
+## Refusals of the object {#slh-refusals}
+
+These checks run after the nine checks of {{evidence-checks}}, in this
+order. A failure returns at its step. Every detail of the object
+starts with `slh-`, so a result names the object even though
+`verifyHybridCheckpoint` returns a code and a detail only. This order
+and these details are the TypeScript verifier.
+
+| Step | Check | Code | Detail |
+|---|---|---|---|
+| S1 | not an object with exactly the members of {{slh-object}}, or no own `slh` | `pq-suite-mismatch` | `slh-members` |
+| S1 | an `slh` other than 1 | `pq-suite-mismatch` | `slh-version` |
+| S1 | `slhCoseHex` absent, undefined, or the empty string | `pq-signature-missing` | `slh-absent` |
+| S1 | `slhCoseHex` not a string | `pq-signature-bad` | `slh-hex-type` |
+| S2 | `slhCoseHex` longer than 131072 UTF-16 code units, before any scan | `pq-signature-bad` | `slh-hex-too-long` |
+| S3 | an odd length, then text that lowercasing changes, then a character that is not a hex digit | `pq-signature-bad` | `slh-hex-odd`, `slh-hex-not-lowercase`, `slh-hex-not-hex` |
+| S4 | COSE decode, including the empty unprotected map | `pq-signature-bad` | `slh-cbor-too-large`, `slh-cbor-too-deep`, `slh-cbor-eof`, `slh-cbor-trailing`, `slh-cbor-duplicate-key`, `slh-cbor-non-deterministic`, `slh-cbor-invalid-text`, `slh-cbor-unsupported`, `slh-cbor-indefinite`, `slh-cbor-not-array`, `slh-cose-sign1-length`, `slh-cose-sign1-types`, `slh-cose-sign1-unprotected`, `slh-cose-protected-header` |
+| S5 | the profile: a protected label other than 1, 2, 3, 4, and `cedulon-slh-pair`, then a missing `cedulon-slh-pair`, then `alg`, the content type, payload equality, the binding's shape, and its digest | `pq-suite-mismatch` | `slh-protected-label`, `slh-pair-missing`, `slh-alg`, `slh-content-type`, `slh-payload`, `slh-pair-value`, `slh-pair-digest` |
+| S6 | no pinned SLH-DSA key has this `kid` | `issuer-key-mismatch` | `slh-kid` |
+| S7 | the pinned key's parameter set is not the one `alg` names | `pq-suite-mismatch` | `slh-key-alg` |
+| S8 | a signature whose length is not 29792 octets | `pq-signature-bad` | `slh-signature-length` |
+| S9 | the SLH-DSA verification fails or throws | `pq-signature-bad` | `slh-verify` |
+
+At S3 the text is first compared with its lowercase form: any text
+that lowercasing changes is `slh-hex-not-lowercase`, an uppercase hex
+digit, an uppercase letter that is not a hex digit, as in `G0`, and an
+uppercase letter outside ASCII alike. Only lowercase text reaches the
+check for a character that is not a hex digit, `slh-hex-not-hex`.
+
+At S4 the detail is `slh-` followed by the name the COSE decoder gives
+the object's octets ({{bounds}}), and only the fourteen names of the
+table occur. A protected header that is not a map is
+`slh-cose-protected-header`. S4 does not decode the payload, so the
+decoder's `cbor-not-map` is not among them, and the decoder's hex
+names are not either: S2 and S3 decide the hex before S4. The
+signature is longer than the 16384-byte string limit of {{bounds}}, so
+at S4 only the 65536-byte CBOR input limit bounds it, and S8 decides
+its length. The protected header and the payload keep the string
+limit.
+
+At S5, `alg` is -65537 or -65538, the content type is
+`application/cedulon-checkpoint+cbor`, the payload equals the classic
+payload, the binding is the array `[1, [-19, alg], digest]` with
+`alg` equal to label 1 and a 48-octet `digest`, and that digest is
+SHA-384 of the classic bytes.
+At S7, -65537 names SLH-DSA-SHA2-256s and -65538 names
+SLH-DSA-SHAKE-256s. A throw that no step catches is `pq-signature-bad`
+with detail `slh-verify`.
+
+## Policy {#slh-policy}
+
+`HybridPolicyConfig` ({{policy}}) has an optional member
+`checkpointSlh`, of the type `{ pins: HybridSlhPin[], required?: true }`
+with `HybridSlhPin` being `{ slhDsaSpki: string }`. `createHybridPolicy`
+reads it only when it is an own enumerable string key of the
+configuration. Without it, the steps of {{policy}} run as before, with
+the same members, the same reads, the same probe, and the same imports.
+With it, these checks are added, and a failure returns at its step:
+
+1. After both pair roles and the kid check across them (step 2 of
+   {{policy}}), `checkpointSlh` is read once from its own descriptor.
+   It MUST be a data property whose value is an object with the
+   prototype `Object.prototype` or null, an own data member `pins`,
+   optionally an own data member `required`, and no other member.
+   Anything else, including an accessor, which is not called, is
+   `hybrid-policy-invalid` with detail `slh-config`. A `required` that
+   is not the literal `true` is `hybrid-policy-invalid` with detail
+   `slh-required`.
+2. A `pins` that is not an array is `hybrid-policy-invalid` with
+   detail `slh-config`. An array of other than 1 to 32 entries is
+   `hybrid-pin-invalid` with detail `slh-pin-count`, before any entry
+   is read. Each index MUST be an own data property, and each entry
+   MUST have exactly one own member, `slhDsaSpki`; otherwise the
+   detail is `slh-pin-members`. A value that is not a string, or not
+   the canonical SPKI of one of the two parameter sets within the pin
+   bounds, including an Ed25519 or ML-DSA-87 SPKI, is `slh-spki`. Two
+   different SLH-DSA DERs with the same `kid` are `slh-kid-ambiguous`.
+   The same DER MAY repeat. These refusals are `hybrid-pin-invalid`.
+3. After the ML-DSA-87 verification probe (step 3 of {{policy}}), an
+   SLH-DSA verification probe runs for each parameter set that a pin
+   names. It verifies a key, a message, and a signature compiled into
+   the implementation, does not generate a key and does not sign, and
+   its result is cached for that parameter set. A failure is
+   `pq-unsupported-runtime` with detail `slh-runtime`, and no pin is
+   imported.
+4. After the pairs are imported, the SLH-DSA pins are imported. A
+   native key type other than the pin's parameter set is
+   `hybrid-pin-invalid` with detail `slh-spki-type`.
+
+| Step | Check | Code | Detail |
+|---|---|---|---|
+| 1 | `checkpointSlh` not a data property holding an object of the shape of step 1 | `hybrid-policy-invalid` | `slh-config` |
+| 1 | a `required` other than the literal `true` | `hybrid-policy-invalid` | `slh-required` |
+| 2 | a `pins` that is not an array | `hybrid-policy-invalid` | `slh-config` |
+| 2 | other than 1 to 32 entries, before any entry is read | `hybrid-pin-invalid` | `slh-pin-count` |
+| 2 | an index that is not an own data property, or an entry without exactly one own member `slhDsaSpki` | `hybrid-pin-invalid` | `slh-pin-members` |
+| 2 | a value that is not the canonical SPKI of a parameter set | `hybrid-pin-invalid` | `slh-spki` |
+| 2 | two different SLH-DSA DERs with the same `kid` | `hybrid-pin-invalid` | `slh-kid-ambiguous` |
+| 3 | the SLH-DSA verification probe fails | `pq-unsupported-runtime` | `slh-runtime` |
+| 4 | a native key type other than the pin's parameter set | `hybrid-pin-invalid` | `slh-spki-type` |
+
+The policy holds the SLH-DSA keys in its private pin map beside the
+pairs and does not expose them. The policy's Ed25519 keys for the
+classic audit do not change. The SLH-DSA keys are a role of their own:
+an SLH-DSA key never verifies an Ed25519 or ML-DSA-87 half, and a pair
+key never verifies an SLH-DSA object. On the audit entry these
+refusals are reported as {{policy}} states: `hybrid-pin-invalid` as
+`trust-key-unreadable`, `hybrid-policy-invalid` as
+`presented-object-malformed`, and `pq-unsupported-runtime` as that
+code. A verifier of Cedulon 0.24.0 refuses a configuration with
+`checkpointSlh` as `config-shape`, so a policy that requires the
+signature never runs silently on a verifier that cannot check it.
+
+| Policy | Object | `verifyHybridCheckpoint` | Audit |
+|---|---|---|---|
+| no `checkpointSlh` | any, or none | not read; the result of {{evidence-checks}} | not read; the report without this section |
+| `checkpointSlh`, not required | absent | `{ ok: true }` | no finding |
+| `checkpointSlh`, not required | valid | `{ ok: true }` | no finding |
+| `checkpointSlh`, not required | refused at S1 to S9 | that refusal | that finding on the object; the checkpoint stays accepted |
+| `checkpointSlh`, `required: true` | absent | `pq-signature-missing` / `slh-absent` | `slh-absent` on the checkpoint, which is refused |
+| `checkpointSlh`, `required: true` | valid | `{ ok: true }` | no finding |
+| `checkpointSlh`, `required: true` | refused at S1 to S9 | that refusal | that finding on the object, and `slh-absent` on the checkpoint, which is refused |
+
+A verifier without `checkpointSlh` cannot tell a valid object from an
+invalid one, so it does not read the object, and its result is the
+result without this section.
+
+## Verification {#slh-verification}
+
+`verifyHybridCheckpoint(evidence, policy, slh)` takes the object as an
+optional third argument. The checks of {{evidence-checks}} run first,
+and a failure returns there: a checkpoint without its PQ half is
+`pq-signature-missing` with detail `pq-absent` even beside a valid
+object. When they pass and the policy has no `checkpointSlh`, the
+result is `{ ok: true }`, and the third argument is not read. When the
+policy has `checkpointSlh`, an undefined third argument is an absent
+object: `pq-signature-missing` with detail `slh-absent` under a policy
+that requires the signature, and `{ ok: true }` otherwise. Any other
+value runs S1 to S9 against the classic bytes that the checks of
+{{evidence-checks}} accepted, whether or not the signature is
+required. Success is a result whose only member is `ok` with the value
+true. A caller that does not pass the third argument therefore fails
+closed under a policy that requires the signature.
+
+The requirement belongs to the policy, not to an option of each call,
+so every hybrid checkpoint path that takes the policy applies it:
+`verifyHybridCheckpoint`, `audit(input, policy)`, `auditHybrid`, and
+`auditWindowsHybrid`. One reading of the object and one set of
+refusals, in `@cedulon/cose` (`verifyCheckpointSlh` and
+`readCheckpointSlh`), serve all of them. `signHybridCheckpoint` builds
+its self-check policy without `checkpointSlh` and does not change.
+
+## Signing {#slh-signing}
+
+`signCheckpointSlh(checkpoint, slhSigner)` returns a
+`CheckpointSlhSignature` for a hybrid checkpoint. It opens the wrapper
+with the reads and refusals of the hybrid verifier's opener; a refused
+wrapper throws the detail of that refusal. It signs the classic
+payload under the protected header of {{slh-binding}}, with `alg`, the
+content type, `kid`, and `cedulon-slh-pair`, and no `crit`. It does
+not verify the pair, because no policy is given, and it does not
+change the hybrid checkpoint. It is a separate call from
+`signHybridCheckpoint`, whose result does not change, so an issuer can
+add the signature later, or in a worker, to a checkpoint already
+published.
+
+The signer is `{ alg, publicKeyPem, sign(bytes) }`, with `alg` -65537
+or -65538. The signing path requires `alg` to be one of these values
+and the public key to be the canonical SPKI of that parameter set, and
+throws `cose-key-type` otherwise. It runs the SLH-DSA verification
+probe of that parameter set (`pq-unsupported-runtime`), reads the
+classic payload with the checks of the PQ signer, and calls `sign`
+once with the `Sig_structure`. The result MUST be a `Uint8Array` of
+29792 octets. It is copied, then verified under the declared key. A
+throw from `sign`, another result, or a failed verification throws
+`slh-signer-failed`.
+
+`pemSlhSigner(privateKeyPem, publicKeyPem)` accepts only a `PRIVATE
+KEY` PEM of at most 512 characters, checked before import, whose DER
+is the 150-octet PKCS#8 of one parameter set. The public key MUST be
+the canonical SPKI of the same parameter set, the imported type MUST
+be that parameter set, and the SPKI derived from the private key MUST
+equal the supplied public key. A derived SPKI that differs is
+`cose-key-mismatch`; every other refusal is `cose-key-type`. The
+signer signs with the empty context. The TypeScript signer produces
+hedged signatures, so two signatures over the same bytes differ.
+
+## The audit {#slh-audit}
+
+These input members are read only under a policy with
+`checkpointSlh`, each as own data of the copy the audit already makes
+of the caller's members:
+
+* `checkpointSlh`, a list of objects for `checkpoints`, on the input
+  of `audit(input, policy)` and `auditHybrid`, and on each window of
+  `auditWindowsHybrid`;
+* `anchorCheckpointSlh`, one object for `anchorCheckpoint`, on the
+  input of each of the three entries.
+
+Without `checkpointSlh` these members are not read, and the report is
+the report without this section. The data walk of {{presented}} still
+checks them as it checks every member: an accessor is `not-data` and
+is not called. `strict` of {{records-audit}} does not change.
+
+With `checkpointSlh`, the length of each list is checked before the
+data walk inspects any element: more than 256 objects throws
+`audit-too-large` on the `checkpointSlh` axis. Over windows, the
+window count is checked first. A `checkpointSlh` that is neither
+absent nor a list is `presented-object-malformed` with detail
+`not-array`, with the identifier `checkpointSlh` or
+`windows[<k>].checkpointSlh`. Each `slhCoseHex` that is a string
+counts toward the hex budget of {{audit}}.
+
+The objects of a list are judged after the checkpoints of their input
+or window, and the anchor's object after the anchor:
+
+1. S1 to S4 read each object. Its `cedulon-slh-pair` digest selects,
+   by SHA-384 of their classic bytes, one of the checkpoints that the
+   PQ layer accepted in the same input or window; for the anchor's
+   object, the anchor. S5 then runs against that checkpoint's classic
+   bytes. An object whose digest names none of them, including the
+   anchor's object when there is no accepted anchor, runs the checks
+   of S5 that need no checkpoint and is then `pq-suite-mismatch` with
+   detail `slh-pair-digest`. That index is built only when objects are
+   presented or the signature is required.
+2. Two or more objects with different `slhCoseHex` that name the same
+   checkpoint are each `pq-suite-mismatch` with detail
+   `slh-duplicate`, and none of them is verified. Identical
+   `slhCoseHex` strings are one object: they are not `slh-duplicate`,
+   and the object is verified once. Each index where it appears keeps
+   its own result: an object that fails has its finding at every one
+   of those indexes, and a valid object that is repeated adds no
+   finding. The result therefore does not depend on the order of the
+   list.
+3. S6 to S9 run under the policy's SLH-DSA pins. Within one audit, the
+   verdict is kept by the policy object, the classic bytes, and
+   `slhCoseHex`, so an object is verified once in that audit.
+4. When the signature is required, each accepted checkpoint without an
+   accepted object is `pq-signature-missing` with detail `slh-absent`.
+   It is removed from the accepted checkpoints and is not passed to
+   the classic audit, and in `auditWindowsHybrid` the next window does
+   not anchor on it. An anchor without an accepted object is
+   `slh-absent` in the same way, and no window uses it.
+5. When the signature is required, the attached body of an inclusion
+   receipt, a hybrid checkpoint or a classic body that {{audit}} would
+   keep, is kept only when its classic bytes are those of a checkpoint
+   or an anchor that the audit accepted with its object. Otherwise it
+   is `pq-signature-missing` with detail `slh-absent`, and the body is
+   removed. When the signature is not required, an attached body is
+   judged as {{audit}} states.
+
+The PQ layer's acceptance of a checkpoint is provisional. A checkpoint
+is finally accepted only when the classic audit also accepts it, its
+ML-DSA-87 half has verified, and every signature the policy requires
+has verified. The SLH-DSA check runs on a checkpoint that the PQ layer
+accepted, and its result counts only when the classic audit also
+accepts that checkpoint: an accepted object never makes a checkpoint
+accepted by itself.
+
+When the signature is not required, a refused object leaves its
+checkpoint accepted, as a refused payee countersignature leaves its
+receipt ({{records-audit}}). The finding stays in the report, which is
+then not successful, and its guarantee is conditional, as for every
+other hybrid finding. The findings use the codes of {{audit}} and
+`issuer-key-mismatch`. This section adds no finding code, only
+details, so the finding-object code list and its version do not
+change.
+
+| Finding | Code | Detail | Identifier |
+|---|---|---|---|
+| an object refused at S1 to S9 | that refusal's code | that refusal's detail | `checkpointSlh[<j>]` |
+| an object whose digest names no accepted checkpoint | `pq-suite-mismatch` | `slh-pair-digest` | `checkpointSlh[<j>]` |
+| two or more different objects that name one checkpoint | `pq-suite-mismatch` | `slh-duplicate` | `checkpointSlh[<j>]` |
+| a checkpoint without an accepted object, when required | `pq-signature-missing` | `slh-absent` | `checkpoints[<i>]` |
+| the anchor's object refused | that refusal's code | that refusal's detail | `anchorCheckpointSlh` |
+| the anchor without an accepted object, when required | `pq-signature-missing` | `slh-absent` | `anchor` |
+| an attached body without one, when required | `pq-signature-missing` | `slh-absent` | `inclusionReceipts[<i>].checkpoint` |
+
+In `auditWindowsHybrid` the window is the object's window for an object
+refused at S1 to S9, for an object whose digest names no accepted
+checkpoint, and for two or more different objects that name one
+checkpoint. It is the checkpoint's window for a checkpoint without an
+accepted object, when required. It is none for the anchor's object
+refused, for the anchor without an accepted object when required, and
+for an attached body without one when required.
+
+The object findings follow the findings of the checkpoints of their
+input or window, in list order, and the `slh-absent` findings of
+those checkpoints follow, in checkpoint order. In a window, the
+extract findings come after them. The findings of the anchor's object
+come right after the anchor's own findings.
+
+## Test vectors {#slh-vectors}
+
+`interop/pq/v2/checkpoint-slh/` holds 14 files of the record
+`checkpoint-slh` in the format of {{v2}}. The reference function is
+`verifyHybridCheckpoint`, and `evidence` holds `checkpoint`, a hybrid
+checkpoint signed by the `issuer` pair, and, when an object is
+presented, `slh`. The caller's policy reference of {{v2}} has two more
+members for this record: `slhPins`, a list of SLH-DSA pin names that a
+verifier builds into `checkpointSlh.pins` in the listed order, each
+renamed to `slhDsaSpki`, and `slhRequired`, which is `true` when given
+and becomes `checkpointSlh.required`. Without `slhPins` the
+configuration has no `checkpointSlh`.
+
+| File | SLH-DSA pin | Object | Result |
+|---|---|---|---|
+| `positive-sha2.json` | `issuer-slh-sha2` | valid, -65537 | accepted |
+| `positive-shake.json` | `issuer-slh-shake` | valid, -65538 | accepted |
+| `absent.json` | `issuer-slh-sha2`, not required | none | accepted |
+| `unconfigured.json` | none | the object of `positive-sha2.json` with one signature octet changed | accepted: not read |
+| `neg-required-absent.json` | `issuer-slh-sha2`, `slhRequired` | none | `pq-signature-missing`, `slh-absent` |
+| `neg-signature-sha2.json` | `issuer-slh-sha2` | one signature octet changed | `pq-signature-bad`, `slh-verify` |
+| `neg-signature-shake.json` | `issuer-slh-shake` | one signature octet changed | `pq-signature-bad`, `slh-verify` |
+| `neg-wrong-key.json` | `issuer-slh-sha2` | signed by `other-slh-sha2` | `issuer-key-mismatch`, `slh-kid` |
+| `neg-key-alg.json` | `issuer-slh-sha2` | `alg` -65538 under the `kid` of the SHA2 key | `pq-suite-mismatch`, `slh-key-alg` |
+| `neg-pair-digest.json` | `issuer-slh-sha2` | bound to the classic bytes of another checkpoint with the same payload | `pq-suite-mismatch`, `slh-pair-digest` |
+| `neg-pair-value.json` | `issuer-slh-sha2` | `[-19, -65538]` in the binding, `alg` -65537 | `pq-suite-mismatch`, `slh-pair-value` |
+| `neg-payload.json` | `issuer-slh-sha2` | the payload of another checkpoint and the digest of this one | `pq-suite-mismatch`, `slh-payload` |
+| `neg-signature-length.json` | `issuer-slh-sha2` | 29791 signature octets | `pq-signature-bad`, `slh-signature-length` |
+| `neg-members.json` | `issuer-slh-sha2` | an extra member | `pq-suite-mismatch`, `slh-members` |
+
+Each SLH-DSA key is derived from three labels,
+`cedulon-pq-v2 <signer> <set> sk.seed`, `... sk.prf`, and
+`... pk.seed`, where `<set>` is `slh-dsa-sha2-256s` or
+`slh-dsa-shake-256s`, each hashed with SHA-256. The 96 octets are the
+seed of the OpenSSL command
+`openssl genpkey -algorithm SLH-DSA-SHA2-256s -pkeyopt hexseed:<hex>`
+(`SLH-DSA-SHAKE-256s` for the other set). The pins
+`pins/issuer-slh-sha2.json`, `pins/issuer-slh-shake.json`, and
+`pins/other-slh-sha2.json` each hold `slhDsaSpkiPem` and
+`akpCoseKeyHex`. `PROVENANCE.md` lists the labels and the SHA-256 of
+each SPKI DER. SLH-DSA signing in Node is hedged, so these files are
+written once by the TypeScript writer, which writes only a file that
+is absent. `SHA256SUMS` pins them, a regenerated tree is compared with
+them by verdict, and each `expected` is the TypeScript reference
+result.
+
+The Go standard library has no SLH-DSA. `verify -record
+checkpoint-slh` of `tools/pq-interop` checks, with the standard
+library only, the nine hybrid steps and, where the policy names
+`slhPins`, the absent and required outcomes and S1 to S8: the object's
+members, version, and hex; the COSE decode, the labels, `alg`, the
+content type, and payload equality; the shape of `cedulon-slh-pair`
+and its SHA-384 digest; the `kid` as SHA-256 of the SPKI DER, which it
+reads by its two fixed prefixes; the AKP `pub` against the last 64
+octets of the SPKI; the key's parameter set against `alg`; and the
+signature length. On `positive-sha2.json`, `positive-shake.json`,
+`neg-signature-sha2.json`, and `neg-signature-shake.json`, whose
+result depends on S9, it exits with status 3 and writes nothing on
+standard output: structure checked, SLH-DSA signature not checked. The
+ten other files give their `expected` result.
+
+`tools/pq-interop-slh`, module `cedulon.local/pq-interop-slh`, is a
+separate Go module that pins and vendors `github.com/cloudflare/circl`
+v1.6.5, so that it builds with `GOPROXY` set to `off` and
+`tools/pq-interop` keeps the standard library only. It builds the same
+runner from its source in the repository and adds S9: the
+`sign/slhdsa` verification of that library, pure SLH-DSA with the empty
+context string over the `Sig_structure`, under the pinned key, for
+both parameter sets. It decides all 14 files with status 0 or 1 and
+never exits 3. Under `CEDULON_REQUIRE_SLH=1` the standard-library
+runner may still return 3 on those four files, and the SLH-DSA
+module must decide them. Where `tools/pq-interop-slh` builds, the
+test runs it on every `checkpoint-slh` file: its own status 3 fails,
+and its result on the ten other files must equal the result of
+`tools/pq-interop`.
+
 # Test vectors {#vectors}
 
 ## The v1 vectors {#v1}
@@ -1449,9 +1986,10 @@ empty context on the positive vectors.
 `interop/pq/v1` stays as {{v1}} states. `interop/pq/v2` holds the
 vectors for the records of {{records}} and {{holder}}, for the erasure
 and disclosure records and the sealed disclosure of {{CEDULON-CORE}},
-and for dispute chains. `interop/pq/v2` holds 163 files in all:
+for dispute chains, and for the SLH-DSA checkpoint signature of
+{{slh}}. `interop/pq/v2` holds 184 files in all:
 `PROVENANCE.md`, `SHA256SUMS`, and the files of the directories below.
-`SHA256SUMS` lists the other 162 files, by relative path with `/`
+`SHA256SUMS` lists the other 183 files, by relative path with `/`
 separators, sorted, with LF line ends.
 
 Every key is derived from SHA-256 of a published label. No private key
@@ -1466,6 +2004,9 @@ recipient's ML-KEM-1024-P384 private seed, published so that a verifier
 can open them, and `cedulon-pq-v2 kem ephemeral seed`. The key pins are
 `pins/<signer>.json`, each a JSON object with exactly the strings
 `ed25519SpkiPem` and `mlDsa87SpkiPem`, the format of the `v1` pin files.
+The three SLH-DSA keys of `checkpoint-slh/` are derived from labels as
+well, and their pins hold `slhDsaSpkiPem` and `akpCoseKeyHex`
+({{slh-vectors}}).
 
 Each vector file is one JSON object with four members: `record`, the
 directory; `verify`, the reference function that decides the case;
@@ -1485,7 +2026,8 @@ A policy reference in `caller` is `{ issuerId, pins }`, with `pins` a
 list of signer names. A verifier builds `{ mode: "hybrid", issuerId,
 receiptPairs, checkpointPairs }` from it, with both roles holding the
 named pins in the listed order, each renamed to `ed25519Spki` and
-`mlDsa87Spki`. In `dispute` and `dispute-opening` files, `roots` holds
+`mlDsa87Spki`. In `checkpoint-slh` files the policy reference may also
+hold `slhPins` and `slhRequired` ({{slh-vectors}}). In `dispute` and `dispute-opening` files, `roots` holds
 policy references. In `disclosure-record` and `sealed` files, `roots`
 holds lists of signer names, read as their Ed25519 PEM text. A seed reference is a label, read as SHA-256 of
 its UTF-8 octets. Every other member is passed as parsed. The
@@ -1498,12 +2040,15 @@ The Go runner checks every file through the subcommand of its record.
 `dispute -case <file> -pins <dir>` writes the report.
 `sealed -case <file> -pins <dir>`
 gives the verdict, the code, and the plaintexts; the `receipts` list is
-compared in TypeScript only. Each count below was measured on the
+compared in TypeScript only. On four `checkpoint-slh` files, whose
+result depends on the SLH-DSA signature, the runner exits with status
+3, and `tools/pq-interop-slh` decides them ({{slh-vectors}}). Each count below was measured on the
 files committed with this revision.
 
 | Directory | Reference function | Go subcommand | Files |
 |---|---|---|---|
 | `blinded-holder/` | `verifyHybridHolderPresentation` | `verify -record blinded-holder` | 16 |
+| `checkpoint-slh/` | `verifyHybridCheckpoint` | `verify -record checkpoint-slh` | 14 |
 | `countersign/` | `verifyHybridCounterSignature` | `verify -record countersign` | 11 |
 | `decision-record/` | `verifyHybridDecisionRecord` | `verify -record decision-record` | 11 |
 | `disclosure-record/` | `verifyDisclosureRecord` | `verify -record disclosure-record` | 14 |
@@ -1513,12 +2058,13 @@ files committed with this revision.
 | `erasure-record/` | `verifyErasureRecord` | `verify -record erasure-record` | 12 |
 | `inclusion/` | `verifyHybridInclusionEnvelope` | `verify -record inclusion` | 11 |
 | `manifest/` | `verifyHybridManifest` | `verify -record manifest` | 11 |
-| `pins/` | none: the key pins | none | 11 |
+| `pins/` | none: the key pins | none | 14 |
 | `rail-extract/` | `verifyHybridRailExtract` | `verify -record rail-extract` | 13 |
 | `recipient-retention/` | `verifyHybridRecipientRetention` | `verify -record recipient-retention` | 11 |
-| `sealed/` | `openSealedDisclosure` | `sealed` | 8 |
+| `sealed/` | `openSealedDisclosure` | `sealed` | 12 |
 
-Each single-record directory holds `positive.json`, `node-positive.json`
+Each single-record directory other than `checkpoint-slh/` holds
+`positive.json`, `node-positive.json`
 (the positive record signed again by the TypeScript reference, with a
 hedged ML-DSA-87 signature), and the cases `neg-pq-absent.json`,
 `neg-pq-empty.json`, `neg-legacy.json`, `neg-pq-signature.json`,
@@ -1529,7 +2075,8 @@ half of another, both pinned), and `neg-claims.json` (presented claims
 with a member the signed payload lacks), plus the record's own cases.
 Each file's `expected` member defines its result. A `neg-` filename
 does not necessarily imply refusal. Each record section of {{records}}
-and {{holder}} states its files' results.
+and {{holder}} states its files' results, and {{slh-vectors}} states
+the files of `checkpoint-slh/` and their results.
 
 `dispute/` holds eight chains. In each, the issuer opens the dispute
 with a hybrid opening that names the payee and the recipient and signs
@@ -1632,6 +2179,45 @@ assurance. The refusal of a credential that carries both labels
 ({{holder-label}}) keeps one credential from naming two ML-DSA-87 keys
 to verifiers that read different labels.
 
+## SLH-DSA checkpoint signature {#sec-slh}
+
+The SLH-DSA signature of {{slh}} helps only a verifier whose own policy
+configures it. A verifier without `checkpointSlh` does not read the
+object, and the acceptance of a checkpoint rests on the pair. A
+verifier whose `checkpointSlh` does not require the signature reports
+a failing object and keeps the checkpoint, so its acceptance still
+rests on the pair. Only `required: true` makes acceptance depend on
+SLH-DSA: an attacker who can forge Ed25519 and ML-DSA-87 signatures
+under the pinned keys then still needs an SLH-DSA signature, under a
+pinned SLH-DSA key, over the same payload and bound to the same
+classic bytes. Under such a policy, a checkpoint presented without its
+object is `slh-absent`, as one presented without its PQ half is
+`pq-signature-missing`. The policy and the key come from the
+verifier's configuration. The object carries no key and no policy.
+
+The binding by SHA-384 of the exact classic COSE bytes is deliberate.
+The same classic checkpoint may be presented with different valid
+ML-DSA-87 signatures. The binding gives no uniqueness of time or of
+presentation. A time for the SLH-DSA signature, like a time for the
+other two, requires external evidence ({{scope}}).
+
+-65537 and -65538 are private-use values, which IANA does not assign,
+so neither can come to mean a registered algorithm. Another deployment
+may use the same values for other algorithms. The verifier therefore
+also requires the checkpoint content type (S5) and a pinned key of the
+parameter set the value names (S7), and the `alg` in
+`cedulon-slh-pair` must equal label 1.
+
+The signature is pure SLH-DSA with the empty context string. A
+signature made under another context, or a HashSLH-DSA signature, does
+not verify.
+
+An SLH-DSA signature is 29792 octets, so each `slhCoseHex` is more than
+59584 characters. The audit bounds each list of objects before any
+element is read, charges each `slhCoseHex` to the hex budget, verifies
+each object once per audit, and does not verify objects that are
+refused as `slh-duplicate`.
+
 ## Issuer identifier {#sec-issuer-id}
 
 `issuerId` is local policy metadata. A lone surrogate is refused so
@@ -1664,8 +2250,16 @@ to the assigned label.
 This document uses the COSE algorithm identifier -50, ML-DSA-87, registered by
 {{RFC9964}}.
 
-The header label `cedulon-pair` is a text label. This document does
-not register it in the COSE Header Parameters registry. The content
+This document requests no COSE algorithm registration. The
+SLH-DSA-SHA2-256s and SLH-DSA-SHAKE-256s registrations are requested
+in {{I-D.dogru-cose-slh-dsa-256s}}. Until then, {{slh}} uses -65537 and
+-65538, values of the private-use range of the COSE Algorithms
+registry (Section 10.2 of {{RFC9053}}), which IANA does not assign. {{slh-migration}} states the
+rule for assigned values.
+
+The header labels `cedulon-pair` and `cedulon-slh-pair` are text
+labels. This document does not register them in the COSE Header
+Parameters registry. The content
 types `application/cedulon-rail-extract+json` and
 `application/cedulon-effect-extract+json` of {{records}} are COSE
 content type values; this document does not register them.
@@ -1685,9 +2279,9 @@ Coverage:
 : The wrapper, both signatures, the policy, the file admission, the
   probes, the hybrid audit, every record of {{records}}, and the hybrid
   holder key of {{holder}} are implemented there. On this tree, with Go
-  go1.27.5 installed and `CEDULON_REQUIRE_PQ=1`, `npm run test:pq`
-  measured 2085 tests: 2085 passed, 0 failed, and
-  0 skipped. `interop/pq/v2` holds 163 files ({{v2}}), and the
+  go1.27.5 installed, `CEDULON_REQUIRE_PQ=1`, and
+  `CEDULON_REQUIRE_SLH=1`, `npm run test:pq` measured 2328 tests: 2328
+  passed, 0 failed, and 0 skipped. `interop/pq/v2` holds 184 files ({{v2}}), and the
   differential test checks each vector file in TypeScript and through
   the Go runner. The differential test in that command
   builds and runs the Go runner when Go 1.27 or later is installed, is
@@ -1697,8 +2291,17 @@ Coverage:
   signatures against one supplied key pair, and it does not apply a
   multi-role policy, rotation, an anchor, or a witness audit. For
   `interop/pq/v2` it checks each record, dispute chain, and sealed case
-  against the pins the file names. No independent implementation is
-  known.
+  against the pins the file names. For `checkpoint-slh` it checks every
+  step but the SLH-DSA signature, and the separate module
+  `tools/pq-interop-slh` checks that signature with
+  `github.com/cloudflare/circl` v1.6.5 ({{slh-vectors}}). No
+  independent implementation is known.
+
+SLH-DSA checkpoint signature:
+: {{slh}} is implemented in the integration tree of the companion
+  repository, after Cedulon 0.24.0. It is not in a published Cedulon
+  release: 0.24.0, the latest published release, refuses a policy
+  configuration with `checkpointSlh` as `config-shape`.
 
 Holder claim label:
 : The implementation reads claim -71101 only. No label has been
@@ -1733,6 +2336,16 @@ Holder claim label:
   `application/cedulon-rail-extract+json` and
   `application/cedulon-effect-extract+json`; this document does not
   register them.
+* {{slh}} is new. It specifies the optional SLH-DSA checkpoint
+  signature: the `CheckpointSlhSignature` object, the protected label
+  `cedulon-slh-pair` with SHA-384 of the exact classic COSE bytes, the
+  private-use algorithms -65537 and -65538, the refusals S1 to S9,
+  `checkpointSlh` in the hybrid policy, the third argument of
+  `verifyHybridCheckpoint`, the audit's handling, the migration rule,
+  and the `interop/pq/v2/checkpoint-slh` vectors with their Go checks.
+  It is in the integration tree, not in a published Cedulon release.
+  {{FIPS205}} and {{I-D.dogru-cose-slh-dsa-256s}} are added.
+* {{v2}} names the Go subcommand of `checkpoint-slh/`.
 * The implementation-status counts are measured on this tree.
 
 # Changes from -00

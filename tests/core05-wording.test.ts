@@ -320,33 +320,33 @@ describe("CBOR and JSON encodings are named apart", () => {
 
 describe("the published-package sentence follows the workspace", () => {
   const packages = workspacePackages(root);
-  // STATUS as it reads while 0.24.0 is prepared, and as it would read after
+  // STATUS as it reads while 0.25.0 is prepared, and as it would read after
   // that version is published. The RED cases about a premature "published"
   // claim are about the first state, so they read this text rather than the
-  // live file, which moves on publish. 0.23.0 is ten: that is what npm
+  // live file, which moves on publish. 0.24.0 is ten: that is what npm
   // serves today. This release prepares ten as well.
   const preReleaseStatus = [
-    "`0.24.0` is prepared in this tree and is not a published npm release; the tag",
+    "`0.25.0` is prepared in this tree and is not a published npm release; the tag",
     "publishes it, and this paragraph is brought up to what was published once the",
     "registry answers.",
     "",
-    "`0.23.0` is published on npm across all ten packages, each with a SLSA v1",
+    "`0.24.0` is published on npm across all ten packages, each with a SLSA v1",
     "provenance attestation and reporting `gitHead` `53ccc08`, and it is what an",
     "installed package now answers.",
     "",
-    "Ten packages are published on npm at `0.23.0`, so the server runs without a",
+    "Ten packages are published on npm at `0.24.0`, so the server runs without a",
     "clone: `npx -y @cedulon/mcp-server`.",
   ].join("\n");
   const postReleaseStatus = [
-    "`0.24.0` is published on npm across all ten packages, each with a SLSA v1",
+    "`0.25.0` is published on npm across all ten packages, each with a SLSA v1",
     "provenance attestation and reporting `gitHead` `b0ef2d8`, and it is what an",
     "installed package now answers.",
     "",
-    "`0.23.0` is published on npm across all ten packages, each with a SLSA v1",
+    "`0.24.0` is published on npm across all ten packages, each with a SLSA v1",
     "provenance attestation and reporting `gitHead` `53ccc08`, and it is what an",
-    "installed package answered until 0.24.0. It comes out of a line-by-line review.",
+    "installed package answered until 0.25.0. It comes out of a line-by-line review.",
     "",
-    "Ten packages are published on npm at `0.24.0`, so the server runs without a",
+    "Ten packages are published on npm at `0.25.0`, so the server runs without a",
     "clone: `npx -y @cedulon/mcp-server`.",
   ].join("\n");
 
@@ -367,13 +367,13 @@ describe("the published-package sentence follows the workspace", () => {
     // revision's additions are in no published version yet.
     const early = swap(
       core,
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.",
-      "and the ten workspace packages are published at 0.24.0 as this revision is written.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
+      "and the ten workspace packages are published at 0.25.0 as this revision is written.",
     );
     assert.match(early, /in no published version yet/);
     const failures = publishedPackagesFailures(early, packages);
     assert.ok(
-      failures.some((f) => /published at 0\.24\.0/.test(f) && /in no published version yet/.test(f)),
+      failures.some((f) => /published at 0\.25\.0/.test(f) && /in no published version yet/.test(f)),
       failures.join(" | "),
     );
     assert.equal(
@@ -386,40 +386,40 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: published at a version STATUS does not name is refused without the exact not-yet sentence", () => {
     const early = swap(
       core,
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.",
-      "and the ten workspace packages are published at 0.24.0 as this revision is written.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
+      "and the ten workspace packages are published at 0.25.0 as this revision is written.",
     );
     const status = preReleaseStatus;
     const paraphrased = early.replace("in no published version yet", "in no published release yet");
     assert.doesNotMatch(paraphrased, /in no published version yet/);
     const paraphrasedFailures = publishedPackagesFailures(paraphrased, packages, status);
     assert.ok(
-      paraphrasedFailures.some((f) => /published at 0\.24\.0/.test(f) && /published on npm at 0\.23\.0/.test(f)),
+      paraphrasedFailures.some((f) => /published at 0\.25\.0/.test(f) && /published on npm at 0\.24\.0/.test(f)),
       paraphrasedFailures.join(" | "),
     );
     const deleted = early.replace(" and in no published version yet", "");
     assert.doesNotMatch(deleted, /in no published version yet/);
     const deletedFailures = publishedPackagesFailures(deleted, packages, status);
     assert.ok(
-      deletedFailures.some((f) => /published at 0\.24\.0/.test(f) && /published on npm at 0\.23\.0/.test(f)),
+      deletedFailures.some((f) => /published at 0\.25\.0/.test(f) && /published on npm at 0\.24\.0/.test(f)),
       deletedFailures.join(" | "),
     );
   });
 
   it("RED: npm serving the prepared version is refused while the draft says that version is not published", () => {
-    const drifted = swap(core, "npm serves those ten at 0.23.0.", "npm serves those ten at 0.24.0.");
+    const drifted = swap(core, "npm serves those ten at 0.24.0.", "npm serves those ten at 0.25.0.");
     const failures = publishedPackagesFailures(drifted, packages);
     assert.ok(
-      failures.some((f) => /npm serves 0\.24\.0/.test(f) && /not a published npm release/.test(f)),
+      failures.some((f) => /npm serves 0\.25\.0/.test(f) && /not a published npm release/.test(f)),
       failures.join(" | "),
     );
   });
 
   it("RED: the count npm serves is the count STATUS records for that version", () => {
-    const drifted = swap(core, "npm serves those ten at 0.23.0.", "npm serves those nine at 0.23.0.");
+    const drifted = swap(core, "npm serves those ten at 0.24.0.", "npm serves those nine at 0.24.0.");
     const failures = publishedPackagesFailures(drifted, packages, readFileSync(join(root, "docs", "STATUS.md"), "utf8"));
     assert.ok(
-      failures.some((f) => /npm serves those nine at 0\.23\.0/.test(f) && /across all ten packages/.test(f)),
+      failures.some((f) => /npm serves those nine at 0\.24\.0/.test(f) && /across all ten packages/.test(f)),
       failures.join(" | "),
     );
   });
@@ -427,12 +427,12 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: the npm count in the Implementation Status paragraph is checked, not only the first one in the document", () => {
     const drifted = swap(
       core,
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.",
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those nine at 0.23.0.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those nine at 0.24.0.",
     );
     const failures = publishedPackagesFailures(drifted, packages, readFileSync(join(root, "docs", "STATUS.md"), "utf8"));
     assert.ok(
-      failures.some((f) => /npm serves those nine at 0\.23\.0/.test(f) && /across all ten packages/.test(f)),
+      failures.some((f) => /npm serves those nine at 0\.24\.0/.test(f) && /across all ten packages/.test(f)),
       failures.join(" | "),
     );
   });
@@ -441,31 +441,31 @@ describe("the published-package sentence follows the workspace", () => {
     const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
     const unrecorded = swap(
       core,
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.",
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.21.9.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.21.9.",
     );
     assert.ok(
       publishedPackagesFailures(unrecorded, packages, status).some((f) => /STATUS records no publish of 0\.21\.9/.test(f)),
     );
     const prepared = swap(
       core,
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.",
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.25.0.",
     );
     assert.ok(
-      publishedPackagesFailures(prepared, packages, status).some((f) => /npm serves 0\.24\.0 while also saying 0\.24\.0 is not a published/.test(f)),
+      publishedPackagesFailures(prepared, packages, status).some((f) => /npm serves 0\.25\.0 while also saying 0\.25\.0 is not a published/.test(f)),
     );
   });
 
   it("RED: the npm version after a prepared sentence is read whole and must be the one npm serves now", () => {
     const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
     const from =
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.";
-    const prerelease = swap(core, from, from.replace("ten at 0.23.0.", "ten at 0.23.0-rc.1."));
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.";
+    const prerelease = swap(core, from, from.replace("ten at 0.24.0.", "ten at 0.24.0-rc.1."));
     assert.ok(
-      publishedPackagesFailures(prerelease, packages, status).some((f) => /STATUS records no publish of 0\.23\.0-rc\.1/.test(f)),
+      publishedPackagesFailures(prerelease, packages, status).some((f) => /STATUS records no publish of 0\.24\.0-rc\.1/.test(f)),
     );
-    const older = swap(core, from, from.replace("ten at 0.23.0.", "nine at 0.22.1."));
+    const older = swap(core, from, from.replace("ten at 0.24.0.", "nine at 0.22.1."));
     assert.ok(
       publishedPackagesFailures(older, packages, status).some((f) => /npm serves 0\.22\.1; STATUS says published on npm at 0\.24\.0/.test(f)),
     );
@@ -474,12 +474,12 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: the npm clause after a prepared sentence is found with a comma or a capital, and its absence is refused", () => {
     const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
     const from =
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.";
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.";
     const comma = swap(core, from, from.replace("; npm serves those ten", ", npm serves those nine"));
-    assert.ok(publishedPackagesFailures(comma, packages, status).some((f) => /npm serves those nine at 0\.23\.0/.test(f)));
+    assert.ok(publishedPackagesFailures(comma, packages, status).some((f) => /npm serves those nine at 0\.24\.0/.test(f)));
     const capital = swap(core, from, from.replace("; npm serves those ten", "; Npm serves those nine"));
-    assert.ok(publishedPackagesFailures(capital, packages, status).some((f) => /serves those nine at 0\.23\.0/.test(f)));
-    const dropped = swap(core, from, from.replace("; npm serves those ten at 0.23.0.", "."));
+    assert.ok(publishedPackagesFailures(capital, packages, status).some((f) => /serves those nine at 0\.24\.0/.test(f)));
+    const dropped = swap(core, from, from.replace("; npm serves those ten at 0.24.0.", "."));
     assert.ok(
       publishedPackagesFailures(dropped, packages, status).some((f) => /without saying, in that sentence, the version npm serves/.test(f)),
     );
@@ -488,15 +488,15 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: a build or extra part after the npm version, and a prepared sentence in another form, are refused", () => {
     const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
     const from =
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.";
-    for (const odd of ["0.23.0+build.7.", "0.23.0.9."]) {
-      const drifted = swap(core, from, from.replace("0.23.0.", odd));
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.";
+    for (const odd of ["0.24.0+build.7.", "0.24.0.9."]) {
+      const drifted = swap(core, from, from.replace("0.24.0.", odd));
       assert.ok(
         publishedPackagesFailures(drifted, packages, status).some((f) => /without saying, in that sentence, the version npm serves/.test(f)),
         odd,
       );
     }
-    const other = swap(core, from, `${from} The nine workspace packages are prepared at 0.24.0 as this revision is written.`);
+    const other = swap(core, from, `${from} The nine workspace packages are prepared at 0.25.0 as this revision is written.`);
     assert.ok(
       publishedPackagesFailures(other, packages, status).some((f) => /in a form the gate does not check/.test(f)),
     );
@@ -505,8 +505,8 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: a clause that starts with the version, and one with emphasis, are still checked", () => {
     const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
     const from =
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.";
-    for (const extra of ["0.24.0 ships nine workspace packages.", "The nine **workspace** packages are prepared at 0.24.0."]) {
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.";
+    for (const extra of ["0.25.0 ships nine workspace packages.", "The nine **workspace** packages are prepared at 0.25.0."]) {
       const drifted = swap(core, from, `${from} ${extra}`);
       assert.ok(
         publishedPackagesFailures(drifted, packages, status).some((f) => /in a form the gate does not check/.test(f)),
@@ -518,8 +518,8 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: a rewritten sentence that counts the packages at this version is refused", () => {
     const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
     const from =
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.";
-    for (const extra of ["The workspace contains nine public packages for 0.24.0.", "Release 0.24.0 publishes 9 packages."]) {
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.";
+    for (const extra of ["The workspace contains nine public packages for 0.25.0.", "Release 0.25.0 publishes 9 packages."]) {
       const drifted = swap(core, from, `${from} ${extra}`);
       assert.ok(
         publishedPackagesFailures(drifted, packages, status).some((f) => /in a form the gate does not check/.test(f)),
@@ -533,18 +533,18 @@ describe("the published-package sentence follows the workspace", () => {
     const beside = swap(core, "sit beside those ten", "sit beside those nine");
     assert.ok(publishedPackagesFailures(beside, packages, status).some((f) => /sit beside those nine/.test(f)));
     const from =
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.";
-    const after = swap(core, from, `${from} The number of public packages remains at nine for 0.24.0.`);
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.";
+    const after = swap(core, from, `${from} The number of public packages remains at nine for 0.25.0.`);
     assert.ok(publishedPackagesFailures(after, packages, status).some((f) => /in a form the gate does not check/.test(f)));
   });
 
   it("RED: any number in a clause that names the packages at this version makes it a count the gate checks", () => {
     const status = readFileSync(join(root, "docs", "STATUS.md"), "utf8");
     const from =
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.";
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.";
     for (const extra of [
-      "Of the packages in this workspace, nine are public in 0.24.0.",
-      "The public package count for 0.24.0 remains at nine.",
+      "Of the packages in this workspace, nine are public in 0.25.0.",
+      "The public package count for 0.25.0 remains at nine.",
     ]) {
       const drifted = swap(core, from, `${from} ${extra}`);
       assert.ok(publishedPackagesFailures(drifted, packages, status).some((f) => /in a form the gate does not check/.test(f)), extra);
@@ -554,21 +554,21 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: the prepared count in the change log sentence is checked, not only the one in Implementation Status", () => {
     const drifted = swap(
       core,
-      "The ten workspace packages are prepared at 0.24.0",
-      "The nine workspace packages are prepared at 0.24.0",
+      "The ten workspace packages are prepared at 0.25.0",
+      "The nine workspace packages are prepared at 0.25.0",
     );
     const failures = publishedPackagesFailures(drifted, packages, readFileSync(join(root, "docs", "STATUS.md"), "utf8"));
     assert.ok(
-      failures.some((f) => /says nine workspace packages are prepared at 0\.24\.0/.test(f)),
+      failures.some((f) => /says nine workspace packages are prepared at 0\.25\.0/.test(f)),
       failures.join(" | "),
     );
   });
 
   it("RED: the version the draft says npm serves must be the one STATUS names, or after the publish the one STATUS says answered until then", () => {
-    const drifted = swap(core, "npm serves those ten at 0.23.0.", "npm serves those ten at 0.18.0.");
+    const drifted = swap(core, "npm serves those ten at 0.24.0.", "npm serves those ten at 0.18.0.");
     const failures = publishedPackagesFailures(drifted, packages, preReleaseStatus);
     assert.ok(
-      failures.some((f) => /npm serves 0\.18\.0/.test(f) && /published on npm at 0\.23\.0/.test(f)),
+      failures.some((f) => /npm serves 0\.18\.0/.test(f) && /published on npm at 0\.24\.0/.test(f)),
       failures.join(" | "),
     );
 
@@ -577,64 +577,64 @@ describe("the published-package sentence follows the workspace", () => {
     // installed package answered until then.
     const afterDrift = publishedPackagesFailures(drifted, packages, postReleaseStatus);
     assert.ok(
-      afterDrift.some((f) => /npm serves 0\.18\.0/.test(f) && /answered until 0\.24\.0/.test(f)),
+      afterDrift.some((f) => /npm serves 0\.18\.0/.test(f) && /answered until 0\.25\.0/.test(f)),
       afterDrift.join(" | "),
     );
-    const otherSuccessor = postReleaseStatus.replace("answered until 0.24.0.", "answered until 0.19.1.");
+    const otherSuccessor = postReleaseStatus.replace("answered until 0.25.0.", "answered until 0.19.1.");
     assert.notEqual(otherSuccessor, postReleaseStatus);
     const otherFailures = publishedPackagesFailures(core, packages, otherSuccessor);
     assert.ok(
-      otherFailures.some((f) => /npm serves 0\.23\.0/.test(f) && /answered until 0\.24\.0/.test(f)),
+      otherFailures.some((f) => /npm serves 0\.24\.0/.test(f) && /answered until 0\.25\.0/.test(f)),
       otherFailures.join(" | "),
     );
-    const longer = postReleaseStatus.replace("answered until 0.24.0.", "answered until 0.24.01.");
+    const longer = postReleaseStatus.replace("answered until 0.25.0.", "answered until 0.25.01.");
     assert.notEqual(longer, postReleaseStatus);
     assert.ok(
-      publishedPackagesFailures(core, packages, longer).some((f) => /answered until 0\.24\.0/.test(f)),
+      publishedPackagesFailures(core, packages, longer).some((f) => /answered until 0\.25\.0/.test(f)),
       "a longer version that starts with the prepared one was taken for it",
     );
-    const build = postReleaseStatus.replace("answered until 0.24.0.", "answered until 0.24.0+build.1.");
+    const build = postReleaseStatus.replace("answered until 0.25.0.", "answered until 0.25.0+build.1.");
     assert.notEqual(build, postReleaseStatus);
     assert.ok(
-      publishedPackagesFailures(core, packages, build).some((f) => /answered until 0\.24\.0/.test(f)),
+      publishedPackagesFailures(core, packages, build).some((f) => /answered until 0\.25\.0/.test(f)),
       "a version with build metadata was taken for the prepared one",
     );
     const mirror = postReleaseStatus.replace(
-      "`0.23.0` is published on npm across all ten packages",
-      "`0.23.0` is published on npm-mirror across all ten packages",
+      "`0.24.0` is published on npm across all ten packages",
+      "`0.24.0` is published on npm-mirror across all ten packages",
     );
     assert.notEqual(mirror, postReleaseStatus);
     assert.ok(
-      publishedPackagesFailures(core, packages, mirror).some((f) => /answered until 0\.24\.0/.test(f)),
+      publishedPackagesFailures(core, packages, mirror).some((f) => /answered until 0\.25\.0/.test(f)),
       "a paragraph that does not say npm was taken for the record",
     );
     const notOpening = postReleaseStatus.replace(
-      "`0.23.0` is published on npm across all ten packages",
-      "No longer true: `0.23.0` is published on npm across all ten packages",
+      "`0.24.0` is published on npm across all ten packages",
+      "No longer true: `0.24.0` is published on npm across all ten packages",
     );
     assert.notEqual(notOpening, postReleaseStatus);
     assert.ok(
-      publishedPackagesFailures(core, packages, notOpening).some((f) => /answered until 0\.24\.0/.test(f)),
+      publishedPackagesFailures(core, packages, notOpening).some((f) => /answered until 0\.25\.0/.test(f)),
       "a sentence that does not open its paragraph was taken for the record",
     );
     const heading = postReleaseStatus.replace(
-      "installed package answered until 0.24.0. It comes out of a line-by-line review.",
-      "installed package previously answered.\n# An installed package answered until 0.24.0.",
+      "installed package answered until 0.25.0. It comes out of a line-by-line review.",
+      "installed package previously answered.\n# An installed package answered until 0.25.0.",
     );
     assert.notEqual(heading, postReleaseStatus);
     assert.ok(
-      publishedPackagesFailures(core, packages, heading).some((f) => /answered until 0\.24\.0/.test(f)),
+      publishedPackagesFailures(core, packages, heading).some((f) => /answered until 0\.25\.0/.test(f)),
       "a line run into the paragraph after its sentence was taken for the record",
     );
     const split = postReleaseStatus.replace(
-      "installed package answered until 0.24.0. It comes out of a line-by-line review.",
-      "installed package answered.\n\nIt was what an installed package answered until 0.24.0.",
+      "installed package answered until 0.25.0. It comes out of a line-by-line review.",
+      "installed package answered.\n\nIt was what an installed package answered until 0.25.0.",
     );
     assert.notEqual(split, postReleaseStatus);
-    assert.match(split, /answered until 0\.24\.0/);
+    assert.match(split, /answered until 0\.25\.0/);
     const splitFailures = publishedPackagesFailures(core, packages, split);
     assert.ok(
-      splitFailures.some((f) => /npm serves 0\.23\.0/.test(f) && /answered until 0\.24\.0/.test(f)),
+      splitFailures.some((f) => /npm serves 0\.24\.0/.test(f) && /answered until 0\.25\.0/.test(f)),
       splitFailures.join(" | "),
     );
   });
@@ -656,7 +656,7 @@ describe("the published-package sentence follows the workspace", () => {
   it("RED: a sentence that names a version but no count is caught", () => {
     const drifted = swap(
       core,
-      "and the ten workspace packages are prepared at 0.24.0 as this revision is written and are not a published npm release; npm serves those ten at 0.23.0.",
+      "and the ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
       "and the workspace publishes 0.13.1 as this revision is written.",
     );
     assert.deepEqual(publishedPackagesFailures(drifted, packages), [

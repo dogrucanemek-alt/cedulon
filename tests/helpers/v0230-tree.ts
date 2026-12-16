@@ -20,7 +20,9 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 function run(command: string, args: string[], cwd: string, input?: Buffer): Buffer {
   const result = spawnSync(command, args, { cwd, input, maxBuffer: 1 << 30 });
   if (result.status !== 0) {
-    throw new Error(`${command} ${args.join(" ")} exited ${result.status}: ${String(result.stderr)}`);
+    // npm and tsc print their errors on stdout; keep the end of both streams.
+    const tail = (bytes: Buffer | null): string => String(bytes ?? "").slice(-4000);
+    throw new Error(`${command} ${args.join(" ")} exited ${result.status}: ${tail(result.stderr)}\n${tail(result.stdout)}`);
   }
   return result.stdout;
 }
@@ -40,10 +42,10 @@ function linkDirectory(target: string, path: string, links: string[]): void {
  * The tag's tree with its own `@cedulon/*` links and this tree's other
  * dependencies, built. Only directories are linked: the one file there, npm's
  * hidden lockfile `.package-lock.json`, describes this tree's install and the
- * build does not need it.
+ * build does not need it. `ref` names another commit to build the same way.
  */
-export function extractTag(dir: string, links: string[]): void {
-  const archive = run("git", ["archive", "--format=tar", TAG], root);
+export function extractTag(dir: string, links: string[], ref: string = TAG): void {
+  const archive = run("git", ["archive", "--format=tar", ref], root);
   run("tar", ["-x", "-f", "-", "-C", dir], dir, archive);
   const modules = join(dir, "node_modules");
   mkdirSync(join(modules, "@cedulon"), { recursive: true });
@@ -60,7 +62,7 @@ export function extractTag(dir: string, links: string[]): void {
     if (!name.startsWith("@cedulon/")) continue;
     linkDirectory(join(dir, "packages", pkg), join(modules, name), links);
   }
-  const npm = npmCli(`${TAG} build:packages`, "npm", ["run", "build:packages"]);
+  const npm = npmCli(`${ref} build:packages`, "npm", ["run", "build:packages"]);
   run(npm.command, npm.args, dir);
 }
 
