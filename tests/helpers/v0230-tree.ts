@@ -20,7 +20,9 @@ export const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 function run(command: string, args: string[], cwd: string, input?: Buffer): Buffer {
   const result = spawnSync(command, args, { cwd, input, maxBuffer: 1 << 30 });
   if (result.status !== 0) {
-    throw new Error(`${command} ${args.join(" ")} exited ${result.status}: ${String(result.stderr)}`);
+    // npm and tsc print their errors on stdout; keep the end of both streams.
+    const tail = (bytes: Buffer | null): string => String(bytes ?? "").slice(-4000);
+    throw new Error(`${command} ${args.join(" ")} exited ${result.status}: ${tail(result.stderr)}\n${tail(result.stdout)}`);
   }
   return result.stdout;
 }

@@ -187,7 +187,8 @@ function middle(md: string): string {
 }
 
 function slhSection(): string {
-  const section = headingSection(middle(readFileSync(PQ_HYBRID_02, "utf8")), 1, SLH_SECTION);
+  // spec/ is checked out with the platform's line endings; a Windows checkout has CRLF.
+  const section = headingSection(middle(readFileSync(PQ_HYBRID_02, "utf8").replace(/\r\n/g, "\n")), 1, SLH_SECTION);
   assert.ok(section, `no "# ${SLH_SECTION}" between --- middle and --- back`);
   return section;
 }
