@@ -297,7 +297,7 @@ describe("v2 vector file: four members", () => {
 });
 
 describe("v2 argument table", () => {
-  it("names all thirteen record types with their verify functions; all thirteen are bound and none is pending", () => {
+  it("names all fourteen record types with their verify functions; all fourteen are bound and none is pending", () => {
     assert.deepEqual(
       V2_ARGUMENTS.map((row) => [row.record, row.verify, row.form]),
       [
@@ -314,10 +314,11 @@ describe("v2 argument table", () => {
         ["blinded-holder", "verifyHybridHolderPresentation", "single"],
         ["dispute", "verifyDisputeHybrid", "report"],
         ["sealed", "openSealedDisclosure", "sealed"],
+        ["checkpoint-slh", "verifyHybridCheckpoint", "single"],
       ],
     );
     const bound = V2_ARGUMENTS.filter((row) => row.call !== "pending").map((row) => row.record);
-    assert.equal(bound.length, 13);
+    assert.equal(bound.length, 14);
     assert.deepEqual(bound, [
       "erasure-record",
       "disclosure-record",
@@ -332,6 +333,7 @@ describe("v2 argument table", () => {
       "blinded-holder",
       "dispute",
       "sealed",
+      "checkpoint-slh",
     ]);
     assert.deepEqual(V2_ARGUMENTS.filter((row) => row.call === "pending").map((row) => row.record), []);
   });
@@ -606,7 +608,9 @@ describe("v2 reproducibility", () => {
     assert.equal(reproClass("sealed/node-positive.json"), null);
     for (const rel of DISPUTE_VECTORS) assert.equal(reproClass(rel), "bytes", rel);
     assert.equal(reproClass("dispute/node-positive.json"), null);
-    assert.equal(REPRODUCIBILITY.length, 7);
+    assert.equal(reproClass("pins/issuer-slh-sha2.json"), "bytes");
+    assert.equal(reproClass("checkpoint-slh/positive-sha2.json"), "verdict");
+    assert.equal(REPRODUCIBILITY.length, 9);
     assert.equal(sealedByteGate("go1.27.0", "go1.27.0"), "bytes");
     assert.equal(sealedByteGate("go1.27.0", "go1.27.5"), "verdict");
     assert.equal(sealedByteGate("go1.27.0", null), "verdict");
@@ -760,9 +764,9 @@ describe("v2 reproducibility", () => {
 });
 
 describe("v2 pins", () => {
-  it("the eleven signer seeds give eleven distinct pairs, each the pin file of its signer", () => {
+  it("the eleven signer seeds give eleven distinct pairs, each the pin file of its signer, beside the three SLH-DSA pins", () => {
     if (!requirePositiveRuntime()) return;
-    assert.deepEqual(listTree(V2_PINS), V2_SIGNERS.map((s) => `${s}.json`).sort());
+    assert.deepEqual(listTree(V2_PINS), [...V2_SIGNERS, "issuer-slh-sha2", "issuer-slh-shake", "other-slh-sha2"].map((s) => `${s}.json`).sort());
     const ed = new Set<string>();
     const ml = new Set<string>();
     for (const signer of V2_SIGNERS) {
@@ -821,7 +825,7 @@ function byOctets(a: string, b: string): number {
 }
 
 describe("v2 single-record files", () => {
-  it("commits exactly the files the design note names: erasure 12, disclosure 14, opening 13, retention 11, rail extract 13, effect extract 11, manifest 11, decision record 11, inclusion 11, countersign 11, blinded holder 16", () => {
+  it("commits exactly the files the design note names: erasure 12, disclosure 14, opening 13, retention 11, rail extract 13, effect extract 11, manifest 11, decision record 11, inclusion 11, countersign 11, blinded holder 16, checkpoint-slh 14", () => {
     assert.deepEqual(
       Object.entries(RECORD_FILES).map(([record, files]) => [record, Object.keys(files).length]),
       [
@@ -836,6 +840,7 @@ describe("v2 single-record files", () => {
         ["inclusion", 11],
         ["countersign", 11],
         ["blinded-holder", 16],
+        ["checkpoint-slh", 14],
       ],
     );
     assert.deepEqual(recordInventoryProblems(PQ_V2), []);
@@ -883,6 +888,7 @@ describe("v2 single-record files", () => {
       inclusion: { accepted: 3, refused: 8 },
       countersign: { accepted: 3, refused: 8 },
       "blinded-holder": { accepted: 2, refused: 14 },
+      "checkpoint-slh": { accepted: 4, refused: 10 },
     });
   });
 
@@ -906,7 +912,8 @@ describe("v2 single-record files", () => {
   it("sign-node-vector.ts writes every record's node-positive.json with its own signer and an expected member before the expected script runs, and leaves a present one in place", async (t) => {
     if (!requirePositiveRuntime()) return;
     const records = Object.keys(V2_NODE_RECORDS);
-    assert.deepEqual(records, Object.keys(RECORD_FILES));
+    // checkpoint-slh has no Go-signed positive file: the writer writes all of its files.
+    assert.deepEqual(records, Object.keys(RECORD_FILES).filter((record) => record !== "checkpoint-slh"));
     const dir = tempDir(t, "cedulon-v2-node-");
     cpSync(V2_PINS, join(dir, "pins"), { recursive: true });
     for (const record of records) {
@@ -949,7 +956,12 @@ describe("v2 single-record files", () => {
     assert.equal(second.status, 0, second.stderr);
     for (const [rel, bytes] of written) assert.deepEqual(readFileSync(join(dir, ...rel.split("/"))), bytes, rel);
     const { written: filled } = await writeExpected(dir);
-    assert.deepEqual(filled, records.map((record) => `${record}/node-positive.json`).sort(byOctets));
+    const slhFiles = Object.keys(RECORD_FILES["checkpoint-slh"]!).map((name) => `checkpoint-slh/${name}`);
+    assert.deepEqual(filled, [...records.map((record) => `${record}/node-positive.json`), ...slhFiles].sort(byOctets));
+    for (const rel of slhFiles) {
+      const file = readVectorFile(readFileSync(join(dir, ...rel.split("/"))), rel);
+      assert.deepEqual(file.expected, statedExpected(RECORD_FILES["checkpoint-slh"]![rel.slice("checkpoint-slh/".length)]!), rel);
+    }
     for (const record of records) {
       const file = readVectorFile(readFileSync(join(dir, record, "node-positive.json")), `${record}/node-positive.json`);
       assert.deepEqual(file.expected, { verdict: "accepted" });
@@ -957,9 +969,10 @@ describe("v2 single-record files", () => {
   });
 });
 
-/** The eight sealed files and the result each one states. */
+/** The twelve sealed files and the result each one states. */
 const SEALED_RESULTS: Readonly<Record<string, string>> = Object.freeze({
   "positive.json": "opened",
+  "positive-holder.json": "opened",
   "neg-pq-absent.json": "pq-signature-missing",
   "neg-ciphertext.json": "disclosure-open-failed",
   "neg-aad.json": "disclosure-open-failed",
@@ -967,10 +980,13 @@ const SEALED_RESULTS: Readonly<Record<string, string>> = Object.freeze({
   "neg-statement-hash.json": "disclosure-statement-hash",
   "neg-alg.json": "disclosure-alg",
   "neg-detached.json": "disclosure-encoding",
+  "neg-holder-missing.json": "pq-signature-missing",
+  "neg-holder-changed.json": "pq-signature-bad",
+  "neg-issuer-payload.json": "disclosure-encoding",
 });
 
 describe("v2 sealed files", () => {
-  it("commits exactly the eight sealed files, one opened and seven refused", () => {
+  it("commits exactly the twelve sealed files, two opened and ten refused", () => {
     assert.deepEqual(
       listTree(PQ_V2).filter((rel) => rel.startsWith("sealed/")),
       SEALED_VECTORS,
@@ -986,15 +1002,16 @@ describe("v2 sealed files", () => {
       if (result === "opened") {
         const expected = file.expected as Json;
         assert.equal(expected.verdict, "opened", rel);
-        assert.equal((expected.receipts as unknown[]).length, 2, rel);
-        assert.equal((expected.plaintexts as unknown[]).length, 2, rel);
+        const receipts = (expected.receipts as unknown[]).length;
+        assert.equal((expected.plaintexts as unknown[]).length, receipts, rel);
+        assert.equal(receipts, name === "positive.json" ? 2 : 1, rel);
         opened += 1;
       } else {
         assert.equal(canonicalJson(file.expected), canonicalJson({ verdict: "refused", code: result }), rel);
         refused += 1;
       }
     }
-    assert.deepEqual({ opened, refused }, { opened: 1, refused: 7 });
+    assert.deepEqual({ files: opened + refused, opened, refused }, { files: 12, opened: 2, refused: 10 });
   });
 
   it("opens both sealed objects of the positive file, and refuses the presented record as disclosure-encoding", async () => {
@@ -1045,7 +1062,68 @@ describe("v2 sealed files", () => {
     assert.equal(presented.ok, false);
     if (!presented.ok) assert.equal(presented.code, "disclosure-encoding");
   });
+
+  it("opens the compact holder file: one receipt, its plaintext, and the holder half", async () => {
+    if (!requirePositiveRuntime()) return;
+    if (!requirePositiveHpkeRuntime()) return;
+    const { file, opened } = await openCommittedSealed("positive-holder.json");
+    await checkExpected(file);
+    assert.equal(opened.ok, true, opened.ok ? "" : opened.code);
+    if (!opened.ok) return;
+    const expected = file.expected as Json;
+    assert.equal((expected.receipts as unknown[]).length, 1);
+    assert.deepEqual(opened.receipts, expected.receipts);
+    const plaintexts = expected.plaintexts as { plaintextHex: string }[];
+    assert.equal(plaintexts.length, 1);
+    assert.equal(plaintexts[0]!.plaintextHex.length % 2048, 0);
+    const receipt = opened.receipts[0] as { presentation: { receipt: { holderPqCoseHex?: string } } };
+    assert.equal(typeof receipt.presentation.receipt.holderPqCoseHex, "string");
+    assert.notEqual(receipt.presentation.receipt.holderPqCoseHex, "");
+  });
+
+  it("refuses a two-element plaintext of a receipt that names claim -71101 as pq-signature-missing", async () => {
+    if (!requirePositiveRuntime()) return;
+    if (!requirePositiveHpkeRuntime()) return;
+    const { file, opened } = await openCommittedSealed("neg-holder-missing.json");
+    await checkExpected(file);
+    assert.equal(opened.ok, false);
+    if (!opened.ok) assert.equal(opened.code, "pq-signature-missing");
+  });
+
+  it("refuses a changed holder half as pq-signature-bad", async () => {
+    if (!requirePositiveRuntime()) return;
+    if (!requirePositiveHpkeRuntime()) return;
+    const { file, opened } = await openCommittedSealed("neg-holder-changed.json");
+    await checkExpected(file);
+    assert.equal(opened.ok, false);
+    if (!opened.ok) assert.equal(opened.code, "pq-signature-bad");
+  });
+
+  it("refuses an issuer half whose payload is not null as disclosure-encoding", async () => {
+    if (!requirePositiveRuntime()) return;
+    if (!requirePositiveHpkeRuntime()) return;
+    const { file, opened } = await openCommittedSealed("neg-issuer-payload.json");
+    await checkExpected(file);
+    assert.equal(opened.ok, false);
+    if (!opened.ok) assert.equal(opened.code, "disclosure-encoding");
+  });
 });
+
+async function openCommittedSealed(name: string) {
+  const rel = `sealed/${name}`;
+  const file = readVectorFile(readFileSync(join(PQ_V2, "sealed", name)), rel);
+  const caller = buildCaller(file);
+  const facts = sealedRecordFacts(file.evidence, caller);
+  const opened = await openSealedDisclosure({
+    record: facts,
+    recordPolicy: caller.recordPolicy as HybridPolicy,
+    receiptPolicy: caller.receiptPolicy as HybridPolicy,
+    kemStatementHash: caller.kemStatementHash as string,
+    recipientPrivateKey: new Uint8Array(caller.recipientSeed as Uint8Array),
+    sealed: file.evidence.sealed as readonly unknown[],
+  });
+  return { file, opened };
+}
 
 describe("v2 dispute files", () => {
   const read = (rel: string) => readVectorFile(readFileSync(join(PQ_V2, ...rel.split("/"))), rel);

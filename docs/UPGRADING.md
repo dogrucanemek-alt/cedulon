@@ -4,6 +4,175 @@
 against 0.2.4, and the changes are the kind that have to break: a verifier that
 kept the old behaviour would keep reporting a clean audit over a forged receipt.
 
+## 0.25.0: an optional SLH-DSA checkpoint signature and a sealed holder presentation
+
+An optional SLH-DSA signature may be presented beside a hybrid
+checkpoint. The policy carries its keys as `checkpointSlh`. Without
+`checkpointSlh`, `verifyHybridCheckpoint` does not read its third
+argument, and `audit`, `auditHybrid` and `auditWindowsHybrid` give
+the 0.24.0 report or exception on the same inputs. A success of
+`verifyPqHalf` also carries `classicOctets`, which a 0.24.0 success
+did not.
+
+The launchers `cedulon` and `cedulon-mcp` move to 1.12.0 and depend on
+`^0.25.0`. `release.yml` publishes the ten `@cedulon/*` packages and
+does not publish the launchers; 1.12.0 is a separate publish. The
+1.11.0 launchers depend on `^0.24.0`, which does not accept 0.25.0.
+
+### `@cedulon/cose`
+
+`COSE_ALG_SLH_DSA_SHA2_256S` is -65537, the COSE `alg` of
+SLH-DSA-SHA2-256s.
+
+`COSE_ALG_SLH_DSA_SHAKE_256S` is -65538, the COSE `alg` of
+SLH-DSA-SHAKE-256s.
+
+`HybridSlhPin` is one checkpoint key of either parameter set, the
+string `slhDsaSpki`.
+
+`SlhSigner` is the checkpoint's third signature: `alg` is -65537 or
+-65538, `publicKeyPem` is the signer's key, and `sign` returns a pure
+SLH-DSA signature with the empty context, 29,792 octets.
+
+`pemSlhSigner(privateKeyPem, publicKeyPem)` returns an `SlhSigner`
+after the private PEM, at most 512 characters, is checked as the
+150-octet PKCS#8 of one parameter set and the public key is the
+canonical SPKI of the same set.
+
+`signSlhCoseSign1(classicCoseBytes, slhSigner, expectedContentType)`
+returns the SLH-DSA COSE_Sign1 over the classic payload. It calls
+`sign` once, and `cedulon-slh-pair` holds SHA-384 of those classic
+octets.
+
+`verifyCheckpointSlh(classicCoseBytes, slh, policy)` checks that object
+against the classic octets the hybrid verifier accepted. Under a policy
+without `checkpointSlh` it does not read `slh` and returns `{ ok: true }`.
+
+`readCheckpointSlh(slh, policy)` reads the object once when the policy
+has `checkpointSlh`. Its `CheckpointSlhReading` is a refusal, or the
+hex, the pair digest, and `bind` and `verify` for the later steps.
+
+`CheckpointSlhSignature` is the presented object: `slh` is 1 and
+`slhCoseHex` is the lowercase hex of the COSE_Sign1. `@cedulon/checkpoint`
+exports the same type.
+
+`SLH_DETAILS` is the one list of every `slh-` detail, with the code it
+is returned with, or with none when the signer throws it.
+
+`SlhDetail` is a name of `SLH_DETAILS`.
+
+`policyHasCheckpointSlh(policy)` is true when `createHybridPolicy` built
+`policy` from a configuration that had `checkpointSlh`.
+
+`policyRequiresCheckpointSlh(policy)` is true when that `checkpointSlh`
+had `required: true`.
+
+`verifyHybridEnvelopeWithClassic` runs the same checks as
+`verifyHybridEnvelope` and, on success, also returns `pair` and
+`classicOctets`, the classic COSE_Sign1 octets that verification read
+once. `HybridEnvelopeClassicResult` is that success or the same
+refusal.
+
+A success of `verifyPqHalf` carries `classicOctets`. For a receipt or
+a checkpoint those are the COSE_Sign1 octets of the one read of
+`coseHex`. For a blinded receipt they are the issued SD-CWT octets:
+a holder presentation's `kcwt` restored to that COSE_Sign1 with an
+empty unprotected header, and an issued SD-CWT returned with an empty
+unprotected header. A cache hit returns the same octets. 0.24.0's
+success had `ok` and `inner` only.
+
+### `@cedulon/checkpoint`
+
+`verifyHybridCheckpoint(evidence, policy, slh?)` takes the optional
+SLH-DSA object as its third argument. Without `checkpointSlh` on the
+policy, that argument is not read and the result is the 0.24.0 result.
+
+`signCheckpointSlh(checkpoint, slhSigner)` returns the
+`CheckpointSlhSignature` of a hybrid checkpoint and does not change the
+checkpoint's `coseHex`, `pqCoseHex`, or `checkpointHash`.
+
+### `@cedulon/audit`
+
+`HybridAuditInput` takes `checkpointSlh`, the objects for its
+`checkpoints`, and `anchorCheckpointSlh`, the object for
+`anchorCheckpoint`. `HybridWindowInput` takes `checkpointSlh` for that
+window. `HybridWindowsInput` takes `anchorCheckpointSlh` for the run,
+and each window takes its own `checkpointSlh`. `HybridRecordsAuditInput`
+keeps those two members: it is `HybridAuditInput` with the record
+forms of the receipts, the inclusion receipts, the extracts and the
+manifest, and with `profile` only as the exported `DECISION_PROFILE`.
+The same reading applies. All of them are read only when the policy
+has `checkpointSlh`.
+
+A `checkpointSlh` that is present and not a list is
+`presented-object-malformed` / `not-array`, on `checkpointSlh` or
+`windows[<i>].checkpointSlh`. A list holds at most 256 objects, the
+`AUDIT_MAX_CHECKPOINTS` bound; a longer list throws `audit-too-large`
+before any element is inspected. Each `slhCoseHex` counts toward
+`HYBRID_AUDIT_HEX_BUDGET`. Two or more objects with different
+`slhCoseHex` for one checkpoint are each `slh-duplicate`, and none of
+them is verified; the same `slhCoseHex` twice is one object. When the
+policy's `checkpointSlh` has `required: true`, each accepted
+checkpoint without an accepted object is `pq-signature-missing` /
+`slh-absent` and is not handed to the classic audit. When the
+signature is not required, that checkpoint stays accepted. A hybrid
+finding on the report leaves it `ok: false` and `conditional`.
+
+### `@cedulon/disclosure-hpke`
+
+`sealDisclosure` takes an optional `holderPq`, an ML-DSA-87 signer (`alg`
+-50) beside `holder`. With it, the sealed plaintext's label -71011 is the
+compact triple `[presentation, detachedIssuerHalf, holderPqHalf]`. The issuer
+half travels with its payload as the CBOR simple `null`; the opener rebuilds
+that payload from the issued SD-CWT in the presentation's `kcwt` and the
+rebuilt half is the one verification uses. Without `holderPq`, label -71011
+stays the 0.24.0 two-element array `[presentation, pqHalf]`, beside the pad
+under -71012. A padded plaintext
+is still at most 14336 octets. With `holderPq`, a receipt that names no claim
+-71101 is refused as `pq-signature-missing`, and a `holderPq` whose key is not
+the one claim -71101 names is refused as `issuer-key-mismatch`. Both are
+refused before the seal transaction, with the code the opener would give.
+
+`openSealedDisclosure` returns `presentation` on each opened receipt: `{ hybrid:
+1, receipt: { encoding: "cose", coseHex, holderPqCoseHex? }, pqCoseHex }`.
+`holderPqCoseHex` is present when the plaintext carried the holder half. That
+object is what `auditHybrid(input, policy, { holder: true })` accepts, with
+`input.presentationAudience` equal to the recipient's thumbprint. A successful
+`verifyDisputeSealed` or `verifyDisputeSealedHybrid` carries that same
+presentation on each receipt, beside `receiptHash` and the business `claims`
+(the structural claims left out). An opening refusal is still `result.refusal`,
+and `report` stays the dispute report (`verifyDispute` or `verifyDisputeHybrid`).
+A refused dispute returns no receipts.
+
+A 0.24.0 sealed object still opens, with one changed result. A two-element
+object whose issued receipt names claim -71101 and carries no holder half
+opened in 0.24.0 (12288 octets padded for the receipt that discloses all five
+hideable claims). From 0.25.0 that object is `pq-signature-missing`, and
+`sealDisclosure` refuses to seal such a receipt without `holderPq` with the
+same code instead of writing a classic presentation. A two-element object
+whose receipt does not name claim -71101 opens as in 0.24.0 (7168 octets
+padded for that same five-claim receipt).
+
+A 0.24.0 opener refuses the new shape as follows. A compact triple within
+14336 octets is `disclosure-encoding`, detail `the value of -71011 has 3
+elements, not 2`. A label other than -71011 and -71012 is
+`disclosure-padding`, detail `key -71013 is not one of -71011 and -71012`,
+and that check runs before the array is read. A plaintext longer than 14336
+octets is `disclosure-too-large` before the map is read, detail `the sealed
+plaintext is 14337 octets; at most 14336`. The plain triple that still carries
+the issuer payload does not fit: for that five-claim receipt it is 17408
+octets (presentation 3690, issuer half 7953, holder half 4825). Decoding a
+byte string of that length is `cbor-too-large`. The compact form of the same
+receipt is 13312 octets.
+
+`interop/pq/v2/sealed/` holds twelve files. The eight files of 0.24.0
+stay. `positive-holder.json` is the compact triple of a receipt that
+names claim -71101. `neg-holder-missing.json` is that receipt as a
+two-element plaintext, refused as `pq-signature-missing`.
+`neg-holder-changed.json` changes one octet of the holder half.
+`neg-issuer-payload.json` carries a payload in the issuer half
+instead of the CBOR simple `null`. `interop/pq/v2` holds 184 files.
+
 ## 0.24.0: hybrid records, hybrid window audits, and a hybrid holder key
 
 The launchers `cedulon` and `cedulon-mcp` move to 1.11.0 and depend on

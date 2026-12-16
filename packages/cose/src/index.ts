@@ -73,7 +73,17 @@ export {
   type CoseSign1Loose,
   type ProtectedHeader,
 } from "./cose.ts";
-export { asSigner, pemPqSigner, pemSigner, setPqProbeFaultForTests, type PqSigner, type PqProbeFault, type Signer } from "./signer.ts";
+export {
+  asSigner,
+  pemPqSigner,
+  pemSigner,
+  pemSlhSigner,
+  setPqProbeFaultForTests,
+  type PqSigner,
+  type PqProbeFault,
+  type Signer,
+  type SlhSigner,
+} from "./signer.ts";
 export {
   COSE_ALG_ML_DSA_87,
   assertHybridPayloadBound,
@@ -83,9 +93,11 @@ export {
   signPqCoseSign1,
   verifyHybridEnvelope,
   verifyHolderPqHalf,
+  verifyHybridEnvelopeWithClassic,
   verifyHybridEnvelopeWithPair,
   verifyPqHalf,
   type BlindedClassicParse,
+  type HybridEnvelopeClassicResult,
   type HybridEnvelopePairResult,
   type HybridVerifiedPair,
   type HybridVerifyResult,
@@ -96,11 +108,23 @@ export {
   createHybridPolicy,
   HybridPolicy,
   isPinnedPolicy,
+  policyHasCheckpointSlh,
+  policyRequiresCheckpointSlh,
   type HybridPin,
   type HybridPolicyConfig,
   type HybridPolicyResult,
   type HybridRole,
+  type HybridSlhPin,
 } from "./pq-policy.ts";
+export { COSE_ALG_SLH_DSA_SHA2_256S, COSE_ALG_SLH_DSA_SHAKE_256S } from "./pq-spki.ts";
+export {
+  readCheckpointSlh,
+  signSlhCoseSign1,
+  verifyCheckpointSlh,
+  type CheckpointSlhReading,
+  type CheckpointSlhSignature,
+} from "./slh-cose.ts";
+export { SLH_DETAILS, type SlhDetail } from "./slh-details.ts";
 export { openHybridSibling, type HybridSiblingForm, type HybridSiblingResult } from "./pq-sibling.ts";
 export { pqProbeStatus, pqRuntimeAccounting } from "./pq-probe.ts";
 export {

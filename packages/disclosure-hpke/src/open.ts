@@ -21,7 +21,10 @@
  * opens, the plaintext is decoded (`decodeSealedPlaintext`), the presentation
  * is verified and its claim scope checked for `aud` = `recipient` against the
  * row of the protected `receiptHash` (`checkClaimScope`), and the verified
- * receipt hash must be the protected one (`disclosure-receipt-set`).
+ * receipt hash must be the protected one (`disclosure-receipt-set`). When the
+ * plaintext carries a holder half, or the issued payload names claim -71101,
+ * that half is verified (`verifyHybridHolderPresentation`). The opened
+ * receipt includes the presentation.
  *
  * Last, across the objects: every listed receipt has its object. With at
  * least one object, one per listed receipt and none for a receipt the record
@@ -34,13 +37,13 @@
  */
 import type { KeyObject } from "node:crypto";
 import { verifyHybridEnvelopeWithPair, type HybridPolicy } from "@cedulon/cose";
-import type { HybridBlindedClaim } from "@cedulon/receipts";
+import { verifyHybridHolderPresentation, type HybridBlindedClaim, type HybridBlindedPresentation } from "@cedulon/receipts";
 
 import { checkClaimScope } from "./claim-scope.ts";
 import { openEncrypt0, parseEncrypt0, type ParsedEncrypt0 } from "./encrypt0.ts";
 import { toHex } from "./hybrid.ts";
 import { copyView, isHashText, readList, readOptions, readValue, readView, sameOctets } from "./input.ts";
-import { decodeSealedPlaintext } from "./plaintext.ts";
+import { decodeSealedPlaintext, presentationNamesHolderPq } from "./plaintext.ts";
 import { refuse } from "./refusal.ts";
 import {
   RECORD_RECEIPTS_MAX,
@@ -73,6 +76,12 @@ export type OpenedReceipt = {
   readonly receiptHash: string;
   /** The verified claims of the receipt's presentation, clear and disclosed. */
   readonly claims: readonly HybridBlindedClaim[];
+  /**
+   * The presentation that was opened, in the shape `auditHybrid` reads with
+   * `holder: true`. `holderPqCoseHex` is present when the plaintext carried
+   * the holder's ML-DSA-87 half.
+   */
+  readonly presentation: HybridBlindedPresentation;
 };
 
 /** On success, one entry per listed receipt, in the order of the record's `receiptHashes`. */
@@ -224,5 +233,67 @@ async function openObject(context: OpenContext, object: Verified): Promise<{ ok:
   if (scope.verified.receiptHash !== object.receiptHash) {
     return at(index, refuse("disclosure-receipt-set", "the presentation inside is for another receipt than the protected receiptHash names"));
   }
-  return { ok: true, receipt: Object.freeze({ receiptHash: object.receiptHash, claims: scope.verified.claims }) };
+  const holderHalf = ownHalf(decoded);
+  if (holderHalf !== undefined || presentationNamesHolderPq(decoded.presentation)) {
+    const holder = verifyOpenedHolder(decoded.presentation, decoded.pqHalf, holderHalf, context.receiptPolicy, facts.recipient);
+    if (!holder.ok) return at(index, holder);
+  }
+  return { ok: true, receipt: openedReceipt(object.receiptHash, scope.verified.claims, decoded.presentation, decoded.pqHalf, holderHalf) };
+}
+
+/** The decoder's own holder half. A getter on the prototype is not one. */
+function ownHalf(decoded: object): Uint8Array | undefined {
+  if (!Object.hasOwn(decoded, "holderPqHalf")) return undefined;
+  const desc = Object.getOwnPropertyDescriptor(decoded, "holderPqHalf");
+  if (desc === undefined || !Object.hasOwn(desc, "value") || !(desc.value instanceof Uint8Array)) return undefined;
+  return desc.value;
+}
+
+function own(target: object, name: string, value: unknown): void {
+  Object.defineProperty(target, name, { value, enumerable: true, writable: false, configurable: false });
+}
+
+/** The holder half under the key claim -71101 names. The codes are that verifier's. */
+function verifyOpenedHolder(
+  presentation: Uint8Array,
+  pqHalf: Uint8Array,
+  holderHalf: Uint8Array | undefined,
+  policy: HybridPolicy,
+  aud: string,
+): { ok: true } | { ok: false; code: string; detail: string } {
+  const receipt = Object.create(null) as Record<string, unknown>;
+  own(receipt, "encoding", "cose");
+  own(receipt, "coseHex", toHex(presentation));
+  if (holderHalf !== undefined) own(receipt, "holderPqCoseHex", toHex(holderHalf));
+  const evidence = Object.create(null);
+  own(evidence, "hybrid", 1);
+  own(evidence, "receipt", receipt);
+  own(evidence, "pqCoseHex", toHex(pqHalf));
+  const verified = verifyHybridHolderPresentation(evidence, policy, aud);
+  if (verified.ok) return { ok: true };
+  return { ok: false, code: verified.code, detail: verified.detail };
+}
+
+function openedReceipt(
+  receiptHash: string,
+  claims: readonly HybridBlindedClaim[],
+  presentation: Uint8Array,
+  pqHalf: Uint8Array,
+  holderHalf: Uint8Array | undefined,
+): OpenedReceipt {
+  const inner = {};
+  own(inner, "encoding", "cose");
+  own(inner, "coseHex", toHex(presentation));
+  if (holderHalf !== undefined) own(inner, "holderPqCoseHex", toHex(holderHalf));
+  Object.freeze(inner);
+  const presented = {};
+  own(presented, "hybrid", 1);
+  own(presented, "receipt", inner);
+  own(presented, "pqCoseHex", toHex(pqHalf));
+  Object.freeze(presented);
+  const receipt = {} as OpenedReceipt;
+  own(receipt, "receiptHash", receiptHash);
+  own(receipt, "claims", claims);
+  own(receipt, "presentation", presented);
+  return Object.freeze(receipt);
 }

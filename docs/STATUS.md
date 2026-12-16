@@ -52,6 +52,13 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
+`0.25.0` is prepared in this tree and is not a published npm release; the tag
+publishes it, and this paragraph is brought up to what was published once the
+registry answers. The launchers `cedulon` and `cedulon-mcp` in this tree are
+at 1.12.0 and depend on `^0.25.0`; that publish is separate (`launchers.yml`,
+a `launchers-v` tag) and is not a published npm release. The difference is
+listed in the 0.25.0 section of `docs/UPGRADING.md`.
+
 `0.24.0` is published on npm across all ten packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `9b834ae`, and it is what an
 installed package now answers. Measured from the published packages rather
@@ -73,11 +80,11 @@ record, the hybrid dispute opening and recipient retention, the hybrid
 countersignature and witness envelope, the hybrid rail extract, effect
 extract and trade manifest, and the hybrid holder key, and
 `createHybridPolicy` refuses an `issuerId` that holds a lone UTF-16
-surrogate. The launchers `cedulon` and `cedulon-mcp` in this tree are at
-1.11.0 and depend on `^0.24.0`; on 15 December 2026 npm's `latest` for both
-is 1.8.0, which depends on `^0.21.0`, and 1.9.0, 1.10.0 and 1.11.0 are not
-published. A launcher release is a separate publish. The difference is
-listed in the 0.24.0 section of `docs/UPGRADING.md`.
+surrogate. On 16 December 2026 npm's `latest` for the launchers `cedulon`
+and `cedulon-mcp` is 1.11.0, published through `launchers.yml` with staged
+publishing, and each depends on `@cedulon/mcp-server` `^0.24.0`. 1.9.0 and
+1.10.0 are not published. A launcher release is a separate publish. The
+difference is listed in the 0.24.0 section of `docs/UPGRADING.md`.
 
 `0.23.0` is published on npm across all ten packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `53ccc08`, and it is what an

@@ -178,17 +178,26 @@ export const CBOR_MAX_ELEMENTS = 4_096;
 /** Text and byte strings inside one value. */
 export const CBOR_MAX_STRING = 16_384;
 
-type Reader = { bytes: Buffer; offset: number };
+type Reader = { bytes: Buffer; offset: number; maxString: number };
 
 function remaining(r: Reader): number {
   return r.bytes.length - r.offset;
 }
 
 export function decodeCbor(bytes: Uint8Array): CborVal {
+  return decodeCborWithStringBound(bytes, CBOR_MAX_STRING);
+}
+
+/**
+ * `decodeCbor` with another bound for each text and byte string; every other
+ * bound and rule is the same. Only the SLH-DSA checkpoint object's outer
+ * array uses it, for its 29,792-octet signature.
+ */
+export function decodeCborWithStringBound(bytes: Uint8Array, maxString: number): CborVal {
   if (bytes.length > CBOR_MAX_BYTES) {
     throw new Error("cbor-too-large");
   }
-  const r: Reader = { bytes: Buffer.from(bytes), offset: 0 };
+  const r: Reader = { bytes: Buffer.from(bytes), offset: 0, maxString };
   const value = readVal(r, 0);
   if (r.offset !== r.bytes.length) {
     throw new Error("cbor-trailing");
@@ -246,7 +255,7 @@ function readVal(r: Reader, depth: number): CborVal {
     return -1 - n;
   }
   if (major === MT_BSTR || major === MT_TSTR) {
-    if (n > CBOR_MAX_STRING) {
+    if (n > r.maxString) {
       throw new Error("cbor-too-large");
     }
     if (n > remaining(r)) {

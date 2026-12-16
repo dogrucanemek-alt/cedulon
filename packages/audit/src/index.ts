@@ -2984,7 +2984,17 @@ function runHybridAudit(input: unknown, policy: unknown, records?: { value: unkn
     if (!read.ok) return refusedReport(read.finding);
     pairs = read.pairs;
   }
-  const layer = prepareHybridLayer(input, created.policy, assertAuditBounds, pairs);
+  // `audit(input, policy)` and `auditHybrid` take this one path, the
+  // SLH-DSA members under a policy with `checkpointSlh` included.
+  const layer = prepareHybridLayer(
+    input,
+    created.policy,
+    assertAuditBounds,
+    pairs,
+    undefined,
+    undefined,
+    assertCheckpointSlhBound,
+  );
   if (!layer.ok) return refusedReport(layer.finding);
   // The summary of `auditHybrid` is in the words of the profile the classic
   // stage ran. `audit(input, policy)` keeps the spend words of 0.23.0, also
@@ -3040,6 +3050,14 @@ function auditRecords(input: unknown, policy: unknown, records: unknown): AuditR
 }
 registerRecordsAudit(auditRecords);
 
+/**
+ * Under a policy with `checkpointSlh`, one list of SLH-DSA objects holds at
+ * most `AUDIT_MAX_CHECKPOINTS` of them, as the checkpoints they sign.
+ */
+function assertCheckpointSlhBound(count: number): void {
+  if (count > AUDIT_MAX_CHECKPOINTS) throwAuditTooLarge("checkpointSlh", count, AUDIT_MAX_CHECKPOINTS);
+}
+
 /** The count checks of a hybrid run over windows, each the check `assertAuditBounds` makes for one audit. */
 const HYBRID_WINDOWS_BOUNDS: HybridWindowsBounds = {
   windows: (count) => {
@@ -3062,6 +3080,7 @@ const HYBRID_WINDOWS_BOUNDS: HybridWindowsBounds = {
     } as unknown as AuditInput);
     if (extractOptionsAsked(copy)) assertExtractAnchorBound(copy.extractAnchors as AuditInput["extractAnchors"]);
   },
+  checkpointSlh: assertCheckpointSlhBound,
 };
 
 /** A run refused before any window: the refusal of one audit, with no window report. */

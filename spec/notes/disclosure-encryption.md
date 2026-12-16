@@ -45,10 +45,17 @@ external AAD. Three rules close that.
 
 Content integrity comes from the signed receipt, not from the
 envelope. What is sealed, per receipt, is an SD-CWT presentation: the
-issued blinded receipt, its ML-DSA-87 half, the selected disclosures,
-and a Key Binding Token whose audience is the recipient. After
-opening, the presentation is verified. A disclosure that does not
-match the salted digest the issuer signed is
+issued blinded receipt, the selected disclosures, and a Key Binding
+Token whose audience is the recipient, with the ML-DSA-87 half or
+halves that bind it. A receipt that does not name claim -71101 is
+sealed as `[presentation, pqHalf]`. A receipt that names claim -71101
+is sealed as `[presentation, detachedIssuerHalf, holderPqHalf]`: the
+issuer half is a COSE_Sign1 with a `null` payload, which the opener
+restores byte for byte from the issued SD-CWT in the presentation's
+`kcwt`, and the holder half is the third element. A two-element
+object of a receipt that names claim -71101 is
+`pq-signature-missing`. After opening, the presentation is verified.
+A disclosure that does not match the salted digest the issuer signed is
 `disclosure-digest-mismatch`. A Key Binding Token that is missing or
 for another audience is `missing-kbt` or `kbt-aud`. The business
 claims the recipient would see, clear and disclosed, counted as a
@@ -143,7 +150,7 @@ Private-use labels, all below -65536, in the -71000 block:
 | --- | --- | --- |
 | -71001 | COSE_Encrypt0 protected | `kemStatementHash`, 32-octet bstr |
 | -71002 | COSE_Encrypt0 protected | `receiptHash`, 32-octet bstr |
-| -71011 | sealed plaintext | `presentation`: `[presentation, pqHalf]` |
+| -71011 | sealed plaintext | `presentation`: `[presentation, pqHalf]`, or `[presentation, detachedIssuerHalf, holderPqHalf]` with the issuer payload `null` |
 | -71012 | sealed plaintext | `pad`, a bstr of zero octets |
 | -71021 | KEM key statement | `thumbprint`, tstr |
 | -71022 | KEM key statement | `kemSuite`, uint, 0x0051 |
@@ -332,11 +339,22 @@ an object cannot move to another record.
 
 HPKE does not hide length. The sealed plaintext is a deterministic
 CBOR map of exactly two keys, -71011 and -71012. The value of -71011
-is the array `[presentation, pqHalf]`. `pad` is a bstr of zero
+is the array `[presentation, pqHalf]` for a presentation that carries
+only the issuer's ML-DSA-87 half. A hybrid holder presentation uses
+three elements, `[presentation, detachedIssuerHalf, holderPqHalf]`:
+the issuer half is a COSE_Sign1 whose payload is the CBOR simple
+`null` (detached), and the opener restores that payload byte for byte
+from the issued SD-CWT inside the Key Binding Token's `kcwt` before
+verifying. The holder half is the third element. A two-element value
+whose receipt names claim -71101 is `pq-signature-missing`. The
+two-element array of a receipt that does not name that claim is
+unchanged. The plain triple that keeps the issuer payload does not
+fit in the bound below; the detached form does. `pad` is a bstr of zero
 octets, the smallest length that makes the whole plaintext a multiple
 of 1024 octets. The bstr header grows at 24 octets and at 256 octets,
 so the smallest pad is at most 1279 octets. The encoder and the
-decoder use one function for that length. An opener refuses any other
+decoder use one function for that length, from the stored lengths, not
+from the restored issuer half. An opener refuses any other
 pad length, a non-zero pad octet, a total that is not a multiple of
 1024, or a missing or extra key (`disclosure-padding`). The padding
 carries no chosen bits. What still leaks is the number of 1024-octet
@@ -435,7 +453,7 @@ that wrapper. `duplicate-disclosure` is the exception: it is
 | `disclosure-structural` | A disclosure names a claim that is not redactable, or one that is also in the clear |
 | `hybrid-policy-invalid` | The receipt policy is not a pinned hybrid policy |
 | `pq-unsupported-runtime` | The presentation's envelope, when the runtime has no ML-DSA-87. The package also uses this name for its own suite |
-| `pq-signature-missing` | The presentation has no ML-DSA-87 half. The package also uses this name for its own objects |
+| `pq-signature-missing` | The presentation has no ML-DSA-87 half, or a two-element plaintext whose receipt names claim -71101. The package also uses this name for its own objects |
 | `pq-suite-mismatch` | The presentation's envelope is not the hybrid receipt profile |
 | `pq-signature-bad` | The presentation's ML-DSA-87 signature does not verify |
 | `issuer-key-mismatch` | The presentation's key identifiers match no pinned pair |
@@ -453,8 +471,10 @@ report's `ok` is false, the result is `{ ok: false, report, refusal: null }`,
 whether or not the report has `refused`, and nothing is opened. A
 sealed refusal is a different result: the report's `ok` is true, and
 `refusal` is the first refusal of the options, the KEM key statement,
-or the sealed objects. A missing recipient retention statement does
-not do either. The report stays conditional, with the 0.22.0 warning
+or the sealed objects. When opening succeeds, the result carries each
+receipt's presentation beside the receipt hash and the business
+claims. A missing recipient retention statement does not do either.
+The report stays conditional, with the 0.22.0 warning
 `recipient-retention-unstated`, and opening continues.
 
 `verifyDisputeSealedHybrid` has the same result. Its report is the one

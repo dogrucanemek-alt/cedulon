@@ -100,6 +100,9 @@ jobs:
           go-version-file: tools/pq-interop/go.mod
           cache: false
       - run: npm run test:pre-release
+        env:
+          CEDULON_REQUIRE_PQ: "1"
+          CEDULON_REQUIRE_SLH: "1"
       - run: npm run guard:claims
       - run: npm run guard:crlf
       # Posted drafts are frozen in the tree; this compares their list with the

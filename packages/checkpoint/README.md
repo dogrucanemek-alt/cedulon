@@ -14,6 +14,18 @@ const checkpoint = signCheckpoint(claims, privateKeyPem, publicKeyPem);
 over those same classic bytes. `checkpointHash` remains SHA-256 of the classic
 `coseHex`. Inclusion proofs are unchanged and do not cover `pqCoseHex`.
 
+`signCheckpointSlh(checkpoint, slhSigner)` makes the optional SLH-DSA
+signature of a hybrid checkpoint, a separate `CheckpointSlhSignature` over
+the classic payload, bound to SHA-384 of the exact classic COSE_Sign1. The
+hybrid checkpoint itself does not change. `verifyHybridCheckpoint(evidence,
+policy, slh)` takes that object as a third argument. Under a policy without
+`checkpointSlh` it is not read, and the result is the result without it.
+Under a policy with `checkpointSlh`, the hybrid checkpoint is verified first,
+and then the object, against the classic octets that verification returned.
+`coseHex` is read once. When the policy has `required: true`, a call without
+the object is `slh-absent`. A presented object that fails is refused even
+when it is not required.
+
 ## Inclusion receipts
 
 New receipts from `MemoryTransparencyService.register` use the RFC 9162

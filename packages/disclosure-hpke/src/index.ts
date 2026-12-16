@@ -79,10 +79,12 @@ export {
 } from "./open.ts";
 export {
   verifyDisputeSealed,
+  type DisputeSealedReceipt,
   type VerifyDisputeSealedOptions,
   type VerifyDisputeSealedResult,
 } from "./dispute-sealed.ts";
 export { verifyDisputeSealedHybrid } from "./dispute-sealed-hybrid.ts";
+export type { HybridBlindedPresentation } from "@cedulon/receipts";
 export type { HistoryStep, HistoryStore } from "./store.ts";
 export {
   checkKemStatement,

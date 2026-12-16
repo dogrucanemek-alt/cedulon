@@ -1,7 +1,9 @@
 # PQ interop
 
 Standard-library Go 1.27 tool. It signs the committed ML-DSA-87 vector and
-verifies a hybrid receipt. It does not download modules.
+verifies a hybrid receipt. It does not download modules. The code is the
+`runner` package; `main.go` runs it without an SLH-DSA verification, and the
+separate module `tools/pq-interop-slh` runs it with one.
 
 `generate` writes `interop/pq/v1/` and the embedded probe constants. Ed25519
 and ML-DSA seeds are SHA-256 of the labels in `PROVENANCE.md`. ML-DSA
@@ -61,7 +63,7 @@ the top-level `SHA256SUMS`, by relative path with `/` separators, sorted.
 `verify -record <record>` checks one v2 vector file of `erasure-record`,
 `disclosure-record`, `dispute-opening`, `recipient-retention`,
 `rail-extract`, `effect-extract`, `manifest`, `decision-record`, `inclusion`,
-`countersign`, or `blinded-holder`. `-receipt` names the file and `-pins` the
+`countersign`, `blinded-holder`, or `checkpoint-slh`. `-receipt` names the file and `-pins` the
 v2 `pins` directory; the signer names in the file's `caller` select the pin
 files. The checks are those of `verifyErasureRecord`,
 `verifyDisclosureRecord`, `verifyHybridDisputeOpening`,
@@ -81,6 +83,42 @@ file's `expected` is not read. stdout is `{"verdict":"accepted"}` (exit 0) or
 is on stderr. `-role checkpoint`, `-vector`, another record name, and a file
 that is not a vector of the record, or whose pins cannot be read, exit 2 with
 nothing on stdout. `-record receipt`, the default, is the v1 verifier above.
+
+`verify -record checkpoint-slh` checks a hybrid checkpoint and its optional
+SLH-DSA signature the way `verifyHybridCheckpoint` does, under the
+`checkpoint` pair role (`-role receipt` exits 2): the nine hybrid steps, then,
+where the policy names `slhPins`, the absent and required outcomes and the
+object's steps S1 to S8 of the SLH-DSA checkpoint design note: its members,
+version and hex; the COSE decode, the labels, `alg`, the content type and
+payload equality; the shape of `cedulon-slh-pair` and its SHA-384 digest of
+the classic octets; the `kid` as SHA-256 of the pinned SPKI DER; the key's
+parameter set against `alg`; and the signature length. Each `slhPins` name
+selects a pin file holding `slhDsaSpkiPem` and `akpCoseKeyHex`; the SPKI is
+read by its fixed 18-octet prefix, not by `crypto/x509`, and the AKP `pub`
+must equal the SPKI's last 64 octets. The standard library has no SLH-DSA, so
+the signature itself (S9) is not checked: a file that passes every other step
+exits 3 with nothing on stdout (structure checked, SLH-DSA signature not
+checked). Of the fourteen `checkpoint-slh` files, `positive-sha2.json`,
+`positive-shake.json`, `neg-signature-sha2.json`, and
+`neg-signature-shake.json` exit 3; the ten others give their `expected`. The
+differential test accepts status 3 for those four files only, and fails it
+where `CEDULON_REQUIRE_SLH=1`.
+
+`tools/pq-interop-slh` is a separate Go module, so that this one keeps the
+standard library only. It pins and vendors `github.com/cloudflare/circl`
+v1.6.5 and builds this runner with S9: CIRCL's `sign/slhdsa`, pure SLH-DSA
+with the empty context string over the object's ToBeSigned octets, under the
+pinned key, for SLH-DSA-SHA2-256s and SLH-DSA-SHAKE-256s. Its binary takes
+the same arguments; it decides the four files as well (status 0 or 1, a
+refused signature being `pq-signature-bad` / `slh-verify`) and never exits
+3. Where it is built, the differential test runs it on every
+`checkpoint-slh` file: status 3 fails for each, its result on the ten others
+must equal this runner's, and `CEDULON_REQUIRE_SLH=1` passes.
+
+```text
+GOTOOLCHAIN=local GOPROXY=off go build -C tools/pq-interop-slh -o ../../build/pq-interop-slh .
+build/pq-interop-slh verify -record checkpoint-slh -receipt interop/pq/v2/checkpoint-slh/positive-sha2.json -pins interop/pq/v2/pins
+```
 
 ```text
 GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . verify -record erasure-record -receipt ../../interop/pq/v2/erasure-record/positive.json -pins ../../interop/pq/v2/pins

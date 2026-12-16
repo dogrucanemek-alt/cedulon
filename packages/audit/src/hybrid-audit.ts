@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { types } from "node:util";
 import {
   CBOR_MAX_BYTES,
@@ -8,9 +9,16 @@ import {
   HybridPolicy,
   isBlindedHybridClassic,
   isPinnedPolicy,
+  policyHasCheckpointSlh,
+  policyRequiresCheckpointSlh,
+  readCheckpointSlh,
+  SLH_DETAILS,
   verifyPqHalf,
+  type CheckpointSlhReading,
+  type CheckpointSlhSignature,
   type HybridPolicyConfig,
   type HybridVerifyResult,
+  type SlhDetail,
 } from "@cedulon/cose";
 import {
   strictHexBytes,
@@ -80,6 +88,16 @@ export type HybridAuditInput = Omit<
   checkpoints: HybridSpendCheckpoint[];
   anchorCheckpoint?: HybridSpendCheckpoint;
   inclusionReceipts?: HybridInclusionReceipt[];
+  /**
+   * The SLH-DSA signatures presented for `checkpoints`. Read only under a
+   * policy with `checkpointSlh`: then the member is absent or a list of at
+   * most `AUDIT_MAX_CHECKPOINTS` objects, and each `slhCoseHex` is charged to
+   * `HYBRID_AUDIT_HEX_BUDGET`. Each object is then judged against the
+   * accepted checkpoints of this input (see `prepareHybridLayer`).
+   */
+  checkpointSlh?: CheckpointSlhSignature[];
+  /** The SLH-DSA signature presented for `anchorCheckpoint`, read as `checkpointSlh` is. */
+  anchorCheckpointSlh?: CheckpointSlhSignature;
 };
 
 /** An extract as a records audit reads it: the classic form, or the hybrid form with `pqCoseHex` beside `signature`. */
@@ -194,6 +212,9 @@ export type HybridRecordKind = keyof typeof RECORD_VERIFIERS;
  * - `recordVerdicts`: the record verdicts, by record type and by the record
  *   object presented, with the pair that gave them, so a record object
  *   presented to several inputs (a neighbour extract) is verified once;
+ * - `slhVerdicts`: the SLH-DSA verdicts (steps S6 to S9), by the classic hex
+ *   of the checkpoint and the object's `slhCoseHex`, with the policy that
+ *   gave them, so an object is verified once per run;
  * - `emptyEvidence`: `"refuse"` refuses an input without evidence, as a
  *   single audit does; `"report"` only reports it in `empty`, so that the
  *   run decides once over all its inputs.
@@ -202,6 +223,7 @@ export type HybridRun = {
   readonly hex: { charged: number };
   readonly pqVerdicts: Map<string, HybridVerifyResult>;
   readonly recordVerdicts: Map<HybridRecordKind, Map<unknown, { pair: HybridPolicy; verdict: HybridVerifyResult }>>;
+  readonly slhVerdicts: Map<string, { policy: HybridPolicy; verdict: HybridVerifyResult }>;
   readonly emptyEvidence: "refuse" | "report";
 };
 
@@ -210,6 +232,7 @@ export function createHybridRun(options: { emptyEvidence?: "refuse" | "report" }
     hex: { charged: 0 },
     pqVerdicts: new Map(),
     recordVerdicts: new Map(),
+    slhVerdicts: new Map(),
     emptyEvidence: options.emptyEvidence === "report" ? "report" : "refuse",
   };
 }
@@ -543,6 +566,69 @@ function ownItems(list: unknown[]): unknown[] {
   return out;
 }
 
+/**
+ * A member read before the plain-data walk: own data only, so no accessor is
+ * called, and nothing at all on a Proxy, whose traps are caller code. The
+ * walk that follows refuses every value this leaves out.
+ */
+function ownDataBeforeWalk(value: unknown, key: string): unknown {
+  if (value === null || typeof value !== "object" || types.isProxy(value)) return undefined;
+  return ownData(value, key);
+}
+
+/** A list read before the plain-data walk: an array that is not a Proxy, or undefined. */
+function listBeforeWalk(value: unknown): unknown[] | undefined {
+  if (value === null || typeof value !== "object" || types.isProxy(value)) return undefined;
+  return Array.isArray(value) ? value : undefined;
+}
+
+/**
+ * Under a policy with `checkpointSlh`, the SLH-DSA object list of one audit
+ * input is bounded before the plain-data walk inspects any element, so that
+ * `audit-too-large` comes before any element read. The list is the member
+ * the copy of the caller's members holds: an own, enumerable data property.
+ * Only its length is read.
+ */
+function boundInputSlhList(input: unknown, bound: (count: number) => void): void {
+  if (input === null || typeof input !== "object" || types.isProxy(input)) return;
+  const desc = Object.getOwnPropertyDescriptor(input, "checkpointSlh");
+  if (desc === undefined || !("value" in desc) || desc.enumerable !== true) return;
+  const list = listBeforeWalk(desc.value);
+  if (list !== undefined) bound(list.length);
+}
+
+/**
+ * The same bound over a run: each window's own `checkpointSlh` list, read as
+ * the layer reads the window's other lists. This pass reads each window, so
+ * the window count is bounded first. Only lengths are read.
+ */
+function boundWindowSlhLists(input: unknown, bounds: HybridWindowsBounds): void {
+  const windowList = listBeforeWalk(ownDataBeforeWalk(input, "windows"));
+  if (windowList === undefined) return;
+  bounds.windows(windowList.length);
+  for (let index = 0; index < windowList.length; index += 1) {
+    const list = listBeforeWalk(ownDataBeforeWalk(ownData(windowList, String(index)), "checkpointSlh"));
+    if (list !== undefined) bounds.checkpointSlh(list.length);
+  }
+}
+
+/**
+ * A `checkpointSlh` member after the walk: no object when it is absent, each
+ * index as own data when it is a list, and `"not-array"` for any other value,
+ * `null` included.
+ */
+function slhItemsOf(value: unknown): unknown[] | "not-array" {
+  if (value === undefined) return [];
+  return Array.isArray(value) ? ownItems(value) : "not-array";
+}
+
+/** The `slhCoseHex` of each SLH-DSA object that is an object, for the hex budget. */
+function slhRecordHex(objects: readonly unknown[], out: unknown[]): void {
+  for (const object of objects) {
+    if (isRecord(object)) out.push(ownData(object, "slhCoseHex"));
+  }
+}
+
 /** Erasure records are charged on the same hex budget as the other evidence. An empty list is nothing. */
 function erasureChargeItems(value: unknown): unknown[] {
   if (value === undefined || value === null) return [];
@@ -753,6 +839,21 @@ function chargeHexBudget(objects: unknown[], recordHex: unknown[], hex: { charge
  * leaves it out. `carriedAnchor` is the classic half of a checkpoint the run
  * already accepted: an input without an anchor of its own receives it as its
  * anchor, and it is not verified again.
+ *
+ * Under a policy with `checkpointSlh`, and only then, the input's
+ * `checkpointSlh` and `anchorCheckpointSlh` are read, as own data of the
+ * copy of the caller's members, by `audit(input, policy)` and `auditHybrid`
+ * alike: the list's length is checked with `checkpointSlhBound` before the
+ * plain-data walk inspects any element, a value other than an absent member
+ * or a list is refused as `checkpoints` is, by its name, and each
+ * `slhCoseHex` is charged to the hex budget with the other evidence. The
+ * objects are judged after the checkpoints, and the anchor's object after
+ * the anchor, by `judgeSlhObjects`: a failing object is a finding on its own
+ * name and leaves its checkpoint accepted; under a policy that requires the
+ * signature, a checkpoint or anchor without an accepted object is also
+ * `slh-absent` and is not handed to the classic audit, and an inclusion body
+ * is kept only when its classic octets are those of a checkpoint accepted
+ * with its object.
  */
 export function prepareHybridLayer(
   input: unknown,
@@ -761,8 +862,11 @@ export function prepareHybridLayer(
   records?: HybridRecordPairs,
   run: HybridRun = createHybridRun(),
   carriedAnchor?: Record<string, unknown>,
+  checkpointSlhBound?: (count: number) => void,
 ): HybridLayer {
-  const checked = checkLayerInput(input, records);
+  const slh = policyHasCheckpointSlh(policy);
+  if (slh && checkpointSlhBound === undefined) throw new Error("prepareHybridLayer: no bound for checkpointSlh");
+  const checked = checkLayerInput(input, records, slh ? () => boundInputSlhList(input, checkpointSlhBound!) : undefined);
   if (!checked.ok) return checked;
   const { decision } = checked;
   const source = checked.input;
@@ -783,6 +887,14 @@ export function prepareHybridLayer(
   // The pair is the second argument. A policy field on the copy is not a way
   // to name a different one. A field the copy lacks was not presented.
   if (Object.hasOwn(classic, "erasurePolicy")) return malformed("erasurePolicy", "erasure-policy-not-input");
+
+  // Under a policy with `checkpointSlh`, its members of the copy: the list is
+  // absent or a list, already bounded before the walk.
+  const slhItems = slh ? slhItemsOf(ownField(classic, "checkpointSlh")) : [];
+  if (slhItems === "not-array") return malformed("checkpointSlh", "not-array");
+  const anchorSlh = slh ? ownField(classic, "anchorCheckpointSlh") : undefined;
+  const slhHex: unknown[] = [];
+  if (slh) slhRecordHex([...slhItems, anchorSlh], slhHex);
 
   // Counts before anything is decoded, hashed or verified.
   assertBounds({
@@ -823,7 +935,7 @@ export function prepareHybridLayer(
 
   chargeHexBudget(
     [...receiptItems, ...checkpointItems, anchor, ...inclusionBodies, ...erasureChargeItems(presentedRecords)],
-    records === undefined ? [] : recordHexValues(receiptItems, inclusionItems, classic),
+    [...(records === undefined ? [] : recordHexValues(receiptItems, inclusionItems, classic)), ...slhHex],
     run.hex,
   );
 
@@ -848,12 +960,27 @@ export function prepareHybridLayer(
   const verdicts = startVerdicts(policy, records, run, decision, holder ? ownData(classic, "presentationAudience") : undefined);
   const findings: HybridFinding[] = [];
   const judgedReceipts = judgeReceipts(verdicts, receiptItems, findings);
-  const classicCheckpoints = judgeCheckpoints(verdicts, checkpointItems, findings);
+  const acceptedCheckpoints: AcceptedCheckpoint[] = [];
+  let classicCheckpoints = judgeCheckpoints(verdicts, checkpointItems, findings, undefined, slh ? acceptedCheckpoints : undefined);
+  // Under a policy with `checkpointSlh`, phase (b) of "The audit" in the
+  // SLH-DSA checkpoint design: the objects of `checkpointSlh` after the
+  // checkpoints, and the anchor's object after the anchor. A checkpoint
+  // refused as `slh-absent` is not handed to the classic audit.
+  const slhAccepted = new Set<string>();
+  if (slh) {
+    const judged = judgeSlhObjects(verdicts, slhItems, acceptedCheckpoints, SLH_IDS, findings);
+    classicCheckpoints = keptOnly(classicCheckpoints, judged.keep);
+    for (const digest of judged.withObject) slhAccepted.add(digest);
+  }
 
   if (anchor !== undefined) {
     const judgedAnchor = judgeAnchor(verdicts, anchor, findings);
-    if (judgedAnchor.inner) classic.anchorCheckpoint = judgedAnchor.inner;
-  } else if (carriedAnchor !== undefined) {
+    const kept = !slh || judgeAnchorSlh(verdicts, anchorSlh, judgedAnchor.classicCoseBytes, findings, slhAccepted);
+    if (judgedAnchor.inner && kept) classic.anchorCheckpoint = judgedAnchor.inner;
+  } else if (slh) {
+    judgeAnchorSlh(verdicts, anchorSlh, undefined, findings, slhAccepted);
+  }
+  if (anchor === undefined && carriedAnchor !== undefined) {
     // Accepted earlier in the run: it already has the hybrid assurance, and as
     // a classic object it would be refused here as legacy-object.
     defineOwn(classic, "anchorCheckpoint", carriedAnchor);
@@ -861,7 +988,14 @@ export function prepareHybridLayer(
   }
 
   if (Array.isArray(inclusions)) {
-    const judged = judgeInclusions(verdicts, inclusionItems, inclusionBodies, findings);
+    const judged = judgeInclusions(
+      verdicts,
+      inclusionItems,
+      inclusionBodies,
+      findings,
+      undefined,
+      policyRequiresCheckpointSlh(policy) ? slhAccepted : undefined,
+    );
     if (judged.refused) defineOwn(classic, "inclusionReceipts", judged.list);
     else classic.inclusionReceipts = judged.list;
   }
@@ -890,10 +1024,13 @@ export function prepareHybridLayer(
  * A4's order, up to the evidence lists: `records` carried by the input, the
  * decision profile set aside, the plain-data walk over the whole input, then
  * `issuerTrust` and `profile`. One walk over a run counts every window.
+ * `beforeWalk`, given only under a policy with `checkpointSlh`, runs right
+ * before the walk.
  */
 function checkLayerInput(
   input: unknown,
   records: HybridRecordPairs | undefined,
+  beforeWalk?: () => void,
 ): { ok: false; finding: Malformed } | { ok: true; input: Record<string, unknown>; decision: boolean } {
   // The pairs are the third argument. Any value under that name on the input,
   // own or inherited, is refused, whether or not it is data.
@@ -903,6 +1040,9 @@ function checkLayerInput(
   // it is set aside before the plain-data check of the rest. Any other value,
   // and any value on `audit(input, policy)`, keeps the 0.23.0 order below.
   const decision = records !== undefined && setsDecisionProfile(input);
+  // Under a policy with `checkpointSlh`, its lists are bounded before the walk
+  // inspects any element. Without it this is not called.
+  if (beforeWalk !== undefined) beforeWalk();
   // Data first: after this check nothing the audit reads can run caller code.
   if (!isPlainData(input, decision ? "profile" : undefined)) return malformed("input", "not-data");
   if (!isRecord(input)) throw new TypeError("hybrid audit input is not an object");
@@ -1043,6 +1183,17 @@ function takeEvidence(
   id: string,
   findings: HybridFinding[],
 ): Record<string, unknown> | undefined {
+  return takeVerified(v, evidence, role, id, findings)?.inner;
+}
+
+/** `takeEvidence`, with the classic octets that the PQ half's one read of `coseHex` verified. */
+function takeVerified(
+  v: Verdicts,
+  evidence: unknown,
+  role: Role,
+  id: string,
+  findings: HybridFinding[],
+): { inner: Record<string, unknown>; classicCoseBytes: Uint8Array } | undefined {
   const expectedContentType =
     role === "checkpoint"
       ? CTY_CHECKPOINT
@@ -1058,7 +1209,7 @@ function takeEvidence(
   }
   // isPlainData already refused accessors and proxies. The classic audit
   // receives this object by reference, including an own "__proto__" member.
-  return verdict.inner;
+  return { inner: verdict.inner, classicCoseBytes: verdict.classicOctets };
 }
 
 /** The classic COSE hex read once, and remembered when those octets decode. */
@@ -1135,19 +1286,30 @@ function judgeReceipts(v: Verdicts, receiptItems: unknown[], findings: HybridFin
   return { classic, submitted, presentations };
 }
 
+/** An accepted checkpoint as the SLH-DSA step sees it: its index in the presented list and its verified classic octets. */
+type AcceptedCheckpoint = { readonly index: number; readonly classicCoseBytes: Uint8Array };
+
+/**
+ * The PQ half of each checkpoint. `accepted`, given only under a policy with
+ * `checkpointSlh`, receives one entry per accepted checkpoint, in the order
+ * of the returned list, with the octets the PQ half verified.
+ */
 function judgeCheckpoints(
   v: Verdicts,
   checkpointItems: unknown[],
   findings: HybridFinding[],
   hexes?: string[],
+  accepted?: AcceptedCheckpoint[],
 ): unknown[] {
   const classic: unknown[] = [];
   checkpointItems.forEach((evidence, index) => {
-    const inner = takeEvidence(v, evidence, "checkpoint", `checkpoints[${index}]`, findings);
-    if (!inner) return;
+    const verified = takeVerified(v, evidence, "checkpoint", `checkpoints[${index}]`, findings);
+    if (!verified) return;
+    const { inner } = verified;
     classic.push(inner);
     const hex = rememberCheckpoint(v, inner);
     if (hexes) hexes.push(hex ?? "");
+    if (accepted) accepted.push({ index, classicCoseBytes: verified.classicCoseBytes });
   });
   return classic;
 }
@@ -1156,10 +1318,165 @@ function judgeAnchor(
   v: Verdicts,
   anchor: unknown,
   findings: HybridFinding[],
-): { inner: Record<string, unknown> | undefined; hex: string | undefined } {
-  const inner = takeEvidence(v, anchor, "checkpoint", "anchor", findings);
+): { inner: Record<string, unknown> | undefined; hex: string | undefined; classicCoseBytes: Uint8Array | undefined } {
+  const verified = takeVerified(v, anchor, "checkpoint", "anchor", findings);
+  const inner = verified?.inner;
   const hex = inner ? rememberCheckpoint(v, inner) : undefined;
-  return { inner, hex };
+  return { inner, hex, classicCoseBytes: verified?.classicCoseBytes };
+}
+
+function sha384Hex(bytes: Uint8Array): string {
+  return createHash("sha384").update(bytes).digest("hex");
+}
+
+/** The finding for an SLH-DSA detail that the audit itself decides, with the code `SLH_DETAILS` gives it. */
+function slhFinding(detail: Extract<SlhDetail, "slh-pair-digest" | "slh-duplicate" | "slh-absent">, id: string): HybridFinding {
+  return { code: SLH_DETAILS[detail], id, detail };
+}
+
+/** The SLH-DSA step of one list of objects, and which of its accepted checkpoints keep their place. */
+type SlhJudged = {
+  /** One entry per accepted checkpoint, in order: false when it is refused as `slh-absent`. */
+  readonly keep: readonly boolean[];
+  /** SHA-384 of the classic octets of each checkpoint accepted with its object, as lowercase hex. */
+  readonly withObject: readonly string[];
+};
+
+/**
+ * Phase (b) steps 1 to 4 of "The audit" in the SLH-DSA checkpoint design, for
+ * the objects presented for one window's checkpoints, or for the anchor:
+ *
+ * 1. S1 to S5 give the digest. The index of the accepted checkpoints by
+ *    SHA-384 of their verified classic octets is built once, and only when
+ *    objects are presented or the signature is required. An object whose
+ *    digest names none of them is `slh-pair-digest`.
+ * 2. Objects with different `slhCoseHex` that name one checkpoint are each
+ *    `slh-duplicate`, and none of them is verified. Identical strings are one
+ *    object.
+ * 3. S6 to S9 under the policy's SLH-DSA pins, once per run (`slhVerdicts`).
+ * 4. When the signature is required, each accepted checkpoint without an
+ *    accepted object is `slh-absent`, in index order, and does not keep its
+ *    place.
+ *
+ * The object findings come in index order j, then the `slh-absent` ones. Each
+ * checkpoint here is one the PQ layer accepted; the classic walk still decides
+ * it, so an accepted object never makes a checkpoint final on its own.
+ */
+function judgeSlhObjects(
+  v: Verdicts,
+  objects: readonly unknown[],
+  accepted: readonly AcceptedCheckpoint[],
+  ids: { object: (j: number) => string; checkpoint: (index: number) => string },
+  findings: HybridFinding[],
+): SlhJudged {
+  const required = policyRequiresCheckpointSlh(v.policy);
+  if (objects.length === 0 && !required) return { keep: accepted.map(() => true), withObject: [] };
+  const digests = accepted.map((checkpoint) => sha384Hex(checkpoint.classicCoseBytes));
+  const index = new Map<string, number>();
+  digests.forEach((digest, at) => {
+    if (!index.has(digest)) index.set(digest, at);
+  });
+  const objectFindings: Array<HybridFinding | undefined> = new Array(objects.length);
+  const named = new Map<string, Array<{ j: number; reading: Extract<CheckpointSlhReading, { ok: true }> }>>();
+  objects.forEach((object, j) => {
+    const reading = readCheckpointSlh(object, v.policy);
+    if (!reading.ok) {
+      objectFindings[j] = hybridFindingOf(reading, ids.object(j));
+      return;
+    }
+    const at = reading.pairDigest === undefined ? undefined : index.get(reading.pairDigest);
+    const bound = reading.bind(at === undefined ? undefined : accepted[at]!.classicCoseBytes);
+    if (!bound.ok || at === undefined) {
+      objectFindings[j] = bound.ok
+        ? slhFinding("slh-pair-digest", ids.object(j))
+        : hybridFindingOf(bound, ids.object(j));
+      return;
+    }
+    const digest = digests[at]!;
+    const list = named.get(digest);
+    if (list === undefined) named.set(digest, [{ j, reading }]);
+    else list.push({ j, reading });
+  });
+  const withObject = new Set<string>();
+  for (const [digest, candidates] of named) {
+    const distinct = new Set(candidates.map((candidate) => candidate.reading.slhCoseHex));
+    if (distinct.size > 1) {
+      for (const { j } of candidates) {
+        objectFindings[j] = slhFinding("slh-duplicate", ids.object(j));
+      }
+      continue;
+    }
+    const verdict = slhVerdict(v, accepted[index.get(digest)!]!.classicCoseBytes, candidates[0]!.reading);
+    if (verdict.ok) {
+      withObject.add(digest);
+      continue;
+    }
+    for (const { j } of candidates) objectFindings[j] = hybridFindingOf(verdict, ids.object(j));
+  }
+  for (const finding of objectFindings) {
+    if (finding !== undefined) findings.push(finding);
+  }
+  const keep = digests.map((digest) => !required || withObject.has(digest));
+  keep.forEach((kept, at) => {
+    if (!kept) {
+      findings.push(slhFinding("slh-absent", ids.checkpoint(accepted[at]!.index)));
+    }
+  });
+  return { keep, withObject: [...withObject] };
+}
+
+/**
+ * Steps S6 to S9 of one object for the checkpoint with these classic octets,
+ * once per run: the verdict is kept under the policy, the classic hex and the
+ * object's `slhCoseHex`, as `pqVerdicts` keeps the ML-DSA-87 verdicts.
+ */
+function slhVerdict(
+  v: Verdicts,
+  classicCoseBytes: Uint8Array,
+  reading: Extract<CheckpointSlhReading, { ok: true }>,
+): HybridVerifyResult {
+  const key = `${Buffer.from(classicCoseBytes).toString("hex")}\u0000${reading.slhCoseHex}`;
+  const known = v.run.slhVerdicts.get(key);
+  if (known !== undefined && known.policy === v.policy) return known.verdict;
+  const verdict = reading.verify();
+  v.run.slhVerdicts.set(key, { policy: v.policy, verdict });
+  return verdict;
+}
+
+/** The entries of `list` whose `keep` entry is true. */
+function keptOnly<T>(list: readonly T[], keep: readonly boolean[]): T[] {
+  return list.filter((_, at) => keep[at] === true);
+}
+
+/** The ids of the SLH-DSA findings on an input's or a window's own lists. */
+const SLH_IDS = { object: (j: number) => `checkpointSlh[${j}]`, checkpoint: (index: number) => `checkpoints[${index}]` };
+
+/** The ids of the SLH-DSA findings on the anchor and its object. */
+const ANCHOR_SLH_IDS = { object: () => "anchorCheckpointSlh", checkpoint: () => "anchor" };
+
+/**
+ * The anchor's object, as a list of one judged against the anchor alone, when
+ * the PQ layer accepted it (`classicCoseBytes`), or against no checkpoint. An
+ * absent member presents no object. Adds the anchor's digest to `withObject`
+ * when its object is accepted, and returns false when the anchor is refused
+ * as `slh-absent`.
+ */
+function judgeAnchorSlh(
+  v: Verdicts,
+  anchorSlh: unknown,
+  classicCoseBytes: Uint8Array | undefined,
+  findings: HybridFinding[],
+  withObject: Set<string>,
+): boolean {
+  const judged = judgeSlhObjects(
+    v,
+    anchorSlh === undefined ? [] : [anchorSlh],
+    classicCoseBytes === undefined ? [] : [{ index: 0, classicCoseBytes }],
+    ANCHOR_SLH_IDS,
+    findings,
+  );
+  for (const digest of judged.withObject) withObject.add(digest);
+  return judged.keep.every((kept) => kept);
 }
 
 /**
@@ -1196,12 +1513,20 @@ export function orderRunFindings(findings: readonly HybridFinding[], roles: read
     .map((item) => item.finding);
 }
 
+/**
+ * `slhAccepted`, given only when the policy requires the SLH-DSA signature,
+ * holds SHA-384 of the classic octets of each checkpoint the run accepted
+ * with its object. A wrapper or classic body that the 0.24.0 rules accept is
+ * then kept only when its classic octets are those of such a checkpoint, and
+ * is `pq-signature-missing` / `slh-absent` otherwise, stripped.
+ */
 function judgeInclusions(
   v: Verdicts,
   inclusionItems: unknown[],
   inclusionBodies: unknown[],
   findings: HybridFinding[],
   roles?: RunFindingRole[],
+  slhAccepted?: ReadonlySet<string>,
 ): { list: Array<Record<string, unknown> | undefined>; refused: boolean; origins: InclusionOrigin[] } {
   const entries: Array<Record<string, unknown> | undefined> = new Array(inclusionItems.length);
   const slotOrigins: Array<InclusionOrigin | undefined> = new Array(inclusionItems.length);
@@ -1235,7 +1560,12 @@ function judgeInclusions(
       classicBodies.push(index);
       return;
     }
-    const inner = takeEvidence(v, body, "checkpoint", id, findings);
+    const verified = takeVerified(v, body, "checkpoint", id, findings);
+    let inner = verified?.inner;
+    if (verified && slhAccepted !== undefined && !slhAccepted.has(sha384Hex(verified.classicCoseBytes))) {
+      findings.push(slhFinding("slh-absent", id));
+      inner = undefined;
+    }
     mark("wrapper");
     if (inner) {
       const hex = rememberCheckpoint(v, inner);
@@ -1255,7 +1585,15 @@ function judgeInclusions(
     const body = inclusionBodies[index] as Record<string, unknown>;
     const id = `inclusionReceipts[${index}].checkpoint`;
     const hex = ownData(body, "coseHex");
-    if (typeof hex === "string" && isVerifiedCheckpoint(v, octetsOfHex(hex))) {
+    const octets = typeof hex === "string" ? octetsOfHex(hex) : null;
+    if (typeof hex === "string" && isVerifiedCheckpoint(v, octets)) {
+      if (slhAccepted !== undefined && !slhAccepted.has(sha384Hex(octets!))) {
+        findings.push(slhFinding("slh-absent", id));
+        mark("classic");
+        entries[index] = stripBody(rec);
+        slotOrigins[index] = { kind: "shared" };
+        continue;
+      }
       entries[index] = rec;
       slotOrigins[index] = { kind: "classic", coseHex: hex };
       continue;
@@ -1341,13 +1679,15 @@ function judgeManifest(v: Verdicts, classic: Record<string, unknown>, findings: 
 export type HybridWindowInput = {
   receipts: HybridRecordReceipt[];
   checkpoints: HybridSpendCheckpoint[];
+  /** The SLH-DSA signatures presented for this window's `checkpoints`, read as `HybridAuditInput.checkpointSlh` is. */
+  checkpointSlh?: CheckpointSlhSignature[];
   extract: HybridPresentedExtract;
 };
 
 /** The input of a hybrid run over windows: the members of `HybridRecordsAuditInput` that a run holds once, and its windows. */
 export type HybridWindowsInput = Omit<
   HybridRecordsAuditInput,
-  "receipts" | "checkpoints" | "extract" | "previousExtract" | "nextExtract" | "settlements"
+  "receipts" | "checkpoints" | "checkpointSlh" | "extract" | "previousExtract" | "nextExtract" | "settlements"
 > & {
   windows: HybridWindowInput[];
 };
@@ -1365,6 +1705,8 @@ export type HybridWindowsBounds = {
   readonly extractRows: (extract: object, decision: boolean) => void;
   /** The run members the classic audit bounds: the inclusion receipts, the time anchors, the extract anchors. */
   readonly members: (copy: Record<string, unknown>, inclusionReceipts: unknown[] | undefined) => void;
+  /** The length of one SLH-DSA object list, under a policy with `checkpointSlh`. */
+  readonly checkpointSlh: (count: number) => void;
 };
 
 /** One window after the hybrid verdicts: what the layer accepted of it, and its own findings. */
@@ -1463,9 +1805,22 @@ function hasObjectBody(extract: unknown): extract is object {
  * that is absent or `undefined` is not presented; any other value must be an
  * object with an object `body`.
  *
- * (b) verifies each object once under one shared run, in order: the anchor,
- * each window's receipts, checkpoints and own extract, the inclusion
- * receipts, the manifest. A window is never handed a neighbour's extract.
+ * Under a policy with `checkpointSlh`, and only then, (a) also reads the
+ * SLH-DSA members: right before the walk, the window count and the length of
+ * each window's `checkpointSlh` list are bounded, so that `audit-too-large`
+ * comes before any element is inspected; with each window's lists, a
+ * `checkpointSlh` other than an absent member or a list is refused as
+ * `checkpoints` is, by its name; and the hex budget charges each
+ * `slhCoseHex` of a window's list with that window, and that of the run's
+ * `anchorCheckpointSlh` with the run members.
+ *
+ * (b) verifies each object once under one shared run, in order: the anchor
+ * and, under `checkpointSlh`, its object; each window's receipts,
+ * checkpoints, SLH-DSA objects (matched against that window's accepted
+ * checkpoints only) and own extract; the inclusion receipts; the manifest. A
+ * window is never handed a neighbour's extract. Under a policy that requires
+ * the SLH-DSA signature, a checkpoint without an accepted object leaves its
+ * window's accepted set, and the anchor without one is not used.
  *
  * The verdicts of (b) are what the walk reads. A holder verdict kept for this
  * run does not replace one of them.
@@ -1477,21 +1832,26 @@ export function prepareHybridWindowsLayer(
   bounds: HybridWindowsBounds,
   run: HybridRun = createHybridRun(),
 ): HybridWindowsLayer {
+  // Under a policy with `checkpointSlh`, its lists are bounded before the walk
+  // of (a) 3 inspects any element. Without it they are not read.
+  const slh = policyHasCheckpointSlh(policy);
   // (a) 3. The run input, in A4's order, once over the whole input.
-  const checked = checkLayerInput(input, records);
+  const checked = checkLayerInput(input, records, slh ? () => boundWindowSlhLists(input, bounds) : undefined);
   if (!checked.ok) return checked;
   const { decision } = checked;
   const source = checked.input;
   const extractKind: ExtractKind = decision ? "effect" : "rail";
   const windowList = ownData(source, "windows");
   if (!Array.isArray(windowList)) return malformed("windows", "not-array");
-  const windows: Array<{ receipts: unknown[]; checkpoints: unknown[]; extract: unknown }> = [];
+  const windows: Array<{ receipts: unknown[]; checkpoints: unknown[]; checkpointSlh: unknown[]; extract: unknown }> = [];
   for (const [index, window] of ownItems(windowList).entries()) {
     const receipts = isRecord(window) ? ownData(window, "receipts") : undefined;
     if (!Array.isArray(receipts)) return malformed(`windows[${index}].receipts`, "not-array");
     const checkpoints = ownData(window as object, "checkpoints");
     if (!Array.isArray(checkpoints)) return malformed(`windows[${index}].checkpoints`, "not-array");
-    windows.push({ receipts, checkpoints, extract: ownData(window as object, "extract") });
+    const checkpointSlh = slh ? slhItemsOf(ownData(window as object, "checkpointSlh")) : [];
+    if (checkpointSlh === "not-array") return malformed(`windows[${index}].checkpointSlh`, "not-array");
+    windows.push({ receipts, checkpoints, checkpointSlh, extract: ownData(window as object, "extract") });
   }
   const inclusionValue = source.inclusionReceipts;
   const inclusions = listOf(inclusionValue);
@@ -1517,6 +1877,7 @@ export function prepareHybridWindowsLayer(
   const items = windows.map((window) => ({
     receipts: ownItems(window.receipts),
     checkpoints: ownItems(window.checkpoints),
+    checkpointSlh: window.checkpointSlh,
     extract: window.extract,
   }));
   const inclusionItems = Array.isArray(inclusions) ? ownItems(inclusions) : [];
@@ -1531,14 +1892,18 @@ export function prepareHybridWindowsLayer(
   if (empty && !records.strict) return malformed("input", "hybrid-evidence-empty");
 
   // (a) 7. The hex budget over the run: each run member once, then each
-  // window's receipts, checkpoints and own extract, once, with that window.
+  // window's receipts, checkpoints, SLH-DSA objects and own extract, once,
+  // with that window. The anchor's SLH-DSA object is a run member.
   const memberHex: unknown[] = [];
   inclusionRecordHex(inclusionItems, memberHex);
   manifestRecordHex(ownData(classic, "manifest"), memberHex);
+  const anchorSlh = slh ? ownField(classic, "anchorCheckpointSlh") : undefined;
+  if (slh) slhRecordHex([anchorSlh], memberHex);
   chargeHexBudget([anchor, ...inclusionBodies, ...erasureChargeItems(presentedRecords)], memberHex, run.hex);
   for (const window of items) {
     const windowHex: unknown[] = [];
     receiptRecordHex(window.receipts, windowHex);
+    slhRecordHex(window.checkpointSlh, windowHex);
     extractRecordHex(window.extract, windowHex);
     chargeHexBudget([...window.receipts, ...window.checkpoints], windowHex, run.hex);
   }
@@ -1564,15 +1929,38 @@ export function prepareHybridWindowsLayer(
     while (findingRoles.length < findings.length) findingRoles.push(role);
   };
   const judgedAnchor = anchor === undefined ? undefined : judgeAnchor(verdicts, anchor, findings);
+  // Under a policy with `checkpointSlh`, the anchor's object right after the
+  // anchor's own findings, in the anchor's role. Under a required signature,
+  // an anchor without an accepted object is refused, and no window uses it.
+  const slhAccepted = new Set<string>();
+  const anchorKept = !slh || judgeAnchorSlh(verdicts, anchorSlh, judgedAnchor?.classicCoseBytes, findings, slhAccepted);
   markRun("anchor");
-  const acceptedAnchor = judgedAnchor?.inner;
-  const anchorHex = judgedAnchor?.hex;
+  const acceptedAnchor = anchorKept ? judgedAnchor?.inner : undefined;
+  const anchorHex = anchorKept ? judgedAnchor?.hex : undefined;
   const extractPair = records[extractKind];
   const windowVerdicts: HybridWindowVerdicts[] = items.map((window) => {
     const own: HybridFinding[] = [];
     const receipts = judgeReceipts(verdicts, window.receipts, own);
-    const checkpointHexes: string[] = [];
-    const checkpoints = judgeCheckpoints(verdicts, window.checkpoints, own, checkpointHexes);
+    let checkpointHexes: string[] = [];
+    const acceptedCheckpoints: AcceptedCheckpoint[] = [];
+    let checkpoints = judgeCheckpoints(
+      verdicts,
+      window.checkpoints,
+      own,
+      checkpointHexes,
+      slh ? acceptedCheckpoints : undefined,
+    );
+    // Under a policy with `checkpointSlh`, the window's SLH-DSA objects after
+    // its checkpoints and before its extract, matched against this window's
+    // accepted checkpoints only. A checkpoint refused as `slh-absent` leaves
+    // the window's accepted set and its hexes: the classic walk does not
+    // receive it, and the next window does not anchor on it.
+    if (slh) {
+      const judged = judgeSlhObjects(verdicts, window.checkpointSlh, acceptedCheckpoints, SLH_IDS, own);
+      checkpoints = keptOnly(checkpoints, judged.keep);
+      checkpointHexes = keptOnly(checkpointHexes, judged.keep);
+      for (const digest of judged.withObject) slhAccepted.add(digest);
+    }
     // Without its pair the extract is taken as presented, as in A4.
     const accepted =
       window.extract !== undefined &&
@@ -1588,7 +1976,14 @@ export function prepareHybridWindowsLayer(
     };
   });
   const judgedInclusions = Array.isArray(inclusions)
-    ? judgeInclusions(verdicts, inclusionItems, inclusionBodies, findings, findingRoles)
+    ? judgeInclusions(
+        verdicts,
+        inclusionItems,
+        inclusionBodies,
+        findings,
+        findingRoles,
+        policyRequiresCheckpointSlh(policy) ? slhAccepted : undefined,
+      )
     : undefined;
   const inclusionReceipts = judgedInclusions
     ? judgedInclusions.list

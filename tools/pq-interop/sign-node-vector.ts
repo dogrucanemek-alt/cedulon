@@ -7,19 +7,50 @@
  * v2: each record's `node-positive.json`, the record of its `positive.json`
  * signed again by the Node reference with the pairs of the record's own
  * signers (derived from the v2 seed labels) and `expected` null, for
- * `v2-expected.ts` to write. The v2
+ * `v2-expected.ts` to write. Then the SLH-DSA pins, the `checkpoint-slh`
+ * files (a hybrid checkpoint signed with the `issuer` pair and its SLH-DSA
+ * objects, `expected` null), and their PROVENANCE.md section. The SLH-DSA
+ * signatures are hedged too, so each of those files is written only when it
+ * is absent; a present pin must equal the one its labels derive. The v2
  * directory is the argument, `interop/pq/v2` by default; run it after
  * `generate -set v2`.
  *
  *   node --experimental-strip-types tools/pq-interop/sign-node-vector.ts [v2 directory]
  */
-import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, createPublicKey, generateKeyPairSync, verify, type KeyObject } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MemoryTransparencyService } from "@cedulon/checkpoint";
+import {
+  buildCheckpointClaims,
+  checkpointHash,
+  checkpointToCbor,
+  MemoryTransparencyService,
+  signCheckpointSlh,
+  signHybridCheckpoint,
+  type CheckpointClaims,
+  type CheckpointSlhSignature,
+  type HybridCheckpoint,
+} from "@cedulon/checkpoint";
 import { signHybridDecisionRecord, type DecisionRecordClaims } from "@cedulon/core";
-import { pemPqSigner, pemSigner } from "@cedulon/cose";
+import {
+  cborMap,
+  COSE_ALG_ED25519,
+  COSE_HDR_ALG,
+  COSE_HDR_CONTENT_TYPE,
+  COSE_HDR_KID,
+  CTY_CHECKPOINT,
+  decodeCoseSign1,
+  encodeCbor,
+  encodeCoseSign1,
+  hexToBytes,
+  pemPqSigner,
+  pemSigner,
+  pemSlhSigner,
+  sigStructure,
+  signSlhCoseSign1,
+  type SlhSigner,
+} from "@cedulon/cose";
 import { signHybridEffectExtract, type EffectExtractClaims } from "@cedulon/effect-extract";
 import { signHybridManifest, type TradeManifestBody } from "@cedulon/manifest";
 import {
@@ -39,7 +70,21 @@ import {
   type SpendReceiptClaims,
 } from "@cedulon/receipts";
 import { signHybridRailExtract, type RailExtractBody } from "@cedulon/x402-adapter";
-import { formatVectorJson, nodeClassicOf, readVectorFile, signerKeys, V2_NODE_RECORDS, type V2Signer } from "../../tests/pq-v2-vectors.ts";
+import {
+  canonicalJson,
+  formatVectorJson,
+  nodeClassicOf,
+  readVectorFile,
+  RECORD_FILES,
+  signerKeys,
+  slhKeys,
+  slhPinValue,
+  slhSeedLabel,
+  SLH_SEED_PARTS,
+  V2_NODE_RECORDS,
+  V2_SLH_KEYS,
+  type V2Signer,
+} from "../../tests/pq-v2-vectors.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 if (process.argv.length > 3) {
@@ -232,5 +277,247 @@ function signV2(dir: string): void {
   }
 }
 
+// ---------------------------------------------------------------------------
+// checkpoint-slh: the SLH-DSA signature of a hybrid checkpoint.
+
+const SLH_RECORD = "checkpoint-slh";
+const SLH_PAIR = "cedulon-slh-pair";
+const SLH_SIG_LEN = 29_792;
+const SLH_ISSUER_ID = "cedulon-pq-v2 issuer";
+/** The claims of the checkpoint every file carries: epoch 1, no receipts, one minute from 2026-01-01T00:00:00Z. */
+const SLH_CLAIMS: CheckpointClaims = buildCheckpointClaims(1, [], 1_767_225_600_000, 1_767_225_660_000, null);
+
+/** Each pin is written when absent; a present pin must have the bytes its labels and PK.root give. */
+function writeSlhPins(dir: string): void {
+  const pins = join(dir, "pins");
+  mkdirSync(pins, { recursive: true });
+  for (const key of V2_SLH_KEYS) {
+    const target = join(pins, `${key.name}.json`);
+    const text = formatVectorJson(slhPinValue(key.name));
+    if (existsSync(target)) {
+      if (readFileSync(target, "utf8") !== text) throw new Error(`pins/${key.name}.json differs from the key its labels derive`);
+      console.log(`pins/${key.name}.json already present`);
+      continue;
+    }
+    writeFileSync(target, text);
+    console.log(`wrote pins/${key.name}.json`);
+  }
+}
+
+const SLH_PROVENANCE_MARKER = "### `checkpoint-slh`";
+
+/** The PROVENANCE.md text for the SLH-DSA keys and the checkpoint-slh files. It names no runtime version: a regeneration compares its bytes. */
+function slhProvenanceSection(): string {
+  const label = (key: (typeof V2_SLH_KEYS)[number]) => SLH_SEED_PARTS.map((part) => `\`${slhSeedLabel(key.signer, key.set, part)}\``).join(", ");
+  return [
+    "",
+    SLH_PROVENANCE_MARKER,
+    "",
+    "- signers: `issuer` (the hybrid checkpoint), `other` (the classic octets",
+    "  `neg-pair-digest.json` is bound to), and the SLH-DSA keys `issuer-slh-sha2`,",
+    "  `issuer-slh-shake`, and `other-slh-sha2`",
+    "- seeds: none",
+    "- writer: the second command above, after the `node-positive.json` files",
+    "- reproducibility: verified, not regenerated. SLH-DSA signing in Node is",
+    "  hedged, as ML-DSA-87 signing is, so the command writes only a file that",
+    "  is absent, as it writes `node-positive.json`, and a second run does not",
+    "  reproduce the bytes. `SHA256SUMS` pins the committed files; a regenerated",
+    "  tree is compared with them by verdict.",
+    "- SLH-DSA signature: the standard-library runner checks every step of",
+    "  these files but the SLH-DSA verification, and exits 3 on",
+    "  `positive-sha2.json`, `positive-shake.json`, `neg-signature-sha2.json`,",
+    "  and `neg-signature-shake.json`. `tools/pq-interop-slh`, a separate Go",
+    "  module that pins and vendors `github.com/cloudflare/circl` v1.6.5, is the",
+    "  same runner with that verification (`sign/slhdsa`, pure SLH-DSA, the",
+    "  empty context string, over the ToBeSigned octets) and decides those four",
+    "  as well. From the repository root it builds offline with",
+    "  `GOTOOLCHAIN=local GOPROXY=off go build -C tools/pq-interop-slh -o ../../build/pq-interop-slh .`",
+    "  and takes the runner's arguments:",
+    "  `build/pq-interop-slh verify -record checkpoint-slh -receipt interop/pq/v2/checkpoint-slh/positive-sha2.json -pins interop/pq/v2/pins`.",
+    "",
+    "## SLH-DSA keys",
+    "",
+    "Each SLH-DSA key is derived from three labels, each hashed with SHA-256.",
+    "The 96 octets SK.seed, SK.prf, and PK.seed, in that order, are the seed of",
+    "`openssl genpkey -algorithm SLH-DSA-SHA2-256s -pkeyopt hexseed:<hex>`",
+    "(`SLH-DSA-SHAKE-256s` for `slh-dsa-shake-256s`). The keys are the result",
+    "of that derivation with OpenSSL 3.5.9, and the OpenSSL 3.5.8 command line",
+    "derives the same three keys. Node cannot compute PK.root, the public root",
+    "of key generation, from the seeds, so the writer holds",
+    "PK.root (the last 32 octets of the SPKI) and builds the PKCS#8 from the",
+    "three seeds and PK.root. The SPKI DER SHA-256 below and an SLH-DSA",
+    "signature that verifies under the pinned SPKI check the derivation.",
+    "",
+    "| Key | Signer | Parameter set | Labels | SPKI DER SHA-256 |",
+    "| --- | --- | --- | --- | --- |",
+    ...V2_SLH_KEYS.map((key) => `| \`${key.name}\` | \`${key.signer}\` | \`${key.set}\` | ${label(key)} | ${key.spkiSha256} |`),
+    "",
+    "`pins/<key>.json` holds `slhDsaSpkiPem` and `akpCoseKeyHex`: the AKP",
+    "COSE_Key (kty 7, `alg` -65537 or -65538, and `pub`), whose 64-octet `pub`",
+    "is the SPKI's last 64 octets.",
+    "",
+  ].join("\n");
+}
+
+/** Appended once, to a PROVENANCE.md that `generate` wrote; a directory without one gets none. */
+function writeSlhProvenance(dir: string): void {
+  const path = join(dir, "PROVENANCE.md");
+  if (!existsSync(path)) {
+    console.log("no PROVENANCE.md; the SLH-DSA section is not written");
+    return;
+  }
+  const provenance = readFileSync(path, "utf8");
+  if (provenance.includes(SLH_PROVENANCE_MARKER)) {
+    console.log("PROVENANCE.md already has the SLH-DSA section");
+    return;
+  }
+  writeFileSync(path, provenance.endsWith("\n") ? provenance + slhProvenanceSection() : `${provenance}\n${slhProvenanceSection()}`);
+  console.log("wrote the SLH-DSA section of PROVENANCE.md");
+}
+
+function once<T>(make: () => T): () => T {
+  let made: { value: T } | null = null;
+  return () => (made ??= { value: make() }).value;
+}
+
+function hexOf(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("hex");
+}
+
+/** The SLH-DSA signer of a key of V2_SLH_KEYS, and its public key. */
+function slhSignerOf(name: string): { signer: SlhSigner; spkiDer: Buffer; key: KeyObject } {
+  const keys = slhKeys(name);
+  const key = createPublicKey(keys.publicKeyPem);
+  return { signer: pemSlhSigner(keys.privateKeyPem, keys.publicKeyPem), spkiDer: key.export({ type: "spki", format: "der" }), key };
+}
+
+/** The protected header `signSlhCoseSign1` writes, with `alg` and the pair's second value given separately. */
+function slhHeader(alg: number, pairAlg: number, spkiDer: Buffer, classicOctets: Uint8Array): Uint8Array {
+  return encodeCbor(
+    cborMap([
+      [COSE_HDR_ALG, alg],
+      [COSE_HDR_CONTENT_TYPE, CTY_CHECKPOINT],
+      [COSE_HDR_KID, new Uint8Array(createHash("sha256").update(spkiDer).digest().subarray(0, 8))],
+      [SLH_PAIR, [1, [COSE_ALG_ED25519, pairAlg], new Uint8Array(createHash("sha384").update(classicOctets).digest())]],
+    ]),
+  );
+}
+
+/** An object over this header and payload whose signature verifies under the key, so its only fault is the one the header or payload states. */
+function slhObject(header: Uint8Array, payload: Uint8Array, signer: ReturnType<typeof slhSignerOf>): CheckpointSlhSignature {
+  const tbs = sigStructure(header, payload);
+  const signature = signer.signer.sign(tbs);
+  if (!verify(null, Buffer.from(tbs), signer.key, Buffer.from(signature))) throw new Error("the SLH-DSA signature does not verify under its pin");
+  return { slh: 1, slhCoseHex: hexOf(encodeCoseSign1({ protectedHeader: header, unprotected: {}, payload, signature })) };
+}
+
+/** The signature is the last item: its last octet changed. */
+function signatureOctetChanged(obj: CheckpointSlhSignature): CheckpointSlhSignature {
+  const hex = obj.slhCoseHex;
+  const last = (parseInt(hex.slice(-2), 16) ^ 0x01).toString(16).padStart(2, "0");
+  return { slh: 1, slhCoseHex: hex.slice(0, -2) + last };
+}
+
+/** The same COSE_Sign1 with the signature's last octet removed: 29,791 octets. */
+function signatureShortened(obj: CheckpointSlhSignature): CheckpointSlhSignature {
+  const hex = obj.slhCoseHex;
+  const at = hex.length - SLH_SIG_LEN * 2 - 6;
+  if (hex.slice(at, at + 6) !== "597460") throw new Error("the signature is not the last item of 29,792 octets");
+  return { slh: 1, slhCoseHex: `${hex.slice(0, at)}59745f${hex.slice(at + 6, -2)}` };
+}
+
+type SlhCase = { readonly slhPins?: readonly string[]; readonly slhRequired?: true; readonly slh: (() => unknown) | null };
+
+/**
+ * The fourteen files of section 6 of the SLH-DSA checkpoint design note.
+ * Every file carries one hybrid checkpoint, signed with the `issuer` pair.
+ * A file already present is read, so that a run that writes only some files
+ * keeps them related to the present positive files.
+ */
+function slhCases(out: string): { readonly checkpoint: () => HybridCheckpoint; readonly cases: Readonly<Record<string, SlhCase>> } {
+  const presentEvidence = (name: string): Record<string, unknown> | undefined => {
+    const path = join(out, name);
+    return existsSync(path) ? (readVectorFile(readFileSync(path), `${SLH_RECORD}/${name}`).evidence as Record<string, unknown>) : undefined;
+  };
+  const sha2File = presentEvidence("positive-sha2.json");
+  const shakeFile = presentEvidence("positive-shake.json");
+  const checkpoint = once((): HybridCheckpoint => {
+    const found = (sha2File?.checkpoint ?? shakeFile?.checkpoint) as HybridCheckpoint | undefined;
+    if (sha2File !== undefined && shakeFile !== undefined && canonicalJson(sha2File.checkpoint) !== canonicalJson(shakeFile.checkpoint)) {
+      throw new Error("positive-sha2.json and positive-shake.json carry different checkpoints");
+    }
+    return found ?? (JSON.parse(JSON.stringify(signHybridCheckpoint(SLH_CLAIMS, ...v2Pair("issuer")))) as HybridCheckpoint);
+  });
+  const classic = once(() => hexToBytes(checkpoint().checkpoint.coseHex));
+  const payload = once(() => decodeCoseSign1(classic()).payload);
+  const sha2Key = once(() => slhSignerOf("issuer-slh-sha2"));
+  const sha2 = once(() => (sha2File?.slh as CheckpointSlhSignature | undefined) ?? signCheckpointSlh(checkpoint(), sha2Key().signer));
+  const shake = once(() => (shakeFile?.slh as CheckpointSlhSignature | undefined) ?? signCheckpointSlh(checkpoint(), slhSignerOf("issuer-slh-shake").signer));
+  const SHA2 = ["issuer-slh-sha2"];
+  const SHAKE = ["issuer-slh-shake"];
+  const cases: Readonly<Record<string, SlhCase>> = Object.freeze({
+    "positive-sha2.json": { slhPins: SHA2, slh: sha2 },
+    "positive-shake.json": { slhPins: SHAKE, slh: shake },
+    "absent.json": { slhPins: SHA2, slh: null },
+    // The object is not read without slhPins.
+    "unconfigured.json": { slh: () => signatureOctetChanged(sha2()) },
+    "neg-required-absent.json": { slhPins: SHA2, slhRequired: true, slh: null },
+    "neg-signature-sha2.json": { slhPins: SHA2, slh: () => signatureOctetChanged(sha2()) },
+    "neg-signature-shake.json": { slhPins: SHAKE, slh: () => signatureOctetChanged(shake()) },
+    "neg-wrong-key.json": { slhPins: SHA2, slh: () => signCheckpointSlh(checkpoint(), slhSignerOf("other-slh-sha2").signer) },
+    // alg -65538, and the pair names it, under the SHA2 key's kid, signed by the SHA2 key.
+    "neg-key-alg.json": { slhPins: SHA2, slh: () => slhObject(slhHeader(-65538, -65538, sha2Key().spkiDer, classic()), payload(), sha2Key()) },
+    // The same claims signed by the `other` pair: the same payload, other classic octets.
+    "neg-pair-digest.json": {
+      slhPins: SHA2,
+      slh: () => {
+        const another = signHybridCheckpoint(checkpoint().checkpoint.claims, ...v2Pair("other"));
+        return { slh: 1, slhCoseHex: hexOf(signSlhCoseSign1(hexToBytes(another.checkpoint.coseHex), sha2Key().signer, CTY_CHECKPOINT)) };
+      },
+    },
+    "neg-pair-value.json": { slhPins: SHA2, slh: () => slhObject(slhHeader(-65537, -65538, sha2Key().spkiDer, classic()), payload(), sha2Key()) },
+    // The payload of the next checkpoint, the digest of this one.
+    "neg-payload.json": {
+      slhPins: SHA2,
+      slh: () => {
+        const claims = checkpoint().checkpoint.claims;
+        const next = buildCheckpointClaims(claims.epoch + 1, [], claims.endMs, claims.endMs + 60_000, checkpointHash(checkpoint().checkpoint));
+        return slhObject(slhHeader(-65537, -65537, sha2Key().spkiDer, classic()), checkpointToCbor(next), sha2Key());
+      },
+    },
+    "neg-signature-length.json": { slhPins: SHA2, slh: () => signatureShortened(sha2()) },
+    // A key carried in the object, under the name of a pin member.
+    "neg-members.json": { slhPins: SHA2, slh: () => ({ ...sha2(), slhDsaSpki: slhPinValue("issuer-slh-sha2").slhDsaSpkiPem }) },
+  });
+  return { checkpoint, cases };
+}
+
+/** Each file of the checkpoint-slh table that is absent, with `expected` null for `v2-expected.ts` to write. */
+function signCheckpointSlhFiles(dir: string): void {
+  const out = join(dir, SLH_RECORD);
+  mkdirSync(out, { recursive: true });
+  const { checkpoint, cases } = slhCases(out);
+  const names = Object.keys(RECORD_FILES[SLH_RECORD]!).sort();
+  if (Object.keys(cases).sort().join("\n") !== names.join("\n")) throw new Error(`the ${SLH_RECORD} cases differ from its files`);
+  for (const [name, c] of Object.entries(cases)) {
+    const target = join(out, name);
+    if (existsSync(target)) {
+      console.log(`${SLH_RECORD}/${name} already present; leaving the hedged signature in place`);
+      continue;
+    }
+    const policy: Record<string, unknown> = { issuerId: SLH_ISSUER_ID, pins: ["issuer"] };
+    if (c.slhPins !== undefined) policy.slhPins = [...c.slhPins];
+    if (c.slhRequired !== undefined) policy.slhRequired = c.slhRequired;
+    const evidence: Record<string, unknown> = { checkpoint: checkpoint() };
+    if (c.slh !== null) evidence.slh = c.slh();
+    const file = { record: SLH_RECORD, verify: "verifyHybridCheckpoint", input: { evidence, caller: { policy } }, expected: null };
+    writeFileSync(target, formatVectorJson(file));
+    console.log(`wrote ${SLH_RECORD}/${name}`);
+  }
+}
+
 signV1();
 signV2(v2Dir);
+writeSlhPins(v2Dir);
+signCheckpointSlhFiles(v2Dir);
+writeSlhProvenance(v2Dir);

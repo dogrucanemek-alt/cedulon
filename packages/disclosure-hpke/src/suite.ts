@@ -36,7 +36,7 @@ export const COSE_HDR_EK = -4;
 export const LABEL_KEM_STATEMENT_HASH = -71001;
 /** COSE_Encrypt0 protected header: the hash of the one receipt sealed inside, 32-octet bstr. */
 export const LABEL_RECEIPT_HASH = -71002;
-/** Sealed plaintext map: the array `[presentation, pqHalf]` of one receipt. */
+/** Sealed plaintext map: `[presentation, pqHalf]`, or the compact `[presentation, detachedIssuerHalf, holderPqHalf]`. */
 export const LABEL_PRESENTATION = -71011;
 /** Sealed plaintext map: the pad, a bstr of zero octets. */
 export const LABEL_PAD = -71012;

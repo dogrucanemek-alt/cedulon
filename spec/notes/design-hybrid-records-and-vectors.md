@@ -430,7 +430,7 @@ rule, and checks `signature` under the pair's Ed25519 half, which must
 be the carried key. It checks `pqCoseHex` under the pair's ML-DSA half,
 with the content type and pair digest above, and requires the PQ payload
 to equal the RFC 8785 octets of the snapshot's `body`, the comparison
-`tools/pq-interop/presented.go:281` already makes for receipt claims.
+`tools/pq-interop/runner/presented.go:282` already makes for receipt claims.
 `trust.publicKeyPem` keeps its 0.23.0 meaning in the audit.
 
 ### The hybrid manifest type
@@ -1853,7 +1853,7 @@ Every reader then refuses the configuration with that code. The four
 - Python and Java keep the unit and accept. They add the check.
 - Go's `encoding/json` turns it into U+FFFD, and the verifier accepts
   the substitute. The Go verifier reads policy text the way
-  `tools/pq-interop/jsjson.go:268-272` does and refuses. It MUST NOT
+  `tools/pq-interop/runner/jsjson.go:270-272` does and refuses. It MUST NOT
   substitute U+FFFD.
 - Rust's `serde_json` refuses the file before the verifier runs. It
   reports `hybrid-policy-invalid`.
@@ -1867,7 +1867,7 @@ Already settled by the drafts and the code, and unchanged:
   text is UTF-8, and the reference refuses to encode one
   (`packages/cose/src/cbor.ts:80-85`). Its decoder is fatal on
   ill-formed UTF-8 (`cbor.ts:51-59`). The Go tool refuses it as
-  `cbor-invalid-text` (`tools/pq-interop/cbor.go:198-199`). Every
+  `cbor-invalid-text` (`tools/pq-interop/runner/cbor.go:229-230`). Every
   verifier MUST refuse such a payload. It MUST NOT replace the octets.
 - `disputeId` must be well-formed (`packages/receipts/src/dispute.ts:282-286`,
   `:380-386`). Otherwise it is `dispute-shape`.
@@ -1875,7 +1875,7 @@ Already settled by the drafts and the code, and unchanged:
   comparison as `lone-surrogate`
   (`spec/draft-dogru-cedulon-core-08.md:1794-1804`). The Go tool keeps
   the unit, as `JSON.parse` does, and refuses it there
-  (`tools/pq-interop/jsjson.go:12-16`, `:562-566`).
+  (`tools/pq-interop/runner/jsjson.go:13-16`, `:564-566`).
 
 ### Where the records are specified
 
@@ -1917,7 +1917,7 @@ from 0.24.0. An auditor that claims "every record hybrid" MUST run with
 
 | Verifier | Where named | Run by CI | Verifies at `53ccc08` |
 | --- | --- | --- | --- |
-| `tools/pq-interop`, Go 1.27, standard library only | `tools/pq-interop/README.md:3-4` | yes: the `pq` job, `.github/workflows/posix-full.yml:52-79`, runs `npm run test:pq` (`package.json:39`) with `CEDULON_REQUIRE_PQ=1`. `tests/pq-json-differential.test.ts:553` builds the tool and compares verdicts (`:892`, `:899`). The other workflows install the same Go (`macos-full.yml:41-45`, `windows-full.yml:39-43`, `release.yml:96-100`). | hybrid receipts and checkpoints only (`main.go:196`, content types at `cose.go:21-22`, role at `cose.go:322-325`, claims at `presented.go:16-42`) |
+| `tools/pq-interop`, Go 1.27, standard library only | `tools/pq-interop/README.md:3-4` | yes: the `pq` job, `.github/workflows/posix-full.yml:52-84`, builds `tools/pq-interop-slh` and runs `npm run test:pq` (`package.json:39`) with `CEDULON_REQUIRE_PQ=1` and `CEDULON_REQUIRE_SLH=1` (`.github/workflows/posix-full.yml:77-84`). `tests/pq-json-differential.test.ts:553` builds the tool and compares verdicts (`:892`, `:899`). The other workflows install the same Go (`macos-full.yml:41-45`, `windows-full.yml:39-43`, `release.yml:96-100`). | hybrid receipts and checkpoints only (`main.go:196`, content types at `cose.go:21-22`, role at `cose.go:322-325`, claims at `presented.go:16-42` [now `tools/pq-interop/runner/`]) |
 | `scitt-cose`, Python, a third-party runner at commit `233ad45` | `interop/scitt/README.md:146-149` | no. CI runs `npm run test:interop-scitt` (`posix-full.yml:50`), which is TypeScript only (`interop/scitt/README.md:143-144`). | the six cases of `interop/scitt/v1`, without `cedulon_inner_checkpoint` (`interop/scitt/README.md:153-158`) |
 | An outside reviewer's Python environment (Python 3.14.4, cbor2 6.1.4, cryptography 50.0.1) | `docs/INTEROP_RUN.md:150-176`, `docs/EXTERNAL_REVIEW.md:185-190`, `docs/STATUS.md:1235-1237` | no: a recorded run | the Appendix A Ed25519 receipt vectors of draft-dogru-cedulon-04 and -05 |
 | `cedulon-verifiers`: Python, Go, Rust, Java | nowhere in this repository: no file at `53ccc08` names `cedulon-verifiers` or `cedulon-verify`. R1 links it from `README.md` and `docs/STATUS.md`. | yes: its CI runs the four suites, as the review of the first revision found at `5620b8d` | 155 receipts, 133 checkpoints, 211 hybrid receipts, 102 CBOR decoder cases (`README.md:31`). The draft branch adds 75 erasure cases (`README.md:9`, `:33`). |
@@ -2177,11 +2177,11 @@ The generator writes `expected` by running the TypeScript reference on
 the file, through the verify function the file names. A test fails when
 a committed `expected` differs from the reference result. The Go
 generator's check table records the Go detail separately, as
-`tools/pq-interop/main.go:770-795` does for `v1`. For `v2` it is the
-`checks` member of each `v2Records` row (`tools/pq-interop/v2.go:155-184`):
+`tools/pq-interop/runner/main.go:780-799` does for `v1`. For `v2` it is the
+`checks` member of each `v2Records` row (`tools/pq-interop/runner/v2.go:184-185`):
 the Go code and detail of every file the generator writes.
 `generate -set v2` runs it on each record directory it writes
-(`v2.go:237-265`, `:295`), and `go test` runs it on the committed files.
+(`tools/pq-interop/runner/v2.go:483-494`), and `go test` runs it on the committed files.
 
 A `disclosure-record` vector carries everything `verifyDisclosureRecord`
 reads (`dispute.ts:1107-1113`), not the record alone:
@@ -2277,6 +2277,10 @@ Record-specific files:
 | `sealed/neg-statement-hash.json` | `kemStatementHash` of another statement | `disclosure-statement-hash` |
 | `sealed/neg-alg.json` | `alg` other than -65601 | `disclosure-alg` |
 | `sealed/neg-detached.json` | nil ciphertext | `disclosure-encoding` |
+| `sealed/positive-holder.json` | a disclosure record listing one receipt that names claim -71101, sealed as the compact triple `[presentation, detachedIssuerHalf, holderPqHalf]` | opened; the receipt equal to `receipts`, and the plaintext equal to its `plaintexts` entry |
+| `sealed/neg-holder-missing.json` | the same receipt as a two-element plaintext, without the holder half | `pq-signature-missing` |
+| `sealed/neg-holder-changed.json` | the compact triple with one holder-half octet changed | `pq-signature-bad` |
+| `sealed/neg-issuer-payload.json` | the compact triple whose issuer half carries a three-octet payload instead of `null` | `disclosure-encoding` |
 
 The `dispute` and `sealed` names are the refusal names of
 `spec/notes/disclosure-record.md` and of
@@ -2476,21 +2480,21 @@ B2b. B2a, B2b, and B3 add records to it. Apart from the `dispute` and
 - `verify` gains `-record <record>`. The default is `receipt`, which
   behaves as today. With another record, `-pins` names the `v2/pins`
   directory, and the signer names in the file's `caller` select the
-  pin files in it (B1 item 3). `-role` keeps its meaning (`main.go:526`). A
+  pin files in it (B1 item 3). `-role` keeps its meaning (`tools/pq-interop/runner/main.go:572`). A
   record other than `receipt` or `checkpoint` uses the `receipt` pair
   role. `-role checkpoint` with such a record is a usage error
   (exit 2).
-- Content types: the constants at `cose.go:21-22` gain the record
-  types. The check at `cose.go:322-325` selects by record.
-- Claims: `presented.go` gains one CBOR decoder per record, with the
+- Content types: the constants at `tools/pq-interop/runner/cose.go:21-22` gain the record
+  types. The check at `tools/pq-interop/runner/cose.go:309-344` selects by record.
+- Claims: `tools/pq-interop/runner/presented.go` gains one CBOR decoder per record, with the
   labels of `spec/notes/disclosure-record.md:25-32`, `:65-73`,
   `:115-122`, and the erasure labels -70901 to -70905. Each decoder
-  compares with `sameJCS` (`presented.go:281`) where the reference
+  compares with `sameJCS` (`tools/pq-interop/runner/presented.go:282`) where the reference
   compares presented claims. For `disclosure-record` it compares the
   seven named members of the presented claims with the signed payload
   and ignores any other member, as the reference does
-  (`dispute.ts:462-494`, `:1018-1032`; in Go `record.go:704-719`,
-  `presented.go:910-912`). It applies the rules each note states for
+  (`dispute.ts:462-494`, `:1018-1032`; in Go `tools/pq-interop/runner/record.go:926-928`,
+  `tools/pq-interop/runner/presented.go:909-911`). It applies the rules each note states for
   the record alone: sorted and unique arrays, the text bounds, and the
   label set.
 - `-record disclosure-record` reads `opening` from `evidence`, and
@@ -2528,8 +2532,8 @@ B2b. B2a, B2b, and B3 add records to it. Apart from the `dispute` and
 - `tests/pq-cose.test.ts:444-458` gains the same completeness check
   for `v2`, recursive.
 - The CI command that accepts `v2` is the one that accepts `v1`:
-  `npm run test:pq` with `CEDULON_REQUIRE_PQ=1` in the `pq` job
-  (`.github/workflows/posix-full.yml:76-79`). Today the differential
+  `npm run test:pq` with `CEDULON_REQUIRE_PQ=1` and `CEDULON_REQUIRE_SLH=1` in the `pq` job
+  (`.github/workflows/posix-full.yml:81-84`). Today the differential
   test skips when Go is absent (`tests/pq-json-differential.test.ts:558-561`),
   even under `CEDULON_REQUIRE_PQ=1`. Only that variable fails a missing
   ML-DSA runtime (`:554-557`). The job installs Go
