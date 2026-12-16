@@ -319,6 +319,7 @@ describe("the SLH-DSA verification probe", () => {
   });
 
   it("refuses a runtime whose SLH-DSA probe fails as slh-runtime and imports no key", () => {
+    if (!requirePositiveRuntime()) return;
     const run = probeChild("sha2", "slh-dsa-sha2-256s");
     assert.deepEqual(run.first, { ok: false, code: "pq-unsupported-runtime", detail: "slh-runtime" });
     assert.deepEqual(run.second, { ok: false, code: "pq-unsupported-runtime", detail: "slh-runtime" });
@@ -379,6 +380,7 @@ function logged<T extends object>(target: T, name: string, log: string[]): T {
 
 describe("compatibility: a configuration without checkpointSlh", () => {
   it("is read with the same reads in the same order as before checkpointSlh existed", () => {
+    if (!requirePositiveRuntime()) return;
     const log: string[] = [];
     const pin = logged(pairPin(), "pin", log);
     const config = logged(
@@ -396,6 +398,7 @@ describe("compatibility: a configuration without checkpointSlh", () => {
   });
 
   it("keeps every refusal it gave before checkpointSlh existed", () => {
+    if (!requirePositiveRuntime()) return;
     const pin = pairPin();
     const cases: [string, unknown, { ok: true } | { code: string; detail: string }][] = [
       ["not an object", "hybrid", { code: "hybrid-policy-invalid", detail: "config-type" }],
@@ -415,6 +418,7 @@ describe("compatibility: a configuration without checkpointSlh", () => {
   });
 
   it("does not read a checkpointSlh that is not an own enumerable member", () => {
+    if (!requirePositiveRuntime()) return;
     const hidden = baseConfig();
     let calls = 0;
     Object.defineProperty(hidden, "checkpointSlh", {
@@ -431,6 +435,7 @@ describe("compatibility: a configuration without checkpointSlh", () => {
   });
 
   it("runs no SLH-DSA probe and imports no SLH-DSA key", () => {
+    if (!requirePositiveRuntime()) return;
     const run = probeChild("none");
     assert.deepEqual(run.first, { ok: true });
     assert.deepEqual(run.slh.probeAttempts, { "slh-dsa-sha2-256s": 0, "slh-dsa-shake-256s": 0 });

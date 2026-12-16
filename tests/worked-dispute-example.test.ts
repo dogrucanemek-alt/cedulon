@@ -35,6 +35,8 @@ import {
   type ErasureRecord,
 } from "@cedulon/receipts";
 import { verifyHybridRailExtract } from "@cedulon/x402-adapter";
+import { requirePositiveHpkeRuntime } from "./helpers/disclosure-hpke.ts";
+import { requirePositiveRuntime } from "./pq-fixtures.ts";
 
 import {
   INTERACTION_ID,
@@ -156,13 +158,18 @@ function amountErasure(basis: "subject-request" | "retention-ended", erasedAtMs:
   );
 }
 
+// The example needs ML-DSA-87 and MLKEM1024-P384 (Node 24.7 or later). On another runtime every test returns first.
+const POSITIVE = requirePositiveRuntime() && requirePositiveHpkeRuntime();
+
 describe("worked dispute example", { timeout: 180_000 }, () => {
   before(async () => {
+    if (!POSITIVE) return;
     example = await buildWorkedDispute();
     earlySubjectRequest = amountErasure("subject-request", RECEIPT_TIMESTAMP_MS + 1000);
   });
 
   it("prints one line for items 2, 3, 4, 5, 7, 8 and 9, then both audits", () => {
+    if (!POSITIVE) return;
     const stdout = execFileSync(
       process.execPath,
       ["--experimental-strip-types", "examples/worked-dispute/run.ts"],
@@ -206,6 +213,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("recomputes payer and payee as the HMAC of role and interaction id, and shop-1 is not that", () => {
+    if (!POSITIVE) return;
     assert.equal(SEED_LABEL.domain, DOMAIN_LABEL);
     assert.equal(INTERACTION_ID, INTERACTION);
     const key = domainKey();
@@ -217,6 +225,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("audits the sealed presentation as balanced against the matching extract and settlement-without-receipt against the other", () => {
+    if (!POSITIVE) return;
     const balanced = auditOf([example.presentation], [example.checkpoint], example.matched);
     const unreceipted = auditOf([example.presentation], [example.checkpoint], example.unreceipted);
     assert.equal(balanced.ok, true, JSON.stringify(balanced.findings));
@@ -235,6 +244,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("names claim-outside-check when the opening requests payee and none of its checks read payee", () => {
+    if (!POSITIVE) return;
     const names = sorted([...REQUESTED, "payee"]);
     const opening = signHybridDisputeOpening(
       {
@@ -273,6 +283,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("names claim-not-requested when the disclosure adds payer, which the opening does not request", () => {
+    if (!POSITIVE) return;
     const record = signDisclosureRecord(
       {
         disputeId: example.opening.receipt.claims.disputeId,
@@ -298,6 +309,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("refuses a seal opened with another key", async () => {
+    if (!POSITIVE) return;
     const wrong = Uint8Array.from(example.kemPrivateKey);
     wrong[wrong.length - 1] = wrong[wrong.length - 1]! ^ 0xff;
     const opened = await verifyDisputeSealedHybrid(
@@ -313,6 +325,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("refuses a two-element sealed plaintext of this receipt as pq-signature-missing", async () => {
+    if (!POSITIVE) return;
     const verified = verifyKemStatement(example.kemStatement, [example.auditor.pin]);
     assert.equal(verified.ok, true, verified.ok ? "" : `${verified.code}: ${verified.detail}`);
     if (!verified.ok) return;
@@ -356,6 +369,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("warns recipient-retention-unstated and stays conditional when no retention statement is handed over", async () => {
+    if (!POSITIVE) return;
     const opened = await verifyDisputeSealedHybrid(
       disputeInput(undefined),
       trustWithRetention(false),
@@ -373,6 +387,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("warns retention-unstated when the checkpoint states no retention and the verifier requires it", () => {
+    if (!POSITIVE) return;
     const claims = { ...example.checkpoint.checkpoint.claims };
     delete claims.retentionUntilMs;
     const bare = signHybridCheckpoint(claims, example.gate.signer, example.gate.pqSigner);
@@ -381,6 +396,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("reports erasure-of-financial-claim when amount is erased before retention on a subject request, with a trusted clock", () => {
+    if (!POSITIVE) return;
     const report = auditOf([example.presentation], [example.checkpoint], example.matched, {
       records: [earlySubjectRequest],
       trustedNowMs: TRUSTED_NOW_MS,
@@ -389,6 +405,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("reports erasure-of-financial-claim for that same subject-request record when no trusted clock is given", () => {
+    if (!POSITIVE) return;
     const report = auditOf([example.presentation], [example.checkpoint], example.matched, {
       records: [earlySubjectRequest],
     });
@@ -396,6 +413,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("reports erasure-record-invalid when basis retention-ended is signed before the checkpoint retention", () => {
+    if (!POSITIVE) return;
     const record = amountErasure("retention-ended", RECEIPT_TIMESTAMP_MS + 1000);
     const report = auditOf([example.presentation], [example.checkpoint], example.matched, {
       records: [record],
@@ -405,6 +423,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("replaces disclosure-absent with claim-erased when amount is erased after the signed retention", () => {
+    if (!POSITIVE) return;
     const report = auditOf([example.erasurePresentation], [example.checkpoint], example.matched, {
       records: [example.erasureRecord],
       trustedNowMs: TRUSTED_NOW_MS,
@@ -418,6 +437,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("the opened presentation hash is the dispute result's receipt hash and the holder half is present", async () => {
+    if (!POSITIVE) return;
     const opened = await verifyDisputeSealedHybrid(
       disputeInput(example.retention),
       trustWithRetention(true),
@@ -436,6 +456,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("matches the committed seeds, public keys and policy byte for byte and lists each SHA-256", () => {
+    if (!POSITIVE) return;
     const readme = readFileSync(join(exampleDir, "README.md"), "utf8");
     const files = artifactFiles(example);
     assert.ok(files.length > 0);
@@ -451,6 +472,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
   });
 
   it("verifies the committed sample and a fresh run differs", () => {
+    if (!POSITIVE) return;
     const readme = readFileSync(join(exampleDir, "README.md"), "utf8");
     for (const file of sampleFiles(example)) {
       const disk = readFileSync(join(exampleDir, file.path));

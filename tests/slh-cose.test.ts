@@ -88,16 +88,19 @@ function slhKeys(kind: "slh-dsa-sha2-256s" | "slh-dsa-shake-256s") {
 }
 
 const RUNTIME = requirePositiveRuntime();
-const SHA2 = slhKeys("slh-dsa-sha2-256s");
-const SHAKE = slhKeys("slh-dsa-shake-256s");
-const UNPINNED = slhKeys("slh-dsa-sha2-256s");
+// On a runtime without ML-DSA-87 and SLH-DSA (Node 22) no key is made here and every test returns first.
+type SlhKeys = ReturnType<typeof slhKeys>;
+const NO_KEYS = undefined as unknown as SlhKeys;
+const SHA2 = RUNTIME ? slhKeys("slh-dsa-sha2-256s") : NO_KEYS;
+const SHAKE = RUNTIME ? slhKeys("slh-dsa-shake-256s") : NO_KEYS;
+const UNPINNED = RUNTIME ? slhKeys("slh-dsa-sha2-256s") : NO_KEYS;
 
 const PAYLOAD = Uint8Array.from(encodeCbor(cborMap([["epoch", 1], ["root", new Uint8Array(32).fill(5)]])));
 const ED = ed25519Pair();
 const CLASSIC = Uint8Array.from(signCoseSign1(PAYLOAD, ED.privateKeyPem, CTY_CHECKPOINT));
 /** The same payload under another Ed25519 key: other classic octets, one payload. */
 const CLASSIC_OTHER = Uint8Array.from(signCoseSign1(PAYLOAD, ed25519Pair().privateKeyPem, CTY_CHECKPOINT));
-const ML = mlDsa87Pair();
+const ML = RUNTIME ? mlDsa87Pair() : { publicKeyPem: "", privateKeyPem: "" };
 const PQ_HALF = RUNTIME ? Uint8Array.from(signPqCoseSign1(CLASSIC, pemPqSigner(ML.privateKeyPem, ML.publicKeyPem), CTY_CHECKPOINT)) : new Uint8Array(0);
 
 function config(checkpointSlh?: unknown): HybridPolicyConfig {
@@ -114,10 +117,11 @@ function policyOf(checkpointSlh?: unknown): HybridPolicy {
   return created.policy;
 }
 
-const SLH_PINS = [{ slhDsaSpki: SHA2.publicKeyPem }, { slhDsaSpki: SHAKE.publicKeyPem }];
-const REQUIRED = policyOf({ pins: SLH_PINS, required: true });
-const OPTIONAL = policyOf({ pins: SLH_PINS });
-const PLAIN = policyOf();
+const NO_POLICY = undefined as unknown as HybridPolicy;
+const SLH_PINS = RUNTIME ? [{ slhDsaSpki: SHA2.publicKeyPem }, { slhDsaSpki: SHAKE.publicKeyPem }] : [];
+const REQUIRED = RUNTIME ? policyOf({ pins: SLH_PINS, required: true }) : NO_POLICY;
+const OPTIONAL = RUNTIME ? policyOf({ pins: SLH_PINS }) : NO_POLICY;
+const PLAIN = RUNTIME ? policyOf() : NO_POLICY;
 
 type Layout = {
   alg?: number;
@@ -164,8 +168,8 @@ function objectOf(bytes: Uint8Array): { slh: 1; slhCoseHex: string } {
 }
 
 /** Signed once for the whole file: SLH-DSA signing takes most of a second. */
-const VALID_SHA2 = objectOf(slhCose({ signWith: SHA2.privateKey }));
-const CONTEXT_X = objectOf(slhCose({ signWith: SHA2.privateKey, context: Buffer.from("x") }));
+const VALID_SHA2 = RUNTIME ? objectOf(slhCose({ signWith: SHA2.privateKey })) : objectOf(new Uint8Array(0));
+const CONTEXT_X = RUNTIME ? objectOf(slhCose({ signWith: SHA2.privateKey, context: Buffer.from("x") })) : objectOf(new Uint8Array(0));
 
 function refused(object: unknown, code: string, detail: string, label: string, classic = CLASSIC): void {
   assert.deepEqual(view(verifySlh(classic, object, REQUIRED)), { code, detail }, label);
@@ -173,6 +177,7 @@ function refused(object: unknown, code: string, detail: string, label: string, c
 
 describe("SLH-DSA checkpoint exports", () => {
   it("exports verifyCheckpointSlh, signSlhCoseSign1, pemSlhSigner and the two algorithm values", () => {
+    if (!RUNTIME) return;
     assert.equal(typeof api.verifyCheckpointSlh, "function");
     assert.equal(typeof api.signSlhCoseSign1, "function");
     assert.equal(typeof api.pemSlhSigner, "function");
@@ -183,6 +188,7 @@ describe("SLH-DSA checkpoint exports", () => {
 
 describe("verifyCheckpointSlh: the policy decides whether the object is read", () => {
   it("does not read the object under a policy without checkpointSlh", () => {
+    if (!RUNTIME) return;
     let calls = 0;
     const object = {};
     for (const name of ["slh", "slhCoseHex"]) {
@@ -200,11 +206,13 @@ describe("verifyCheckpointSlh: the policy decides whether the object is read", (
   });
 
   it("refuses an absent object as slh-absent when required, and accepts it when not", () => {
+    if (!RUNTIME) return;
     assert.deepEqual(view(verifySlh(CLASSIC, undefined, REQUIRED)), { code: "pq-signature-missing", detail: "slh-absent" });
     assert.deepEqual(view(verifySlh(CLASSIC, undefined, OPTIONAL)), { ok: true });
   });
 
   it("refuses a present object that fails even when the signature is not required", () => {
+    if (!RUNTIME) return;
     assert.deepEqual(view(verifySlh(CLASSIC, { slh: 2, slhCoseHex: "00" }, OPTIONAL)), {
       code: "pq-suite-mismatch",
       detail: "slh-version",
@@ -212,6 +220,7 @@ describe("verifyCheckpointSlh: the policy decides whether the object is read", (
   });
 
   it("refuses a policy that createHybridPolicy did not build", () => {
+    if (!RUNTIME) return;
     const forged = Object.create(HybridPolicy.prototype) as HybridPolicy;
     assert.deepEqual(view(verifySlh(CLASSIC, VALID_SHA2, forged)), { code: "hybrid-policy-invalid", detail: "policy" });
   });
@@ -219,11 +228,13 @@ describe("verifyCheckpointSlh: the policy decides whether the object is read", (
 
 describe("verifyCheckpointSlh: valid objects", () => {
   it("accepts an SLH-DSA-SHA2-256s object laid out and signed independently of the signer under test", () => {
+    if (!RUNTIME) return;
     assert.deepEqual(view(verifySlh(CLASSIC, VALID_SHA2, REQUIRED)), { ok: true });
     assert.deepEqual(view(verifySlh(CLASSIC, VALID_SHA2, OPTIONAL)), { ok: true });
   });
 
   it("reads each member of the object once, as own data, and calls no getter", () => {
+    if (!RUNTIME) return;
     const log: string[] = [];
     const proxy = new Proxy(
       { ...VALID_SHA2 },
@@ -249,6 +260,7 @@ describe("verifyCheckpointSlh: valid objects", () => {
 
 describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   it("S1: refuses a value that is not an object, an extra member, a symbol key, an inherited member or a missing slh as slh-members", () => {
+    if (!RUNTIME) return;
     const hidden = { slh: 1 } as Record<string, unknown>;
     Object.defineProperty(hidden, "slhCoseHex", { value: VALID_SHA2.slhCoseHex, enumerable: false });
     for (const [label, value] of [
@@ -268,6 +280,7 @@ describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   });
 
   it("S1: refuses an accessor as slh-members without calling it", () => {
+    if (!RUNTIME) return;
     const object = { slh: 1 } as Record<string, unknown>;
     let calls = 0;
     Object.defineProperty(object, "slhCoseHex", {
@@ -282,12 +295,14 @@ describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   });
 
   it("S1: refuses an slh other than the number 1 as slh-version", () => {
+    if (!RUNTIME) return;
     for (const value of [2, "1", 0, null]) {
       refused({ slh: value, slhCoseHex: VALID_SHA2.slhCoseHex }, "pq-suite-mismatch", "slh-version", String(value));
     }
   });
 
   it("S1: refuses an absent, undefined or empty slhCoseHex as slh-absent, and a non-string as slh-hex-type", () => {
+    if (!RUNTIME) return;
     refused({ slh: 1 }, "pq-signature-missing", "slh-absent", "absent");
     refused({ slh: 1, slhCoseHex: undefined }, "pq-signature-missing", "slh-absent", "undefined");
     refused({ slh: 1, slhCoseHex: "" }, "pq-signature-missing", "slh-absent", "empty");
@@ -296,23 +311,27 @@ describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   });
 
   it("S2: refuses slhCoseHex over 131072 code units as slh-hex-too-long before any scan", () => {
+    if (!RUNTIME) return;
     refused({ slh: 1, slhCoseHex: "Z".repeat(131073) }, "pq-signature-bad", "slh-hex-too-long", "131073 non-hex units");
     refused({ slh: 1, slhCoseHex: "0".repeat(131074) }, "pq-signature-bad", "slh-hex-too-long", "131074 hex units");
   });
 
   it("S3: refuses odd, uppercase and non-hex text", () => {
+    if (!RUNTIME) return;
     refused({ slh: 1, slhCoseHex: "a0a" }, "pq-signature-bad", "slh-hex-odd", "odd");
     refused({ slh: 1, slhCoseHex: VALID_SHA2.slhCoseHex.toUpperCase() }, "pq-signature-bad", "slh-hex-not-lowercase", "uppercase");
     refused({ slh: 1, slhCoseHex: "zz" }, "pq-signature-bad", "slh-hex-not-hex", "non-hex");
   });
 
   it("S3: refuses any text that lowercasing changes as slh-hex-not-lowercase before the hex scan, not only an uppercase hex digit", () => {
+    if (!RUNTIME) return;
     refused({ slh: 1, slhCoseHex: "G0" }, "pq-signature-bad", "slh-hex-not-lowercase", "uppercase non-hex letter");
     refused({ slh: 1, slhCoseHex: "\u00c40" }, "pq-signature-bad", "slh-hex-not-lowercase", "uppercase non-ASCII letter");
     refused({ slh: 1, slhCoseHex: "g0" }, "pq-signature-bad", "slh-hex-not-hex", "lowercase non-hex letter");
   });
 
   it("S4: refuses what the COSE decoder refuses, with slh- before the decoder's detail", () => {
+    if (!RUNTIME) return;
     refused({ slh: 1, slhCoseHex: `d2${VALID_SHA2.slhCoseHex}` }, "pq-signature-bad", "slh-cbor-unsupported", "tagged");
     refused({ slh: 1, slhCoseHex: `${VALID_SHA2.slhCoseHex}00` }, "pq-signature-bad", "slh-cbor-trailing", "trailing octet");
     const stuffed = Buffer.from(
@@ -325,6 +344,7 @@ describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   });
 
   it("S4: refuses a protected header that is not a map as slh-cose-protected-header, and a COSE value that is not an array as slh-cbor-not-array", () => {
+    if (!RUNTIME) return;
     for (const [header, label] of [
       [encodeCbor([1, ALG_SHA2]), "array header"],
       [encodeCbor(7), "integer header"],
@@ -337,30 +357,36 @@ describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   });
 
   it("S5: refuses another protected label, including cedulon-pair, as slh-protected-label", () => {
+    if (!RUNTIME) return;
     refused(objectOf(slhCose({ extra: [[5, new Uint8Array(12)]] })), "pq-suite-mismatch", "slh-protected-label", "label 5");
     refused(objectOf(slhCose({ extra: [["cedulon-pair", 1]] })), "pq-suite-mismatch", "slh-protected-label", "cedulon-pair");
   });
 
   it("S5: refuses a header without cedulon-slh-pair as slh-pair-missing", () => {
+    if (!RUNTIME) return;
     refused(objectOf(slhCose({ pair: null })), "pq-suite-mismatch", "slh-pair-missing", "no binding");
   });
 
   it("S5: refuses an alg other than -65537 and -65538 as slh-alg", () => {
+    if (!RUNTIME) return;
     for (const alg of [-50, -19, -65539, -65536]) {
       refused(objectOf(slhCose({ alg })), "pq-suite-mismatch", "slh-alg", String(alg));
     }
   });
 
   it("S5: refuses another content type as slh-content-type", () => {
+    if (!RUNTIME) return;
     refused(objectOf(slhCose({ contentType: CTY_RECEIPT })), "pq-suite-mismatch", "slh-content-type", "receipt");
   });
 
   it("S5: refuses a payload that is not the classic payload as slh-payload", () => {
+    if (!RUNTIME) return;
     const other = Uint8Array.from(encodeCbor(cborMap([["epoch", 2]])));
     refused(objectOf(slhCose({ payload: other })), "pq-suite-mismatch", "slh-payload", "other payload");
   });
 
   it("S5: refuses a binding of another shape as slh-pair-value, including a SHA-256 digest and a mixed alg", () => {
+    if (!RUNTIME) return;
     for (const [label, pair] of [
       ["version 2", [2, [-19, ALG_SHA2], sha384(CLASSIC)]],
       ["two items", [1, [-19, ALG_SHA2]]],
@@ -375,10 +401,12 @@ describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   });
 
   it("S5: refuses an object bound to other classic octets with the same payload as slh-pair-digest", () => {
+    if (!RUNTIME) return;
     refused(VALID_SHA2, "pq-suite-mismatch", "slh-pair-digest", "another classic signature", CLASSIC_OTHER);
   });
 
   it("S5: refuses a digest of the PQ half, of the wrapper or of the payload as slh-pair-digest", () => {
+    if (!RUNTIME) return;
     const wrapper = Buffer.from(
       JSON.stringify({
         hybrid: 1,
@@ -396,30 +424,36 @@ describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   });
 
   it("S6: refuses a kid that names no pinned SLH-DSA key as slh-kid", () => {
+    if (!RUNTIME) return;
     refused(objectOf(slhCose({ kid: UNPINNED.kid })), "issuer-key-mismatch", "slh-kid", "unpinned kid");
   });
 
   it("S7: refuses an alg that is not the pinned key's parameter set as slh-key-alg", () => {
+    if (!RUNTIME) return;
     refused(objectOf(slhCose({ alg: ALG_SHAKE, kid: SHA2.kid })), "pq-suite-mismatch", "slh-key-alg", "SHAKE alg, SHA2 key");
     refused(objectOf(slhCose({ alg: ALG_SHA2, kid: SHAKE.kid })), "pq-suite-mismatch", "slh-key-alg", "SHA2 alg, SHAKE key");
   });
 
   it("S8: refuses a signature of 29,791 or 29,793 octets as slh-signature-length", () => {
+    if (!RUNTIME) return;
     refused(objectOf(slhCose({ signature: new Uint8Array(SIG_LEN - 1) })), "pq-signature-bad", "slh-signature-length", "29791");
     refused(objectOf(slhCose({ signature: new Uint8Array(SIG_LEN + 1) })), "pq-signature-bad", "slh-signature-length", "29793");
   });
 
   it("S9: refuses a changed signature octet as slh-verify", () => {
+    if (!RUNTIME) return;
     const bytes = Buffer.from(VALID_SHA2.slhCoseHex, "hex");
     bytes[bytes.length - 1] ^= 1;
     refused(objectOf(bytes), "pq-signature-bad", "slh-verify", "last octet");
   });
 
   it("S9: refuses a signature made with the context \"x\" as slh-verify: the context is empty", () => {
+    if (!RUNTIME) return;
     refused(CONTEXT_X, "pq-signature-bad", "slh-verify", "context x");
   });
 
   it("returns at the first failing step", () => {
+    if (!RUNTIME) return;
     // S2 before S3, S5 before S6, S6 before S7, S7 before S8, S8 before S9.
     refused({ slh: 1, slhCoseHex: "Z".repeat(131073) }, "pq-signature-bad", "slh-hex-too-long", "long and not hex");
     refused(objectOf(slhCose({ kid: UNPINNED.kid, contentType: CTY_RECEIPT })), "pq-suite-mismatch", "slh-content-type", "S5 then S6");
@@ -434,6 +468,7 @@ describe("verifyCheckpointSlh: the refusals of the object, in order", () => {
   });
 
   it("takes the key from the policy only: a signature by an unpinned key is slh-kid, and a carried key is slh-members", () => {
+    if (!RUNTIME) return;
     const unpinned = slhCose({ kid: UNPINNED.kid, signWith: UNPINNED.privateKey });
     refused(objectOf(unpinned), "issuer-key-mismatch", "slh-kid", "unpinned signer");
     refused({ ...objectOf(unpinned), slhDsaSpki: UNPINNED.publicKeyPem }, "pq-suite-mismatch", "slh-members", "carried key");
@@ -467,6 +502,7 @@ describe("the SLH-DSA-SHA2-256s test vector of draft-dogru-cose-slh-dsa-256s-00"
   }
 
   it("has the draft's sizes and algorithm value: a 64-octet key, a 29,792-octet signature, alg -65537 in the signed header", () => {
+    if (!RUNTIME) return;
     assert.equal(vector.alg, "SLH-DSA-SHA2-256s");
     assert.equal(Buffer.from(vector.pub, "hex").length, 64);
     assert.equal(Buffer.from(vector.sig, "hex").length, SIG_LEN);
@@ -503,6 +539,7 @@ describe("pemSlhSigner", () => {
   }
 
   it("accepts the PKCS#8 of either parameter set with its own SPKI and names the alg from the key", () => {
+    if (!RUNTIME) return;
     const sha2 = signer(SHA2.privateKeyPem, SHA2.publicKeyPem);
     assert.equal(sha2.alg, ALG_SHA2);
     assert.equal(sha2.publicKeyPem, SHA2.publicKeyPem);
@@ -510,6 +547,7 @@ describe("pemSlhSigner", () => {
   });
 
   it("refuses an ML-DSA-87 or Ed25519 private key, an over-long text, or the other set's public key as cose-key-type", () => {
+    if (!RUNTIME) return;
     assert.equal(throws(() => signer(ML.privateKeyPem, SHA2.publicKeyPem)), "cose-key-type");
     assert.equal(throws(() => signer(ED.privateKeyPem, SHA2.publicKeyPem)), "cose-key-type");
     assert.equal(throws(() => signer(SHA2.privateKeyPem.replace("-----END", `${"A".repeat(260)}\n-----END`), SHA2.publicKeyPem)), "cose-key-type");
@@ -518,6 +556,7 @@ describe("pemSlhSigner", () => {
   });
 
   it("refuses a public key of another key of the same set as cose-key-mismatch", () => {
+    if (!RUNTIME) return;
     assert.equal(throws(() => signer(SHA2.privateKeyPem, UNPINNED.publicKeyPem)), "cose-key-mismatch");
   });
 });
@@ -548,6 +587,7 @@ describe("signSlhCoseSign1", () => {
   });
 
   it("refuses a signer whose result is 29,791 octets, not bytes, a throw, or a signature that does not verify, as slh-signer-failed", () => {
+    if (!RUNTIME) return;
     for (const [label, out] of [
       ["29791 octets", () => new Uint8Array(SIG_LEN - 1)],
       ["text", () => "00".repeat(SIG_LEN)],
@@ -561,6 +601,7 @@ describe("signSlhCoseSign1", () => {
   });
 
   it("refuses an alg other than -65537 and -65538, or a public key of another set than alg names, as cose-key-type", () => {
+    if (!RUNTIME) return;
     const zero = () => new Uint8Array(SIG_LEN);
     assert.equal(throws(() => signSlh(CLASSIC, fake(-50, SHA2.publicKeyPem, zero))), "cose-key-type");
     assert.equal(throws(() => signSlh(CLASSIC, fake(ALG_SHAKE, SHA2.publicKeyPem, zero))), "cose-key-type");
@@ -568,6 +609,7 @@ describe("signSlhCoseSign1", () => {
   });
 
   it("refuses a classic half of another content type, or a PQ half given as the classic, as pq-suite-mismatch", () => {
+    if (!RUNTIME) return;
     const zero = () => new Uint8Array(SIG_LEN);
     assert.equal(throws(() => signSlh(CLASSIC, fake(ALG_SHA2, SHA2.publicKeyPem, zero), CTY_RECEIPT)), "pq-suite-mismatch");
     if (!RUNTIME) return;
@@ -575,6 +617,7 @@ describe("signSlhCoseSign1", () => {
   });
 
   it("does not call the signer for a classic half it refuses", () => {
+    if (!RUNTIME) return;
     let calls = 0;
     const counting = fake(ALG_SHA2, SHA2.publicKeyPem, () => {
       calls += 1;

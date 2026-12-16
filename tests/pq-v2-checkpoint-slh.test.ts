@@ -131,6 +131,7 @@ describe("checkpoint-slh: the argument table", () => {
   });
 
   it("builds slhPins as checkpointSlh pins and slhRequired as required; without slhPins the configuration has no checkpointSlh", () => {
+    if (!requirePositiveRuntime()) return;
     slh();
     const configs: HybridPolicyConfig[] = [];
     const recording = ((config: HybridPolicyConfig) => {
@@ -165,6 +166,7 @@ describe("checkpoint-slh: the argument table", () => {
   });
 
   it("accepts slhPins in a checkpoint-slh policy reference and keeps it out of the policy references of the other records", () => {
+    if (!requirePositiveRuntime()) return;
     const built = buildCaller(readVectorFile(readFileSync(join(PQ_V2, DIR, "positive-sha2.json")), `${DIR}/positive-sha2.json`));
     assert.ok(Object.hasOwn(built, "policy"));
     const erasure = JSON.parse(readFileSync(join(PQ_V2, "erasure-record", "positive.json"), "utf8")) as Json;
