@@ -52,16 +52,33 @@ The repository is archived at `10.5281/zenodo.22099792`. The core packages
 carry no runtime dependencies; `@cedulon/mcp-server` depends only on the
 official MCP SDK.
 
-`0.25.0` is prepared in this tree and is not a published npm release; the tag
-publishes it, and this paragraph is brought up to what was published once the
-registry answers. The launchers `cedulon` and `cedulon-mcp` in this tree are
-at 1.12.0 and depend on `^0.25.0`; that publish is separate (`launchers.yml`,
-a `launchers-v` tag) and is not a published npm release. The difference is
-listed in the 0.25.0 section of `docs/UPGRADING.md`.
+`0.25.0` is published on npm across all ten packages, each with a SLSA v1
+provenance attestation and reporting `gitHead` `94b61f0`, and it is what an
+installed package now answers. Measured from the published packages rather
+than from this tree, on 17 December 2026: a clean install of
+`@cedulon/mcp-server@0.25.0` in an empty folder pulls nine `@cedulon`
+packages, all at `0.25.0`, and `FINDING_CODES` has 103 entries, as in 0.24.0.
+`@cedulon/disclosure-hpke` is the tenth published package, at `0.25.0`
+(`latest`), with dist-tag `bootstrap` still at `0.23.0-bootstrap.0`, and that
+install does not pull it. A clean install of all ten at `0.25.0` passes
+`npm audit signatures` with a verified attestation for each of the ten.
+A clean install of `@cedulon/mcp-server@0.25.0` answers `initialize` reporting `0.25.0`.
+The MCP Registry lists `0.25.0` with `isLatest` true, and the GitHub
+release carries the desktop bundle with its SHA-256 in the notes; the bundle
+downloaded from the release hashes to that value. The tagged run published,
+registered and attached the bundle in one pass; its post-release job failed
+because this page still named 0.24.0 as published. The tag `launchers-v1.12.0`
+was pushed on 16 December 2026 at 21:09 UTC, and `launchers.yml` staged 1.12.0
+for `cedulon` and `cedulon-mcp`, each depending on `@cedulon/mcp-server`
+`^0.25.0`. A staged version reaches `latest` only after a maintainer approves
+it; 1.12.0 was approved, and on 17 December 2026 npm's `latest` for both is
+1.12.0, which depends on `@cedulon/mcp-server` `^0.25.0`. A launcher release
+is a separate publish. The difference is listed in the 0.25.0 section
+of `docs/UPGRADING.md`.
 
 `0.24.0` is published on npm across all ten packages, each with a SLSA v1
 provenance attestation and reporting `gitHead` `9b834ae`, and it is what an
-installed package now answers. Measured from the published packages rather
+installed package answered until 0.25.0. Measured from the published packages rather
 than from this tree, on 15 December 2026: a clean install of
 `@cedulon/mcp-server@0.24.0` in an empty folder pulls nine `@cedulon`
 packages, all at `0.24.0`, and `FINDING_CODES` has 103 entries, as in 0.23.0.
@@ -796,7 +813,7 @@ false` for a departure the pinned key does attest. A clean install of
 `@cedulon/core@0.6.0` returns a 64-character lowercase hex digest from
 `requestHashOf`, matching the value the conformance run records.
 
-Ten packages are published on npm at `0.24.0`, so the server runs without a
+Ten packages are published on npm at `0.25.0`, so the server runs without a
 clone: `npx -y @cedulon/mcp-server`. 0.5.0 carries `MUST-T4-17` and
 `MUST-T8-9`, and it breaks: an audit that used to return a clean
 unconditional result over a receipt carrying the hash of terms it departs from
@@ -895,7 +912,16 @@ this sentence staying true. Both build to `dist` like the other packages;
 they are packable and unpublished. `demo:live` imports `base-extract`.
 
 `npm run mcpb` packs the released package into an `.mcpb` bundle for one-click
-desktop install. The 0.24.0 bundle was built and unpacked: its manifest states
+desktop install. The 0.25.0 bundle was built and unpacked: its manifest states
+`0.25.0` and the server inside it installs `@cedulon/mcp-server@^0.25.0`. Every
+`@cedulon` package inside it reads `0.25.0`, nine of them, with no older copy left beside them.
+It is attached to the GitHub release `v0.25.0` as `cedulon-0.25.0.mcpb`,
+4,328,674 bytes, SHA-256
+`d3f603ddbf1b0056217875fafffc6b40f73137f778eb12092884ff3c0b7c7ce0`, built and
+attached by the tagged run's release job, and the release notes carry that
+digest; on 17 December it was downloaded back from the release, hashed the
+same, and unpacked for the counts above.
+The 0.24.0 bundle was built and unpacked: its manifest states
 `0.24.0` and the server inside it installs `@cedulon/mcp-server@^0.24.0`. Every
 `@cedulon` package inside it reads `0.24.0`, nine of them, with no older copy left beside them.
 It is attached to the GitHub release `v0.24.0` as `cedulon-0.24.0.mcpb`,
@@ -988,11 +1014,12 @@ checking before a build and not after. The 0.5.0 build ran against `5b080e6`,
 started, and listed five tools.
 
 The server is listed in the MCP Registry as `io.github.dogrucanemek-alt/cedulon`,
-where `0.24.0` is the current version (`isLatest`), read back from the registry
-API rather than from the publish command's own output, on 15 December 2026.
-That entry's `publishedAt` is 15 December 2026 at 20:22 UTC, pushed by the
-tagged run's own registry step. The `0.23.0`
-entry before it has `publishedAt` 14 December 2026 at 15:53 UTC, the `0.22.1`
+where `0.25.0` is the current version (`isLatest`), read back from the registry
+API rather than from the publish command's own output, on 17 December 2026.
+That entry's `publishedAt` is 16 December 2026 at 21:07 UTC, pushed by the
+tagged run's own registry step. The `0.24.0`
+entry before it has `publishedAt` 15 December 2026 at 20:22 UTC, the `0.23.0`
+entry before that has `publishedAt` 14 December 2026 at 15:53 UTC, the `0.22.1`
 entry before that has `publishedAt` 14 December 2026 at 00:51 UTC, and the
 `0.22.0` entry before that was pushed by the tagged run's own registry step
 through its OIDC login, on 12 December at 10:12 UTC, in the same run that
