@@ -467,7 +467,7 @@ describe("the published-package sentence follows the workspace", () => {
     );
     const older = swap(core, from, from.replace("ten at 0.24.0.", "nine at 0.22.1."));
     assert.ok(
-      publishedPackagesFailures(older, packages, status).some((f) => /npm serves 0\.22\.1; STATUS says published on npm at 0\.24\.0/.test(f)),
+      publishedPackagesFailures(older, packages, status).some((f) => /npm serves 0\.22\.1; STATUS says published on npm at 0\.25\.0/.test(f)),
     );
   });
 
