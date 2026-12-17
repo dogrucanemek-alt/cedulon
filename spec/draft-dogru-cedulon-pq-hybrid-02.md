@@ -2,7 +2,7 @@
 title: "Hybrid Ed25519 and ML-DSA-87 Signatures for Cedulon Receipts, Checkpoints, and Audit Records"
 abbrev: Cedulon PQ Hybrid
 docname: draft-dogru-cedulon-pq-hybrid-02
-date: 2026-12-15
+date: 2026-12-17
 category: info
 ipr: trust200902
 area: sec
@@ -1451,9 +1451,8 @@ carries, not by a time the issuer writes.
 
 This section specifies an optional third signature on a hybrid
 checkpoint, made with SLH-DSA-SHA2-256s or SLH-DSA-SHAKE-256s
-{{FIPS205}}. It is implemented in the integration tree of the
-companion repository, after Cedulon 0.24.0. No published Cedulon
-release implements it, and 0.24.0 does not.
+{{FIPS205}}. Cedulon 0.25.0, published on npm, implements it;
+0.24.0 does not.
 
 The signature helps only a verifier whose own policy configures it
 ({{slh-policy}}). The policy and the SLH-DSA key come from the
@@ -2298,10 +2297,9 @@ Coverage:
   independent implementation is known.
 
 SLH-DSA checkpoint signature:
-: {{slh}} is implemented in the integration tree of the companion
-  repository, after Cedulon 0.24.0. It is not in a published Cedulon
-  release: 0.24.0, the latest published release, refuses a policy
-  configuration with `checkpointSlh` as `config-shape`.
+: {{slh}} is implemented in Cedulon 0.25.0, which is published on
+  npm. 0.24.0 refuses a policy configuration with `checkpointSlh` as
+  `config-shape`.
 
 Holder claim label:
 : The implementation reads claim -71101 only. No label has been
@@ -2343,7 +2341,7 @@ Holder claim label:
   `checkpointSlh` in the hybrid policy, the third argument of
   `verifyHybridCheckpoint`, the audit's handling, the migration rule,
   and the `interop/pq/v2/checkpoint-slh` vectors with their Go checks.
-  It is in the integration tree, not in a published Cedulon release.
+  It is in Cedulon 0.25.0, published on npm.
   {{FIPS205}} and {{I-D.dogru-cose-slh-dsa-256s}} are added.
 * {{v2}} names the Go subcommand of `checkpoint-slh/`.
 * The implementation-status counts are measured on this tree.
