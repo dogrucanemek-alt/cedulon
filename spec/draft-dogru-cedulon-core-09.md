@@ -2022,7 +2022,8 @@ unless all four of these hold:
 4. its `authorizer` equals the `from` address of the `Transfer` log.
 
 The rule is stated for Circle's FiatToken contract at the commit
-cited in {{FIATTOKEN}}, in the versions that keep the `_transfer` of
+cited in {{FIATTOKEN}}, in the versions from `FiatTokenV2` on, which
+add ERC-3009, that keep the `_transfer` of
 `contracts/v1/FiatTokenV1.sol`, `FiatTokenV2_2` among them. In
 `_transferWithAuthorization` and `_receiveWithAuthorization`
 (`contracts/v2/EIP3009.sol`, lines 143-144 and 223-224), FiatToken
@@ -2056,8 +2057,11 @@ logs.
 `authorizationNonce` is not the receipt's `nonce`
 ({{spend-receipt}}), which `duplicate-nonce` reads. Like any member a
 rail adds, the two members are inside the canonical JSON the extract
-signature covers; reconciliation in this revision does not compare
-them. The companion repository's `base-extract` package writes `ref`
+signature covers. Reconciliation in this revision does not compare
+them, and a verifier does not check the four conditions: a record
+that carries one member without the other, or a pair that breaks a
+condition, is not refused for that reason and yields no finding of
+its own. The companion repository's `base-extract` package writes `ref`
 in this form from the logs an RPC node returns; it does not write
 the two optional members.
 
@@ -4459,7 +4463,7 @@ the dispute records and the sealed disclosure name theirs in
 - New sections specify the records of release 0.23.0 that no posted revision carries: the erasure record ({{erasure-record}}), the dispute opening, disclosure record and recipient retention statement ({{dispute-records}}), and the sealed disclosure with its KEM key statement, status and proof of possession ({{sealed-disclosure}}). Their eight content types join the closed list of COSE_Sign1 headers, and IANA Considerations lists their private-use values. This revision requests no new media type registration.
 - Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
 - In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
-- The Rail Extract Profile gains a USDC transfer record ({{usdc-record}}): the `ref` of a `Transfer` log is the transaction hash and the `logIndex`, and two optional members, `authorizer` and `authorizationNonce`, identify, with the rail's chain and token contract, the ERC-3009 authorization the transfer settled, for the FiatToken versions at the commit cited in {{FIATTOKEN}} that keep the `_transfer` of `FiatTokenV1`. Reconciliation does not compare them.
+- The Rail Extract Profile gains a USDC transfer record ({{usdc-record}}): the `ref` of a `Transfer` log is the transaction hash and the `logIndex`, and two optional members, `authorizer` and `authorizationNonce`, identify, with the rail's chain and token contract, the ERC-3009 authorization the transfer settled, for the FiatToken versions from `FiatTokenV2` on, at the commit cited in {{FIATTOKEN}}, that keep the `_transfer` of `FiatTokenV1`. Reconciliation does not compare them.
 
 # Changes since -07 {#changes-07}
 
@@ -4574,8 +4578,7 @@ Coverage:
   document adds beyond that series. The rule for the two optional
   members of a USDC transfer record ({{usdc-record}}) carries no
   identifier. The packages and tests of the companion repository name
-  neither member nor the `AuthorizationUsed` event, so the suite does
-  not exercise the rule. `MUST-T6-7` is covered on the x402 adapter
+  neither member nor the `AuthorizationUsed` event. `MUST-T6-7` is covered on the x402 adapter
   settle path: consumption and the receipt stamp use the same clock
   value; the suite asserts the boundary and one millisecond past it,
   and the refusal name is `decision-expired`. `MUST-T10-21` is covered
