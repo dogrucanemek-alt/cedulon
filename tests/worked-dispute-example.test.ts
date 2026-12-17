@@ -78,6 +78,22 @@ function parties(): string[] {
   return sorted([example.gate.thumbprint, example.rail.thumbprint]);
 }
 
+function requestedClaims(): Set<string> {
+  const names = new Set<string>();
+  for (const row of example.opening.receipt.claims.claims) {
+    if (row.receiptHash !== example.receiptHash) continue;
+    for (const name of row.claims) names.add(name);
+  }
+  return names;
+}
+
+function disclosedNames(presentation: WorkedDispute["presentation"]): string[] {
+  const structured = verifyHybridBlindedReceiptStructured(presentation, example.gate.policy, example.auditor.thumbprint);
+  assert.equal(structured.ok, true, structured.ok ? "" : `${structured.code}: ${structured.detail}`);
+  if (!structured.ok) return [];
+  return structured.claims.filter((claim) => claim.disclosed).map((claim) => claim.name);
+}
+
 function sealOptions(privateKey: Uint8Array) {
   return {
     receiptPolicy: example.gate.policy,
@@ -183,7 +199,7 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
     assert.equal(second.split("\t")[4], `payer=${scopedIdentifier(key, "payer", INTERACTION)}`);
     assert.equal(second.split("\t")[5], `payee=${scopedIdentifier(key, "payee", INTERACTION)}`);
     assert.match(item(3) ?? "", /^item\t3\tblinded-receipt\tgaps=payee,payer\tdisclosed=amount,currency,x402PaymentRef\treceiptHash=[0-9a-f]{64}$/);
-    assert.match(item(4) ?? "", /^item\t4\tdisclosure-record\trecipient=[0-9a-f]{64}\tparties=gate,rail\treport=ok$/);
+    assert.match(item(4) ?? "", /^item\t4\tdisclosure-record\trecipient=[0-9a-f]{64}\tparties=auditor,gate,rail\treport=ok$/);
     assert.equal(
       item(5),
       `item\t5\tretention\tcheckpoint=${RETENTION_UNTIL_MS}\tdisclosure=${RETENTION_UNTIL_MS}\trecipient-statement=${RETENTION_UNTIL_MS}`,
@@ -222,6 +238,71 @@ describe("worked dispute example", { timeout: 180_000 }, () => {
     assert.equal(example.payee, scopedIdentifier(key, "payee", INTERACTION));
     assert.notEqual(example.payer, "shop-1");
     assert.notEqual(example.payee, "shop-1");
+  });
+
+  it("discloses no claim the dispute did not, from a presentation outside the seal", async () => {
+    if (!POSITIVE) return;
+    const requested = requestedClaims();
+    const opened = await verifyDisputeSealedHybrid(
+      disputeInput(example.retention),
+      trustWithRetention(true),
+      [example.sealed],
+      sealOptions(example.kemPrivateKey),
+    );
+    assert.equal(opened.ok, true, opened.ok ? "" : `${opened.refusal?.code}: ${opened.refusal?.detail}`);
+    if (!opened.ok) return;
+    const inside = new Set(opened.receipts.map((receipt) => receipt.presentation.receipt.coseHex));
+    const outside = [example.presentation, example.erasurePresentation].filter(
+      (presentation) => !inside.has(presentation.receipt.coseHex),
+    );
+    assert.ok(outside.length > 0);
+    for (const presentation of outside) {
+      for (const name of disclosedNames(presentation)) {
+        assert.equal(requested.has(name), true, `${name} is disclosed outside the seal and the dispute did not disclose it`);
+      }
+    }
+  });
+
+  it("hands the erasure presentation over inside the dispute: it is the plaintext of the second seal", async () => {
+    if (!POSITIVE) return;
+    const opened = await verifyDisputeSealedHybrid(
+      {
+        opening: example.opening,
+        disclosure: example.erasureDisclosure,
+        retention: example.erasureRetention,
+        heldReceiptHashes: [example.receiptHash],
+      },
+      example.disputeTrust,
+      [example.erasureSealed],
+      sealOptions(example.kemPrivateKey),
+    );
+    assert.equal(opened.ok, true, opened.ok ? "" : `${opened.refusal?.code}: ${opened.refusal?.detail}`);
+    if (!opened.ok) return;
+    assert.equal(opened.receipts.length, 1);
+    assert.equal(opened.receipts[0]!.presentation.receipt.coseHex, example.erasurePresentation.receipt.coseHex);
+    assert.deepEqual(disclosedNames(example.erasurePresentation).sort(), ["currency", "x402PaymentRef"]);
+  });
+
+  it("names the recipient in the opening's parties and keeps the rail as opener", () => {
+    if (!POSITIVE) return;
+    assert.equal(example.opening.receipt.claims.opener, example.rail.thumbprint);
+    assert.deepEqual(
+      example.opening.receipt.claims.parties,
+      sorted([example.auditor.thumbprint, example.gate.thumbprint, example.rail.thumbprint]),
+    );
+    assert.equal(example.disclosure.receipt.claims.recipient, example.auditor.thumbprint);
+  });
+
+  it("verifies the disclosure when the arbiter pin is absent, because the recipient is a party", () => {
+    if (!POSITIVE) return;
+    const verified = verifyDisclosureRecordWithHybridOpening(
+      example.disclosure,
+      example.opening,
+      example.gate.policy,
+      { issuer: example.disputeTrust.roots.issuer, payee: example.disputeTrust.roots.payee },
+      [example.receiptHash],
+    );
+    assert.equal(verified.ok, true, verified.ok ? "" : verified.code);
   });
 
   it("audits the sealed presentation as balanced against the matching extract and settlement-without-receipt against the other", () => {

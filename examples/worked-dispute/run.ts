@@ -52,7 +52,6 @@ import {
   disclosureRecordHash,
   disputeOpeningHash,
   keyThumbprint,
-  presentHybridBlindedReceipt,
   scopedIdentifier,
   signDisclosureRecord,
   signErasureRecord,
@@ -149,6 +148,9 @@ export type WorkedDispute = {
   unreceipted: HybridRailExtract;
   auditConfig: HybridPolicyConfig;
   disputeTrust: HybridDisputeTrust;
+  erasureDisclosure: DisclosureRecord;
+  erasureRetention: HybridRecipientRetention;
+  erasureSealed: HybridRecord;
   erasurePresentation: HybridBlindedPresentation;
   erasureRecord: ErasureRecord;
   synthetic: { proof: Buffer; header: Buffer; headerHex: string; height: number };
@@ -410,7 +412,7 @@ export async function buildWorkedDispute(): Promise<WorkedDispute> {
   const matchedRow = { ref: X402_REF, timestampMs: RECEIPT_TIMESTAMP_MS };
   const matched = railExtract(rail, [matchedRow]);
   const unreceipted = railExtract(rail, [matchedRow, { ref: UNRECEIPTED_REF, timestampMs: UNRECEIPTED_TIMESTAMP_MS }]);
-  const parties = [gate.thumbprint, rail.thumbprint].sort();
+  const parties = [auditor.thumbprint, gate.thumbprint, rail.thumbprint].sort();
   const opening = signHybridDisputeOpening(
     {
       disputeId: DISPUTE_ID,
@@ -567,18 +569,83 @@ export async function buildWorkedDispute(): Promise<WorkedDispute> {
   if (!structured.ok) fail(structured, "verifyHybridBlindedReceiptStructured");
   const balanced = auditWindow(presentation, checkpoint, matched, gate, rail, auditor.thumbprint);
   const missing = auditWindow(presentation, checkpoint, unreceipted, gate, rail, auditor.thumbprint);
-  const withoutAmount = presentHybridBlindedReceipt(
-    blinded.issued,
-    [blinded.disclosures[0]!, blinded.disclosures[1]!, blinded.disclosures[3]!, blinded.disclosures[4]!],
+  const erasureClaimNames = ["currency", "x402PaymentRef"];
+  const erasureDisclosure = signDisclosureRecord(
+    {
+      disputeId: DISPUTE_ID,
+      recipient: auditor.thumbprint,
+      receiptHashes: [blinded.receiptHash],
+      claims: [{ receiptHash: blinded.receiptHash, claims: erasureClaimNames }],
+      createdMs: DISPUTE_NOW_MS,
+      retentionUntilMs: RETENTION_UNTIL_MS,
+      openingHash,
+    },
     gate.signer,
     gate.pqSigner,
-    { aud: auditor.thumbprint, iat: DISPUTE_NOW_MS },
   );
-  const erasurePresentation: HybridBlindedPresentation = {
-    hybrid: 1,
-    receipt: { encoding: "cose", coseHex: withoutAmount.coseHex, holderPqCoseHex: withoutAmount.holderPqCoseHex },
-    pqCoseHex: blinded.pqCoseHex,
-  };
+  const erasureRetention = signHybridRecipientRetention(
+    {
+      thumbprint: auditor.thumbprint,
+      disputeId: DISPUTE_ID,
+      claims: erasureClaimNames,
+      retentionUntilMs: RETENTION_UNTIL_MS,
+      checks: ["step-8-completeness", "step-8-match", "totals"],
+      disclosureHash: disclosureRecordHash(erasureDisclosure),
+    },
+    auditor.signer,
+    auditor.pqSigner,
+  );
+  const erasureSeal = await sealDisclosure(senderHistory, {
+    record: {
+      recipient: auditor.thumbprint,
+      disclosureRecordHash: disclosureRecordHash(erasureDisclosure),
+      receiptHashes: [blinded.receiptHash],
+      claims: [{ receiptHash: blinded.receiptHash, claims: erasureClaimNames }],
+      pair: { edKey: createPublicKey(gate.publicKeyPem), pqKey: createPublicKey(gate.pqPublicKeyPem) },
+      retentionUntilMs: RETENTION_UNTIL_MS,
+    },
+    disputeId: DISPUTE_ID,
+    openingHash,
+    recipientRetentionUntilMs: RETENTION_UNTIL_MS,
+    receipts: [
+      {
+        receiptHash: blinded.receiptHash,
+        issued: blinded.issued,
+        pqCoseHex: blinded.pqCoseHex,
+        disclosures: [blinded.disclosures[3]!, blinded.disclosures[4]!],
+      },
+    ],
+    receiptPolicy: gate.policy,
+    holder: gate.signer,
+    holderPq: gate.pqSigner,
+    kemStatement: signedStatement.statement,
+    kemPins: [auditor.pin],
+    status: status.status,
+    signer: gate.signer,
+    pqSigner: gate.pqSigner,
+    clock: () => DISPUTE_NOW_MS,
+  });
+  if (!erasureSeal.ok) fail(erasureSeal, "sealDisclosure erasure");
+  const erasureSealed = erasureSeal.sealed[0];
+  if (erasureSealed === undefined || erasureSeal.sealed.length !== 1) throw new Error("erasure-seal-count");
+  const openedErasure = await verifyDisputeSealedHybrid(
+    { opening, disclosure: erasureDisclosure, retention: erasureRetention, heldReceiptHashes: [blinded.receiptHash] },
+    disputeTrust,
+    [erasureSealed],
+    {
+      receiptPolicy: gate.policy,
+      kemStatement: signedStatement.statement,
+      kemPins: [auditor.pin],
+      recipientPrivateKey: kemPrivateKey,
+    },
+  );
+  if (!openedErasure.ok) {
+    fail(
+      openedErasure.refusal ?? { ok: false, code: "dispute-report", detail: openedErasure.report.refused },
+      "verifyDisputeSealedHybrid erasure",
+    );
+  }
+  const erasurePresentation = openedErasure.receipts[0]!.presentation;
   const erasureRecord = signErasureRecord(
     {
       receiptHashes: [blinded.receiptHash],
@@ -609,10 +676,21 @@ export async function buildWorkedDispute(): Promise<WorkedDispute> {
     .sort()
     .join(",");
   const holderPresent = typeof presentation.receipt.holderPqCoseHex === "string" && presentation.receipt.holderPqCoseHex.length > 0;
+  const namedParties = (
+    [
+      ["auditor", auditor.thumbprint],
+      ["gate", gate.thumbprint],
+      ["rail", rail.thumbprint],
+    ] as const
+  )
+    .filter((role) => parties.includes(role[1]))
+    .map((role) => role[0])
+    .sort()
+    .join(",");
   const lines = [
     `item\t2\tcheckpoint\tidentifierScope=${checkpoint.checkpoint.claims.identifierScope}\tpayer=${payer}\tpayee=${payee}`,
     `item\t3\tblinded-receipt\tgaps=${gaps}\tdisclosed=${disclosed}\treceiptHash=${structured.receiptHash}`,
-    `item\t4\tdisclosure-record\trecipient=${disclosure.receipt.claims.recipient}\tparties=gate,rail\treport=${opened.report.ok ? "ok" : "refused"}`,
+    `item\t4\tdisclosure-record\trecipient=${disclosure.receipt.claims.recipient}\tparties=${namedParties}\treport=${opened.report.ok ? "ok" : "refused"}`,
     `item\t5\tretention\tcheckpoint=${checkpoint.checkpoint.claims.retentionUntilMs}\tdisclosure=${disclosure.receipt.claims.retentionUntilMs}\trecipient-statement=${retention.receipt.claims.retentionUntilMs}`,
     `item\t7\terasure-record\tbasis=${erasureRecord.receipt.claims.basis}\terasedAtMs=${erasureRecord.receipt.claims.erasedAtMs}\ttrustedNowMs=${TRUSTED_NOW_MS}\tcountAudience=${checkpoint.checkpoint.claims.countAudience}\ttimingAudience=${checkpoint.checkpoint.claims.timingAudience}\t${codeCount(erased, "claim-erased") > 0 ? "claim-erased" : "no-claim-erased"}\tguarantee=${erased.guarantee}\tdisclosure-absent=${codeCount(erased, "disclosure-absent")}`,
     `item\t8\tcheckpoint\tepoch=${checkpoint.checkpoint.claims.epoch}\treceiptCount=${checkpoint.checkpoint.claims.receiptCount}\twindow=${checkpoint.checkpoint.claims.startMs}..${checkpoint.checkpoint.claims.endMs}\tchainHead=${checkpoint.checkpoint.claims.chainHeadHash}`,
@@ -652,6 +730,9 @@ export async function buildWorkedDispute(): Promise<WorkedDispute> {
     unreceipted,
     auditConfig: gate.config,
     disputeTrust,
+    erasureDisclosure,
+    erasureRetention,
+    erasureSealed,
     erasurePresentation,
     erasureRecord,
     synthetic,

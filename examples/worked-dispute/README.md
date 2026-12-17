@@ -8,7 +8,9 @@ window, the receipt ten minutes in, and an unreceipted rail row twenty
 minutes in. That example leaves the payer, the payee, the amount, and the
 reference in the clear. This one scopes the identifiers, salts the guessable
 claims, discloses three of them inside one dispute, and records an erasure
-after the window's retention. The posted drafts are not edited here.
+after the window's retention. The erasure presentation discloses the two of
+those three that remain, sealed to the same recipient in that dispute. The
+posted drafts are not edited here.
 
 ## Re-run
 
@@ -19,8 +21,9 @@ From the repository root, after the packages have been built
 npm run example:dispute
 ```
 
-The script derives the keys from the seeds, signs every record, seals one
-disclosure, opens it, audits both extracts, checks the erasure, checks the
+The script derives the keys from the seeds, signs every record, seals the
+disclosure, opens it, audits both extracts, seals a second presentation that
+omits the erased amount, opens that too, checks the erasure, checks the
 SYNTHETIC time anchor, and prints the lines below. It does not use the
 network. This directory is not an npm workspace. The command above runs
 `examples/worked-dispute/run.ts` from the repository root. Pass `--write` to
@@ -78,8 +81,8 @@ that makes the file a text file. The hash is
 
 The gate is the issuer and the holder: one Ed25519 key and one ML-DSA-87
 key. Claim -71101 names that ML-DSA-87 key. The rail signs both extracts
-and opens the dispute. The auditor is the recipient, the arbiter, and the
-holder of the KEM key.
+and opens the dispute. The auditor is a party to that opening, the
+recipient, the arbiter, and the holder of the KEM key.
 
 Scoped identifiers (`scopedIdentifier`) are HMAC-SHA-256 of a fixed encoding
 of the role and the interaction id, under the domain key. The checkpoint
@@ -95,13 +98,14 @@ twelve-label copy. The salts are disclosed only by handing over the
 disclosures inside the dispute below.
 
 The dispute id is `worked-dispute-10try`. The rail's opening names the
-receipt, the opener (the rail), the parties (the gate and the rail), and the
-checks `step-8-completeness`, `step-8-match`, and `totals`. For the receipt
-it requests the claims those checks read: `amount`, `currency`, and
-`x402PaymentRef`. The gate's disclosure record names the auditor as
-recipient and discloses exactly those three. A claim the opening requests
-that none of those checks reads is `claim-outside-check`. A claim the
-opening does not request is `claim-not-requested`.
+receipt, the opener (the rail), the parties (the auditor, the gate, and the
+rail), and the checks `step-8-completeness`, `step-8-match`, and `totals`.
+For the receipt it requests the claims those checks read: `amount`,
+`currency`, and `x402PaymentRef`. The gate's disclosure record names the
+auditor as recipient and discloses exactly those three. The recipient is
+one of the parties. A claim the opening requests that none of those checks
+reads is `claim-outside-check`. A claim the opening does not request is
+`claim-not-requested`.
 
 The auditor signs a recipient retention statement for those claims, until
 the same `1789490000000` the checkpoint and the disclosure record state.
@@ -110,11 +114,12 @@ requires a proof of possession of that key and a status of `valid` signed
 by the same pair; without them `sealDisclosure` refuses the key. Those are
 the seal's preconditions, not a further audit check.
 
-The gate seals once, with its holder ML-DSA-87 signer. The sealed plaintext
-is the compact triple and carries the holder half. The auditor calls
-`verifyDisputeSealedHybrid` once. That opens what was handed over. There is
-no query. The presentation on the result is the presentation the seal
-carried, and it is the presentation both audits read. The receipt hash that
+The gate seals that disclosure once, with its holder ML-DSA-87 signer. The
+sealed plaintext is the compact triple and carries the holder half. The
+auditor calls `verifyDisputeSealedHybrid` for it. That opens what was handed
+over. There is no query. The presentation on the result is the presentation
+the seal carried, and it is the presentation both extract audits read. The
+receipt hash that
 result names is the hash of that presentation, and the holder half is
 present. A two-element plaintext of this receipt, which names claim -71101
 and omits the holder half, is `pq-signature-missing`. A private key that is
@@ -146,12 +151,21 @@ still proceeds.
 After the window's signed retention the gate signs an erasure record for
 `amount`, basis `retention-ended`, `erasedAtMs` equal to `1789490000000`.
 The auditor's trusted clock is `1789490000001`, one millisecond past that
-retention, and at or after `erasedAtMs`. A presentation that no longer
-discloses `amount`, audited with that record, warns `claim-erased` instead
-of `disclosure-absent`, and the guarantee is conditional. The erasure
-record is a statement that the claim was erased. It is not proof that every
-copy is gone. Erasing `payee` alone would change nothing: no check in this
-audit reads `payee`. Erasing `amount` before the signed retention on a
+retention, and at or after `erasedAtMs`. The erasure presentation discloses
+only `currency` and `x402PaymentRef`: the claims this dispute disclosed,
+without `amount`, and without `payer` or `payee`. Those disclosures carry
+their salts. The gate seals them to the auditor under a second disclosure
+record bound to the same opening. That record authorizes `currency` and
+`x402PaymentRef` and names the same recipient. The auditor signs a
+recipient retention statement for those two claims, until the same
+`1789490000000`, bound to that disclosure record. The auditor opens that
+seal, and the presentation it returns is the one the erasure audit reads.
+That audit warns `claim-erased` instead of `disclosure-absent`, and the
+guarantee is conditional. The salts of that presentation are inside its
+seal. The erasure record is a statement that
+the claim was erased. It is not proof that every copy is gone. Erasing
+`payee` alone would change nothing: no check in this audit reads `payee`.
+Erasing `amount` before the signed retention on a
 `subject-request`, with a trusted clock or with none, is
 `erasure-of-financial-claim`. The same early instant with basis
 `retention-ended` is `erasure-record-invalid`.
