@@ -2,7 +2,7 @@
 title: "Spend Receipts and Payment Rail Reconciliation for AI Agents"
 abbrev: Cedulon Core
 docname: draft-dogru-cedulon-core-09
-date: 2026-12-06
+date: 2026-12-17
 category: info
 ipr: trust200902
 area: sec
@@ -4459,7 +4459,7 @@ the dispute records and the sealed disclosure name theirs in
 
 # Changes since -08 {#changes-08}
 
-- The local Windows measurement in Implementation Status is 4672 cases, 4 skipped. The ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0. The 0.25.0 and 0.24.0 sections of the companion repository's `docs/UPGRADING.md` list the changes.
+- The local Windows measurement in Implementation Status is 4672 cases, 4 skipped, and the ten workspace packages are published at 0.25.0 as this revision is written. The 0.25.0 and 0.24.0 sections of the companion repository's `docs/UPGRADING.md` list the changes.
 - New sections specify the records of release 0.23.0 that no posted revision carries: the erasure record ({{erasure-record}}), the dispute opening, disclosure record and recipient retention statement ({{dispute-records}}), and the sealed disclosure with its KEM key statement, status and proof of possession ({{sealed-disclosure}}). Their eight content types join the closed list of COSE_Sign1 headers, and IANA Considerations lists their private-use values. This revision requests no new media type registration.
 - Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
 - In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
@@ -4643,16 +4643,14 @@ ought to announce.
 Note on distribution: the posted series {{CEDULON-DT}} is not all in
 the packages at version 0.9.0. That series itself places the extended
 `MUST-T10-19` and the window rule in 0.10.0 and excepts reversal,
-and the ten workspace packages are prepared at 0.25.0 as this
-revision is written and are not a published npm release; npm serves
-those ten at 0.24.0. Private packages
+and the ten workspace packages are published at 0.25.0 as this
+revision is written. Private packages
 (the base extract, the MCP guard, and the demo) sit beside those ten
 and are not part of that published count. A reader can
 check a claim against an installed package rather than against a
-working tree, with one limit: every change the 0.25.0 section of
-the companion repository's `docs/UPGRADING.md` lists as new is in this
-working tree and in no published version yet. That section is the
-list. This sentence does not repeat it.
+working tree. The npm record of 0.25.0 names commit
+`94b61f020e62c90b31b0955cc189b1d59d464c3a`, and as this revision is
+written no file under `packages/` has changed since that commit.
 
 A second implementation is named here. Same author as this document;
 not an independent implementation.
