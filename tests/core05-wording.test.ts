@@ -79,9 +79,9 @@ function preparedWorkspaceDraft(live: string): string {
   return replaceFound(
     text,
     flex(
-      "The npm record of 0.25.0 names commit `94b61f020e62c90b31b0955cc189b1d59d464c3a`, and no file under `packages/` has changed since that commit.",
+      "working tree. The npm record of 0.25.0 names commit `94b61f020e62c90b31b0955cc189b1d59d464c3a`, and as this revision is written no file under `packages/` has changed since that commit.",
     ),
-    "with one limit: every change the 0.25.0 section of the companion repository's `docs/UPGRADING.md` lists as new is in this working tree and in no published version yet. That section is the list. This sentence does not repeat it.",
+    "working tree, with one limit: every change the 0.25.0 section of the companion repository's `docs/UPGRADING.md` lists as new is in this working tree and in no published version yet. That section is the list. This sentence does not repeat it.",
     "measured publish sentence",
   );
 }
