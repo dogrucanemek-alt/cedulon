@@ -121,6 +121,23 @@ informative:
       - org: x402 Foundation
     date: 2026
     target: https://www.x402.org/
+  ERC-3009:
+    title: "ERC-3009: Transfer With Authorization"
+    author:
+      - ins: P. J. Kim
+        name: Peter Jihoon Kim
+      - ins: K. Britz
+        name: Kevin Britz
+      - ins: D. Knott
+        name: David Knott
+    date: 2020-09
+    target: https://eips.ethereum.org/EIPS/eip-3009
+  FIATTOKEN:
+    title: "stablecoin-evm, commit fc85788bc7c23cefe3df1a757133048bfddadeaa"
+    author:
+      - org: Circle Internet Group
+    date: 2026-08
+    target: https://github.com/circlefin/stablecoin-evm/tree/fc85788bc7c23cefe3df1a757133048bfddadeaa
   AP2:
     title: "Agent Payments Protocol (AP2)"
     author:
@@ -1968,6 +1985,85 @@ names the same `ref` on a singular local match, and a difference is reported
 match at a window edge do not compare `beneficiary`. Resolving a reference to a beneficiary is a
 feature of the rail's own system: this profile does not assume it,
 and measures it only when the rail declares it.
+
+## A USDC transfer record {#usdc-record}
+
+This section applies to a rail whose settlements are transfers of
+Circle's USDC token on an EVM chain. Each settlement record stands
+for one `Transfer` log of the USDC contract. Its `ref` is the
+transaction hash in lowercase hexadecimal with its `0x` prefix, a
+colon, and the log's `logIndex` in decimal without leading zeros. A
+log's `logIndex` is its position in the block, not in the
+transaction, so each `Transfer` log has its own `ref`, also when one
+transaction carries several transfers. The `ref` names the log in
+the chain as the rail read it. A reorganisation can move the
+transaction, which can change its `logIndex`, or remove the log;
+none of the required members is a block hash that would tell the two
+views apart, and this profile does not follow such a change.
+
+A record MAY carry two further members when the transfer settled an
+authorization of {{ERC-3009}}: `authorizer`, the authorizing address
+as 40 lowercase hexadecimal digits with a `0x` prefix, and
+`authorizationNonce`, the 32-byte nonce as 64 lowercase hexadecimal
+digits with a `0x` prefix. With the chain and the token contract of
+the rail, the two members identify that authorization; they do not
+carry its recipient, value, validity window or signature. No
+required member of a record or of the extract is defined to carry
+the chain or the contract. A `railId` such as `base-usdc` can suggest
+them, but this profile defines no mapping from a `railId` to a chain
+and a contract. `authorizer` and `authorizationNonce` are
+read from the log at `logIndex - 1`.
+A rail writes both members or neither, and MUST NOT write them
+unless all four of these hold:
+
+1. that log is an `AuthorizationUsed` log;
+2. it is in the same transaction as the `Transfer` log;
+3. it comes from the same contract address as the `Transfer` log; and
+4. its `authorizer` equals the `from` address of the `Transfer` log.
+
+The rule is stated for Circle's FiatToken contract at the commit
+cited in {{FIATTOKEN}}, in the versions from `FiatTokenV2` on, which
+add ERC-3009, that keep the `_transfer` of
+`contracts/v1/FiatTokenV1.sol`, `FiatTokenV2_2` among them. In
+`_transferWithAuthorization` and `_receiveWithAuthorization`
+(`contracts/v2/EIP3009.sol`, lines 143-144 and 223-224), FiatToken
+calls `_markAuthorizationAsUsed`, which emits `AuthorizationUsed`
+(line 336 of the same file), and then `_transfer`, which emits
+`Transfer` (`contracts/v1/FiatTokenV1.sol`, line 320), with no other
+log between the two. `NativeFiatTokenV2_2` replaces `_transfer` with one
+that calls another contract before it emits `Transfer`, and the
+rule for the two optional members does not cover it. The
+specification section of {{ERC-3009}} does not fix the order of the
+two logs, and another ERC-3009 token may order them differently; the
+rule does not cover such a token either.
+
+For FiatToken's own `AuthorizationUsed` log directly before its
+`Transfer`, conditions 2 to 4 hold, since one call emits both logs
+with the same `from`. The conditions keep other logs that can sit at
+`logIndex - 1` out of the pairing. When a `Transfer` is the first
+log of its transaction, the log at `logIndex - 1`, if there is one,
+belongs to an earlier transaction, which condition 2 excludes.
+Another contract can emit `AuthorizationUsed` before a USDC
+`Transfer` in the same transaction: Chainterval's records for 10 to
+15 December 2026 hold 218 such logs from two other contracts, each
+followed by the payer's USDC `Transfer`. That nonce belongs to the
+other contract, which condition 3 excludes. A nonce is unique only to its
+authorizer within one token contract on one chain ({{ERC-3009}}), so
+`authorizationNonce` names an authorization only together with
+`authorizer`, the contract and the chain, and condition 4 checks `authorizer`
+against the `Transfer` itself rather than against the order of the
+logs.
+
+`authorizationNonce` is not the receipt's `nonce`
+({{spend-receipt}}), which `duplicate-nonce` reads. Like any member a
+rail adds, the two members are inside the canonical JSON the extract
+signature covers. Reconciliation in this revision does not compare
+them, and a verifier does not check the four conditions: a record
+that carries one member without the other, or a pair that breaks a
+condition, is not refused for that reason and yields no finding of
+its own. The companion repository's `base-extract` package writes `ref`
+in this form from the logs an RPC node returns; it does not write
+the two optional members.
 
 ## Scope
 
@@ -4367,6 +4463,7 @@ the dispute records and the sealed disclosure name theirs in
 - New sections specify the records of release 0.23.0 that no posted revision carries: the erasure record ({{erasure-record}}), the dispute opening, disclosure record and recipient retention statement ({{dispute-records}}), and the sealed disclosure with its KEM key statement, status and proof of possession ({{sealed-disclosure}}). Their eight content types join the closed list of COSE_Sign1 headers, and IANA Considerations lists their private-use values. This revision requests no new media type registration.
 - Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
 - In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
+- The Rail Extract Profile gains a USDC transfer record ({{usdc-record}}): the `ref` of a `Transfer` log is the transaction hash and the `logIndex`, and two optional members, `authorizer` and `authorizationNonce`, identify, with the rail's chain and token contract, the ERC-3009 authorization the transfer settled, for the FiatToken versions from `FiatTokenV2` on, at the commit cited in {{FIATTOKEN}}, that keep the `_transfer` of `FiatTokenV1`. Reconciliation does not compare them.
 
 # Changes since -07 {#changes-07}
 
@@ -4477,8 +4574,11 @@ Coverage:
   payment indeterminate until verified extract evidence resolves it, or a
   later idempotent retry answers "settled" and records the receipt. The
   reversal branch is still specified and not executed.
-  `MUST-T6-7` and `MUST-T10-21` are the requirements this document
-  adds beyond that series. `MUST-T6-7` is covered on the x402 adapter
+  `MUST-T6-7` and `MUST-T10-21` are the requirement identifiers this
+  document adds beyond that series. The rule for the two optional
+  members of a USDC transfer record ({{usdc-record}}) carries no
+  identifier. The packages and tests of the companion repository name
+  neither member nor the `AuthorizationUsed` event. `MUST-T6-7` is covered on the x402 adapter
   settle path: consumption and the receipt stamp use the same clock
   value; the suite asserts the boundary and one millisecond past it,
   and the refusal name is `decision-expired`. `MUST-T10-21` is covered
@@ -4975,6 +5075,14 @@ an independent implementation.
 Steven Mih and Anton Sokolov published the canonicalization vectors of
 {{CPB}}; running them through this profile's {{RFC8785}} encoder put
 the I-JSON precondition on the page as a rule.
+
+Chainterval checked the pairing on its sealed records of USDC on Base
+and Polygon PoS for the UTC days 10 to 15 December 2026; it held for
+all 54,360 authorizations. Chainterval also pointed to the order of
+the two logs in FiatToken and proposed the same-contract,
+same-transaction and authorizer conditions of {{usdc-record}}: the
+same-contract condition first, and the other two after the author
+had stated the rule with it in correspondence.
 
 None of them reviewed this text, and any error in it is the author's.
 
