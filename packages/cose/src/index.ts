@@ -75,6 +75,7 @@ export {
 } from "./cose.ts";
 export {
   asSigner,
+  ensureSignProbe,
   pemPqSigner,
   pemSigner,
   pemSlhSigner,

@@ -7,7 +7,7 @@ import {
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
 import { fixtureEd25519Pems } from "@cedulon/cose";
-import { receiptHash, type SignedReceipt } from "@cedulon/receipts";
+import { receiptHash, type HybridReceipt, type SignedReceipt } from "@cedulon/receipts";
 import {
   RailLedger,
   bypassRailOnly,
@@ -118,8 +118,9 @@ function settlePair(ledger: RailLedger, adapterKeys: AdapterKeys): SignedReceipt
     if (result.status !== 200) {
       throw new Error("fixture-settle-failed");
     }
-    receipts.push(result.receipt);
-    prev = receiptHash(result.receipt);
+    const signed = chainReceipt(result.receipt);
+    receipts.push(signed);
+    prev = receiptHash(signed);
   }
   return receipts;
 }
@@ -194,4 +195,11 @@ export function exportBypass(): PanelFixture {
 
 export function stableStringify(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+/** The chain is the classic receipt. An envelope, when the keys carry a signer, holds it inside. */
+function chainReceipt(receipt: SignedReceipt | HybridReceipt): SignedReceipt {
+  if ("hybrid" in receipt && receipt.hybrid === 1) return receipt.receipt;
+  if ("claims" in receipt) return receipt;
+  throw new Error("fixture-settle-failed");
 }

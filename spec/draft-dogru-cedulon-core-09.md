@@ -4459,7 +4459,7 @@ the dispute records and the sealed disclosure name theirs in
 
 # Changes since -08 {#changes-08}
 
-- The local Windows measurement in Implementation Status is 4672 cases, 4 skipped, and the ten workspace packages are published at 0.25.0 as this revision is written. The 0.25.0 and 0.24.0 sections of the companion repository's `docs/UPGRADING.md` list the changes.
+- The local Windows measurement in Implementation Status is 4729 cases, 4 skipped, and the ten workspace packages are published at 0.25.0 as this revision is written. The 0.25.0 and 0.24.0 sections of the companion repository's `docs/UPGRADING.md` list the changes.
 - New sections specify the records of release 0.23.0 that no posted revision carries: the erasure record ({{erasure-record}}), the dispute opening, disclosure record and recipient retention statement ({{dispute-records}}), and the sealed disclosure with its KEM key statement, status and proof of possession ({{sealed-disclosure}}). Their eight content types join the closed list of COSE_Sign1 headers, and IANA Considerations lists their private-use values. This revision requests no new media type registration.
 - Step 4 compares terms when `manifestHash` names the presented manifest, also when `noManifest` is true. Terms are not compared when `noManifest` is true and `manifestHash` is null. Delivery is still not compared when `noManifest` is true.
 - In the Spend Receipt claims results ({{claims-results}}), a numeric or absent `x402PaymentRef` is its own row, apart from another reference or an empty one, which takes that table to 63 rows.
@@ -4570,9 +4570,16 @@ Coverage:
   redaction. Every requirement added in the posted series {{CEDULON-DT}} is covered by a
   red-then-green case written before the text. The -06 tree's
   re-submission path released a payment in doubt when the rail answered
-  "failed", contrary to `MUST-T12-4`. This revision's tree keeps that
-  payment indeterminate until verified extract evidence resolves it, or a
-  later idempotent retry answers "settled" and records the receipt. The
+  "failed", contrary to `MUST-T12-4`. This revision's tree does not
+  release that payment: it stays indeterminate until verified extract
+  evidence resolves it, or until a later idempotent retry answers
+  "settled". With classic receipts, that answer records the receipt.
+  Under the MCP session's hybrid profile, a "settled" answer is first
+  journaled as accepted, with the payment still reserved, and the hybrid
+  receipt is recorded once its signing and the state write after it
+  complete; until then a repeated submission with the same details signs
+  it without paying again. If the accepted entry cannot be saved, the
+  payment stays as it was before the answer. The
   reversal branch is still specified and not executed.
   `MUST-T6-7` and `MUST-T10-21` are the requirement identifiers this
   document adds beyond that series. The rule for the two optional
@@ -4615,7 +4622,7 @@ Coverage:
   the figure -05 described and entered with commit 068861e; this
   revision does not cite a hosted job log for that figure.
   A local Windows run without symbolic-link privilege measures
-  4672 cases, 4 skipped with a stated reason rather than passing
+  4729 cases, 4 skipped with a stated reason rather than passing
   silently. A count of three hosted runners, none skipped, is written
   here only when that commit's Linux, macOS and Windows records exist.
   {{CEDULON-CHECKPOINT}} is a normative reference to

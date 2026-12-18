@@ -57,7 +57,7 @@ function preparedWorkspaceDraft(live: string): string {
       phrase
         .trim()
         .split(/\s+/)
-        .map((word) => (word === "VER" ? "\\d+\\.\\d+\\.\\d+" : word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+        .map((word) => (word === "VER" ? "\\d+\\.\\d+\\.\\d+" : word === "NUM" ? "(\\d+)" : word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
         .join("\\s+"),
     );
   const replaceFound = (text: string, pattern: RegExp, to: string, label: string): string => {
@@ -66,8 +66,8 @@ function preparedWorkspaceDraft(live: string): string {
   };
   let text = replaceFound(
     live,
-    flex("4672 cases, 4 skipped, and the ten workspace packages are published at VER as this revision is written."),
-    "4672 cases, 4 skipped. The ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
+    flex("NUM cases, 4 skipped, and the ten workspace packages are published at VER as this revision is written."),
+    "$1 cases, 4 skipped. The ten workspace packages are prepared at 0.25.0 as this revision is written and are not a published npm release; npm serves those ten at 0.24.0.",
     "changelog published sentence",
   );
   text = replaceFound(

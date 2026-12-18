@@ -7,6 +7,7 @@
 export type JournalPhase =
   | "prepared"
   | "submitted"
+  | "accepted"
   | "settled"
   | "failed"
   | "indeterminate";
