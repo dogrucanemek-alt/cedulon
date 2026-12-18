@@ -4575,7 +4575,9 @@ Coverage:
   later idempotent retry answers "settled" and records the receipt. Under
   the MCP session's hybrid profile, a "settled" answer is first journaled
   as accepted, the payment stays reserved, and the receipt is recorded
-  once the hybrid signing and the state write after it complete. The
+  once the hybrid signing and the state write after it complete. Until
+  then it stays accepted rather than indeterminate, and a repeated
+  submission with the same details signs it without paying again. The
   reversal branch is still specified and not executed.
   `MUST-T6-7` and `MUST-T10-21` are the requirement identifiers this
   document adds beyond that series. The rule for the two optional
