@@ -74,6 +74,13 @@ export type SubmitExternalOpts = {
   nowMs?: number;
   /** Test-only: throw after this phase is durable. */
   crashAfter?: "prepared" | "submitted";
+  /**
+   * Test-only. The save that would make this phase durable throws before the
+   * file changes. Read once, and only for this call. Absent, every save is
+   * unchanged. A host that holds the session has no method that arms a later
+   * write.
+   */
+  failNextStateWrite?: "submitted" | "accepted" | "settled";
 };
 
 export type IndeterminateEvidence = {
@@ -326,8 +333,11 @@ export class CedulonSession {
   /** Fingerprint of the state file as this session last saw it. */
   private lastSeenState: string | null = null;
   private lockDepth = 0;
-  /** Armed by `failNextStateWrite`. Zero unless a test asked the next write to fail. */
-  private pendingStateWriteFaults = 0;
+  /**
+   * Phase whose save throws, for the call that passed `failNextStateWrite`.
+   * Null on every other call, and cleared when the call returns.
+   */
+  private armedStateWritePhase: "submitted" | "accepted" | "settled" | null = null;
   /** Set before load so a classic file and a hybrid file are told apart. */
   private hybridMode: "off" | "on" = "off";
   private hybrid: InstalledHybrid | null = null;
@@ -498,31 +508,34 @@ export class CedulonSession {
     if (!isValidNonce(args.nonce)) {
       return { ok: false, reason: "nonce-too-short" };
     }
-    let locked: SpendOutcome | null = null;
-    try {
-      locked = this.withStateLock(() => {
-        if (this.statePath) {
-          this.assertNoSymlink();
-          if (this.readStateFingerprint() !== this.lastSeenState) {
-            return { ok: false, reason: "state-conflict" };
+    const failWrite = stateWritePhase(opts?.failNextStateWrite);
+    return this.withArmedStateWrite(failWrite, () => {
+      let locked: SpendOutcome | null = null;
+      try {
+        locked = this.withStateLock(() => {
+          if (this.statePath) {
+            this.assertNoSymlink();
+            if (this.readStateFingerprint() !== this.lastSeenState) {
+              return { ok: false, reason: "state-conflict" };
+            }
           }
+          return this.submitExternalLocked(args, rail, nowMs, opts);
+        });
+      } catch (err) {
+        const message = (err as Error)?.message ?? "";
+        if (message === "cedulon-rail-crash" || message === "cedulon-injected-crash") {
+          throw err;
         }
-        return this.submitExternalLocked(args, rail, nowMs, opts);
-      });
-    } catch (err) {
-      const message = (err as Error)?.message ?? "";
-      if (message === "cedulon-rail-crash" || message === "cedulon-injected-crash") {
+        if (message.startsWith("cedulon-state-locked")) {
+          return { ok: false, reason: `state-locked:${message.split(":")[1] ?? "unknown"}` };
+        }
+        if (message === "cedulon-state-lock-io") {
+          return { ok: false, reason: "state-io" };
+        }
         throw err;
       }
-      if (message.startsWith("cedulon-state-locked")) {
-        return { ok: false, reason: `state-locked:${message.split(":")[1] ?? "unknown"}` };
-      }
-      if (message === "cedulon-state-lock-io") {
-        return { ok: false, reason: "state-io" };
-      }
-      throw err;
-    }
-    return locked;
+      return locked;
+    });
   }
 
   /**
@@ -530,32 +543,40 @@ export class CedulonSession {
    * `idempotentSubmit`. The default is to refuse: a second submit on a
    * non-idempotent rail is a double-spend, not a recovery.
    */
-  retryIndeterminate(nonce: string, rail: ExternalRail, nowMs = Date.now()): SpendOutcome {
-    let locked: SpendOutcome | null = null;
-    try {
-      locked = this.withStateLock(() => {
-        if (this.statePath) {
-          this.assertNoSymlink();
-          if (this.readStateFingerprint() !== this.lastSeenState) {
-            return { ok: false, reason: "state-conflict" };
+  retryIndeterminate(
+    nonce: string,
+    rail: ExternalRail,
+    nowMs = Date.now(),
+    opts?: Pick<SubmitExternalOpts, "failNextStateWrite">,
+  ): SpendOutcome {
+    const failWrite = stateWritePhase(opts?.failNextStateWrite);
+    return this.withArmedStateWrite(failWrite, () => {
+      let locked: SpendOutcome | null = null;
+      try {
+        locked = this.withStateLock(() => {
+          if (this.statePath) {
+            this.assertNoSymlink();
+            if (this.readStateFingerprint() !== this.lastSeenState) {
+              return { ok: false, reason: "state-conflict" };
+            }
           }
+          return this.retryIndeterminateLocked(nonce, rail, nowMs);
+        });
+      } catch (err) {
+        const message = (err as Error)?.message ?? "";
+        if (message === "cedulon-rail-crash" || message === "cedulon-injected-crash") {
+          throw err;
         }
-        return this.retryIndeterminateLocked(nonce, rail, nowMs);
-      });
-    } catch (err) {
-      const message = (err as Error)?.message ?? "";
-      if (message === "cedulon-rail-crash" || message === "cedulon-injected-crash") {
+        if (message.startsWith("cedulon-state-locked")) {
+          return { ok: false, reason: `state-locked:${message.split(":")[1] ?? "unknown"}` };
+        }
+        if (message === "cedulon-state-lock-io") {
+          return { ok: false, reason: "state-io" };
+        }
         throw err;
       }
-      if (message.startsWith("cedulon-state-locked")) {
-        return { ok: false, reason: `state-locked:${message.split(":")[1] ?? "unknown"}` };
-      }
-      if (message === "cedulon-state-lock-io") {
-        return { ok: false, reason: "state-io" };
-      }
-      throw err;
-    }
-    return locked;
+      return locked;
+    });
   }
 
   /**
@@ -577,29 +598,33 @@ export class CedulonSession {
     nonce: string,
     evidence: IndeterminateEvidence,
     nowMs = Date.now(),
+    opts?: Pick<SubmitExternalOpts, "failNextStateWrite">,
   ): ResolveIndeterminateOutcome {
-    let locked: ResolveIndeterminateOutcome | null = null;
-    try {
-      locked = this.withStateLock(() => {
-        if (this.statePath) {
-          this.assertNoSymlink();
-          if (this.readStateFingerprint() !== this.lastSeenState) {
-            return { ok: false, reason: "state-conflict" };
+    const failWrite = stateWritePhase(opts?.failNextStateWrite);
+    return this.withArmedStateWrite(failWrite, () => {
+      let locked: ResolveIndeterminateOutcome | null = null;
+      try {
+        locked = this.withStateLock(() => {
+          if (this.statePath) {
+            this.assertNoSymlink();
+            if (this.readStateFingerprint() !== this.lastSeenState) {
+              return { ok: false, reason: "state-conflict" };
+            }
           }
+          return this.resolveIndeterminateLocked(nonce, evidence, nowMs);
+        });
+      } catch (err) {
+        const message = (err as Error)?.message ?? "";
+        if (message.startsWith("cedulon-state-locked")) {
+          return { ok: false, reason: `state-locked:${message.split(":")[1] ?? "unknown"}` };
         }
-        return this.resolveIndeterminateLocked(nonce, evidence, nowMs);
-      });
-    } catch (err) {
-      const message = (err as Error)?.message ?? "";
-      if (message.startsWith("cedulon-state-locked")) {
-        return { ok: false, reason: `state-locked:${message.split(":")[1] ?? "unknown"}` };
+        if (message === "cedulon-state-lock-io") {
+          return { ok: false, reason: "state-io" };
+        }
+        throw err;
       }
-      if (message === "cedulon-state-lock-io") {
-        return { ok: false, reason: "state-io" };
-      }
-      throw err;
-    }
-    return locked;
+      return locked;
+    });
   }
 
   /**
@@ -647,16 +672,17 @@ export class CedulonSession {
   }
 
   /**
-   * Test-only. The next state write throws before the file changes. Making the
-   * directory unreadable is not that fault: the lock is removed after the
-   * write, and a non-root process on Linux or macOS cannot remove a lock from
-   * a directory it cannot write, so that EACCES replaces the state-io the
-   * caller was owed. This throw is the same JavaScript exception on Windows,
-   * Linux and macOS, and the directory stays one the owner can write, so the
-   * lock cleanup still runs.
+   * `phase` is the value read once from this call's option. Null leaves every
+   * save alone. The previous value is restored so a call cannot arm the next one.
    */
-  failNextStateWrite(): void {
-    this.pendingStateWriteFaults += 1;
+  private withArmedStateWrite<T>(phase: "submitted" | "accepted" | "settled" | null, body: () => T): T {
+    const previous = this.armedStateWritePhase;
+    this.armedStateWritePhase = phase;
+    try {
+      return body();
+    } finally {
+      this.armedStateWritePhase = previous;
+    }
   }
 
   private snapshot() {
@@ -1196,8 +1222,8 @@ export class CedulonSession {
       if (opts?.crashAfter === "prepared") {
         throw new Error("cedulon-injected-crash");
       }
-      this.appendJournal({ ...row, phase: "submitted", atMs: nowMs });
-      this.save();
+      const submitted = this.recordSubmitted(row, nowMs);
+      if (submitted) return submitted;
       if (opts?.crashAfter === "submitted") {
         throw new Error("cedulon-injected-crash");
       }
@@ -1291,8 +1317,8 @@ export class CedulonSession {
       currency: folded.currency,
       payee: folded.payee,
     };
-    this.appendJournal({ ...row, phase: "submitted", atMs: nowMs });
-    this.save();
+    const submitted = this.recordSubmitted(row, nowMs);
+    if (submitted) return submitted;
     let result: "settled" | "failed";
     try {
       result = rail.submit(row);
@@ -1438,6 +1464,31 @@ export class CedulonSession {
     this.commitSettledCut(cut, signed, args, nowMs, receiptTimestampMs);
     this.save();
     return cut.classic;
+  }
+
+  /**
+   * The submitted row is durable only when this save completes. The snapshot
+   * is taken before the append, so a failure puts memory back to what the
+   * file holds and the caller hears state-io. The rail has not been called.
+   * A symlink is restored and still thrown. Any other failure is state-io;
+   * the reason is not taken from the error text.
+   */
+  private recordSubmitted(
+    row: { nonce: string; amount: string; currency: string; payee: string },
+    nowMs: number,
+  ): { ok: false; reason: "state-io" } | null {
+    const undo = this.snapshot();
+    try {
+      this.appendJournal({ ...row, phase: "submitted", atMs: nowMs });
+      this.save();
+      return null;
+    } catch (err) {
+      this.restore(undo);
+      if ((err as Error)?.message === "cedulon-state-symlink") {
+        throw err;
+      }
+      return { ok: false, reason: "state-io" };
+    }
   }
 
   /**
@@ -1871,12 +1922,17 @@ export class CedulonSession {
     if (!this.statePath) {
       return;
     }
-    if (this.pendingStateWriteFaults > 0) {
-      this.pendingStateWriteFaults -= 1;
-      // Before the temp file exists, so a caught fault leaves the previous
-      // file byte for byte. The message is not a refusal name: the catch that
-      // owns the write decides state-io, and a symlink still throws its own.
-      throw new Error("cedulon-state-write-failed");
+    const phase = this.armedStateWritePhase;
+    if (phase !== null) {
+      const journal = payload.journal;
+      const last = journal === undefined || journal.length === 0 ? undefined : journal[journal.length - 1];
+      if (last !== undefined && last.phase === phase) {
+        this.armedStateWritePhase = null;
+        // Before the temp file exists, so a caught fault leaves the previous
+        // file byte for byte. The message is not a refusal name: the catch that
+        // owns the write decides state-io, and a symlink still throws its own.
+        throw new Error("cedulon-state-write-failed");
+      }
     }
     const tmp = join(dir, `.${basename(this.statePath)}.${process.pid}.tmp`);
     writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
@@ -1905,6 +1961,11 @@ export class CedulonSession {
 /** The cose package does not export its PEM text bound. Files are refused before they are read. */
 const PEM_TEXT_MAX = 4096;
 const NAMED_REFUSAL = /^[a-z0-9-]{1,64}$/;
+
+function stateWritePhase(value: unknown): "submitted" | "accepted" | "settled" | null {
+  if (value === "submitted" || value === "accepted" || value === "settled") return value;
+  return null;
+}
 
 function selectHybrid(opts: { hybrid?: SessionHybridProfile } | undefined): "off" | "on" | "bad" {
   if (opts !== undefined && opts.hybrid !== undefined) return "on";
