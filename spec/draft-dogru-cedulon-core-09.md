@@ -4572,7 +4572,10 @@ Coverage:
   re-submission path released a payment in doubt when the rail answered
   "failed", contrary to `MUST-T12-4`. This revision's tree keeps that
   payment indeterminate until verified extract evidence resolves it, or a
-  later idempotent retry answers "settled" and records the receipt. The
+  later idempotent retry answers "settled" and records the receipt. Under
+  the MCP session's hybrid profile, a "settled" answer is first journaled
+  as accepted, the payment stays reserved, and the receipt is recorded
+  when the hybrid signing completes. The
   reversal branch is still specified and not executed.
   `MUST-T6-7` and `MUST-T10-21` are the requirement identifiers this
   document adds beyond that series. The rule for the two optional
