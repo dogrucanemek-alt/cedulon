@@ -1193,7 +1193,9 @@ describe("fix round 2", () => {
         NOW + 2,
       );
       assert.equal(resolved.ok, true, resolved.ok ? "" : resolved.reason);
-      if (!resolved.ok || !("receipt" in resolved)) return;
+      if (!resolved.ok || !("receipt" in resolved) || !Object.hasOwn(resolved, "receipt")) {
+        assert.fail("resolveIndeterminate returned no receipt");
+      }
       assert.equal(phases(fresh, nonce).filter((phase) => phase === "submitted").length, submittedBefore);
       assert.equal(fresh.receipts.length, 1);
       assert.equal(isEnvelope(hybridReceipts(fresh)[0]), true);
