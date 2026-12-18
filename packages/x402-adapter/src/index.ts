@@ -110,12 +110,16 @@ export type PayResult = PayDenied | PaySettled;
  * What a caller is allowed to read from a settlement.
  * No PQ slot: classic receipt. Required signer: hybrid envelope.
  * Optional signer: either, because the value may carry one.
+ * A union is read one member at a time. `keyof` of the whole union would
+ * keep only the shared fields and hide the envelope again.
  */
-export type PayResultForKeys<K> = "receiptPqSigner" extends keyof K
-  ? undefined extends K["receiptPqSigner"]
-    ? PayResult | PaySettledHybrid
-    : PayDenied | PaySettledHybrid
-  : PayResult;
+export type PayResultForKeys<K> = K extends unknown
+  ? "receiptPqSigner" extends keyof K
+    ? undefined extends K["receiptPqSigner"]
+      ? PayResult | PaySettledHybrid
+      : PayDenied | PaySettledHybrid
+    : PayResult
+  : never;
 
 const NAMED_REFUSAL = /^[a-z0-9-]{1,64}$/;
 

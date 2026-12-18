@@ -1161,12 +1161,7 @@ export class CedulonSession {
           if (existing.amount !== args.amount || existing.currency !== args.currency || existing.payee !== args.payee) {
             return { ok: false, reason: "evidence-mismatch" };
           }
-          try {
-            const receipt = this.persistCutSettled(args, nowMs, existing.atMs);
-            return { ok: true, receipt };
-          } catch (err) {
-            return { ok: false, reason: namedSignerRefusal(err) };
-          }
+          return this.persistHybridSettled(args, nowMs, existing.atMs);
         }
       }
       const decision = this.engine.evaluate({
@@ -1213,12 +1208,7 @@ export class CedulonSession {
       if (this.hybrid !== null) {
         this.appendJournal({ ...row, phase: "accepted", atMs: nowMs });
         this.save();
-        try {
-          const receipt = this.persistCutSettled(args, nowMs, nowMs);
-          return { ok: true, receipt };
-        } catch (err) {
-          return { ok: false, reason: namedSignerRefusal(err) };
-        }
+        return this.persistHybridSettled(args, nowMs, nowMs);
       }
       const receipt = this.persistCutSettled(args, nowMs, nowMs);
       return { ok: true, receipt };
@@ -1309,11 +1299,6 @@ export class CedulonSession {
     if (this.hybrid !== null) {
       this.appendJournal({ ...row, phase: "accepted", atMs: nowMs });
       this.save();
-      try {
-        return this.recordExternalSettled(row, nowMs, nowMs);
-      } catch (err) {
-        return { ok: false, reason: namedSignerRefusal(err) };
-      }
     }
     return this.recordExternalSettled(row, nowMs, nowMs);
   }
@@ -1434,8 +1419,57 @@ export class CedulonSession {
     nowMs: number,
     receiptTimestampMs: number,
   ): SignedReceipt {
+    const { cut, signed } = this.signSettledCut(args, nowMs, receiptTimestampMs);
+    this.commitSettledCut(cut, signed, args, nowMs, receiptTimestampMs);
+    this.save();
+    return cut.classic;
+  }
+
+  /**
+   * The signer is asked before anything is stored. Its failure is a named
+   * refusal and the reservation stays as it was. The write that follows is
+   * the same snapshot a classic state write uses: a failure puts memory back
+   * and the caller hears state-io, so memory and the state file agree.
+   * A symlink is still thrown.
+   */
+  private persistHybridSettled(
+    args: SpendArgs,
+    nowMs: number,
+    receiptTimestampMs: number,
+  ): SpendOutcome {
+    let signedCut: ReturnType<CedulonSession["signSettledCut"]>;
+    try {
+      signedCut = this.signSettledCut(args, nowMs, receiptTimestampMs);
+    } catch (err) {
+      return { ok: false, reason: namedSignerRefusal(err) };
+    }
+    const undo = this.snapshot();
+    try {
+      this.commitSettledCut(signedCut.cut, signedCut.signed, args, nowMs, receiptTimestampMs);
+      this.save();
+    } catch (err) {
+      this.restore(undo);
+      if ((err as Error)?.message === "cedulon-state-symlink") {
+        throw err;
+      }
+      return { ok: false, reason: "state-io" };
+    }
+    return { ok: true, receipt: signedCut.cut.classic };
+  }
+
+  private signSettledCut(args: SpendArgs, nowMs: number, receiptTimestampMs: number) {
     const cut = this.cutSettledReceipt(args, receiptTimestampMs);
     const signed = this.signCheckpointOver([...this.receipts, cut.classic], nowMs);
+    return { cut, signed };
+  }
+
+  private commitSettledCut(
+    cut: { classic: SignedReceipt; hybrid: HybridReceipt | null },
+    signed: { classic: SignedCheckpoint | null; hybrid: HybridCheckpoint | null },
+    args: SpendArgs,
+    nowMs: number,
+    receiptTimestampMs: number,
+  ): void {
     this.receipts.push(cut.classic);
     if (cut.hybrid) this.hybridReceipts.push(cut.hybrid);
     this.ledger.record({
@@ -1454,8 +1488,6 @@ export class CedulonSession {
       phase: "settled",
       atMs: nowMs,
     });
-    this.save();
-    return cut.classic;
   }
 
   private recordExternalSettled(
@@ -1465,13 +1497,13 @@ export class CedulonSession {
   ): SpendOutcome {
     const pin = this.hybridPinRefusal();
     if (pin) return pin;
+    const args = { amount: row.amount, currency: row.currency, payee: row.payee, nonce: row.nonce };
+    if (this.hybrid !== null) {
+      return this.persistHybridSettled(args, nowMs, receiptTimestampMs);
+    }
     return {
       ok: true,
-      receipt: this.persistCutSettled(
-        { amount: row.amount, currency: row.currency, payee: row.payee, nonce: row.nonce },
-        nowMs,
-        receiptTimestampMs,
-      ),
+      receipt: this.persistCutSettled(args, nowMs, receiptTimestampMs),
     };
   }
 
