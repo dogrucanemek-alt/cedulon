@@ -2,8 +2,9 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { CedulonSession, MCP_SERVER_VERSION, type SpendArgs, type VerifyArgs } from "./session.ts";
-import { railExtractShapeRefusal, type RailSettlement, type SignedRailExtract } from "@cedulon/x402-adapter";
+import { CedulonSession, MCP_SERVER_VERSION, type AuditArgs, type SpendArgs, type VerifyArgs } from "./session.ts";
+import { asExtract } from "./extract.ts";
+import { type RailSettlement } from "@cedulon/x402-adapter";
 
 const session = new CedulonSession();
 
@@ -163,88 +164,6 @@ function asSpendArgs(args: Record<string, unknown>): SpendArgs {
   };
 }
 
-/**
- * A presented extract is taken as the caller shaped it and refused when it is
- * not the shape a signed extract has, before anything is reconciled. Coercing
- * a missing member into an empty string would let a document with no declared
- * account read as one that declared "", and the audit would name that.
- */
-function asExtract(value: unknown): SignedRailExtract | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  // null is a presented value, not an absent one. Reading it as "no extract"
-  // would run the in-process audit for a caller who asked for something else
-  // and could not tell the two answers apart.
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("extract: expected an object { body, signature, publicKeyPem }");
-  }
-  const v = value as Record<string, unknown>;
-  if (typeof v.signature !== "string" || typeof v.publicKeyPem !== "string") {
-    throw new Error("extract: signature and publicKeyPem must be strings");
-  }
-  if (typeof v.body !== "object" || v.body === null || Array.isArray(v.body)) {
-    throw new Error("extract: body must be an object");
-  }
-  const b = v.body as Record<string, unknown>;
-  if (typeof b.accountId !== "string" || typeof b.railId !== "string") {
-    throw new Error("extract: body.accountId and body.railId must be strings");
-  }
-  if (typeof b.windowStartMs !== "number" || typeof b.windowEndMs !== "number") {
-    throw new Error("extract: body.windowStartMs and body.windowEndMs must be numbers");
-  }
-  if (!Array.isArray(b.settlements)) {
-    throw new Error("extract: body.settlements must be an array");
-  }
-  for (const row of b.settlements) {
-    const r = row as Record<string, unknown> | null;
-    if (
-      r === null ||
-      typeof r !== "object" ||
-      typeof r.ref !== "string" ||
-      typeof r.amount !== "string" ||
-      typeof r.currency !== "string" ||
-      typeof r.timestampMs !== "number"
-    ) {
-      throw new Error("extract: each settlement must be { ref: string, amount: string, currency: string, timestampMs: number }");
-    }
-  }
-  if (b.clockSkewMs !== undefined && typeof b.clockSkewMs !== "number") {
-    throw new Error("extract: body.clockSkewMs must be a number when present");
-  }
-  // The rule the library applies before it signs or verifies an extract:
-  // safe-integer window and timestamps, the amount grammar on every row, a
-  // non-negative clock skew. A body the library would refuse to sign is
-  // refused here by the same name, before the audit is asked anything. A
-  // review pass over the first cut of this gate found that a negative
-  // clockSkewMs and an empty signature walked through the typeof checks above
-  // and came back as a balanced audit under a warning, which is exactly the
-  // silent acceptance this gate exists to prevent.
-  const shape = railExtractShapeRefusal(v.body);
-  if (shape !== null) {
-    throw new Error(`extract: ${shape}`);
-  }
-  // Two refusals the boundary adds on top of the library's shape rule. An
-  // empty account or rail is an unstated one written as a string, and the
-  // audit would otherwise name "" as the population it covered. An empty
-  // signature or a public key that is not a PEM cannot verify, so the audit
-  // would only ever report them as an unauthenticated extract; refusing them
-  // here says what is wrong with the document rather than what it fails to
-  // prove.
-  if (b.accountId.length === 0 || b.railId.length === 0) {
-    throw new Error("extract: body.accountId and body.railId must be non-empty");
-  }
-  if (v.signature.length === 0) {
-    throw new Error("extract: signature must be non-empty");
-  }
-  if (!v.publicKeyPem.includes("-----BEGIN PUBLIC KEY-----")) {
-    throw new Error("extract: publicKeyPem must be an SPKI PEM public key");
-  }
-  // The body is passed through as presented rather than rebuilt, so the bytes
-  // the signature covers are the bytes the audit canonicalises.
-  return { body: v.body as SignedRailExtract["body"], signature: v.signature, publicKeyPem: v.publicKeyPem };
-}
-
 function asExtraSettlements(value: unknown): RailSettlement[] | undefined {
   if (!Array.isArray(value)) {
     return undefined;
@@ -270,6 +189,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     switch (request.params.name) {
       case "cedulon_spend": {
         const outcome = session.spend(asSpendArgs(args));
+        if (outcome.ok && session.hybridReceipts.length > 0) {
+          return textResult(
+            { ok: true, receipt: session.hybridReceipts[session.hybridReceipts.length - 1] },
+            false,
+          );
+        }
         return textResult(outcome, !outcome.ok);
       }
       case "cedulon_audit": {
@@ -290,16 +215,19 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             true,
           );
         }
-        const report = session.audit({
+        const auditArgs: AuditArgs = {
           extract,
           extraSettlements,
           trust: args.trust as never,
-          issuerTrust: args.issuerTrust as never,
           witnessTrust: args.witnessTrust as never,
           payeeTrust: args.payeeTrust as never,
           manifest: args.manifest as never,
           manifestTrust: args.manifestTrust as never,
-        });
+        };
+        if (Object.hasOwn(args, "issuerTrust")) {
+          auditArgs.issuerTrust = args.issuerTrust as never;
+        }
+        const report = session.audit(auditArgs);
         return textResult({
           ok: report.ok,
           summary: report.summary,

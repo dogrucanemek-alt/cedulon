@@ -4,9 +4,13 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import {
+  AUDIT_MAX_CHECKPOINTS,
+  AUDIT_MAX_RECEIPTS,
   audit,
+  auditHybrid,
   type AuditCounts,
   type Finding,
+  type HybridRecordsAuditInput,
   type IssuerTrustPin,
   type PayeeTrustPins,
   type RailTrustPin,
@@ -15,6 +19,8 @@ import {
   buildCheckpointClaims,
   checkpointHash,
   signCheckpoint,
+  signHybridCheckpoint,
+  type HybridCheckpoint,
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
 import {
@@ -27,11 +33,27 @@ import {
   type Policy,
 } from "@cedulon/core";
 import type { SignedManifest } from "@cedulon/manifest";
-import { claimsFromCbor, generateReceiptKeys, isValidNonce, receiptHash, signReceipt, verifyCounterSignature, verifyReceipt, type SignedReceipt } from "@cedulon/receipts";
-import { decodeCoseSign1, hexToBytes, namedDecodeRefusal, pemSigner, type Signer } from "@cedulon/cose";
+import { claimsFromCbor, generateReceiptKeys, isValidNonce, receiptHash, signHybridReceipt, signReceipt, verifyCounterSignature, verifyReceipt, type HybridReceipt, type SignedReceipt, type SpendReceiptClaims } from "@cedulon/receipts";
+import {
+  createHybridPolicy,
+  decodeCoseSign1,
+  ensureSignProbe,
+  hexToBytes,
+  isPinnedPolicy,
+  kidFromPublicKeyPem,
+  namedDecodeRefusal,
+  pemPqSigner,
+  pemSigner,
+  sameSpkiKey,
+  type HybridPolicy,
+  type HybridPolicyConfig,
+  type PqSigner,
+  type Signer,
+} from "@cedulon/cose";
 import {
   RailLedger,
   gatedSettleWithLedger,
+  verifyHybridRailExtract,
   verifyRailExtract,
   type AdapterKeys,
   type RailSettlement,
@@ -101,6 +123,28 @@ export type AuditArgs = {
   payeeTrust?: PayeeTrustPins;
   manifest?: SignedManifest;
   manifestTrust?: IssuerTrustPin;
+};
+
+/**
+ * A session that signs and audits both halves. The pairs are the caller's
+ * pins. They are not read out of a signed record. `rail` verifies a presented
+ * rail extract. `manifest` verifies a presented manifest.
+ */
+export type SessionHybridProfile = {
+  receiptPqSigner: PqSigner;
+  checkpointPqSigner: PqSigner;
+  policy: HybridPolicyConfig;
+  rail: HybridPolicy;
+  manifest: HybridPolicy;
+};
+
+type InstalledHybrid = {
+  receiptPqSigner: PqSigner;
+  checkpointPqSigner: PqSigner;
+  policy: HybridPolicyConfig;
+  built: HybridPolicy;
+  rail: HybridPolicy;
+  manifest: HybridPolicy;
 };
 
 /**
@@ -197,6 +241,9 @@ type Persisted = {
   counters: { windowStartMs: number; allowedCount: number; allowedSum: string };
   /** Absent on files written before the journal existed. */
   journal?: JournalEntry[];
+  /** Whole hybrid envelopes. Absent on a classic file. */
+  hybridReceipts?: HybridReceipt[];
+  hybridCheckpoints?: HybridCheckpoint[];
 };
 
 function envOr(name: string, fallback: string): string {
@@ -263,7 +310,11 @@ export class CedulonSession {
   readonly ledger = new RailLedger();
   readonly keys: AdapterKeys;
   readonly receipts: SignedReceipt[] = [];
+  /** Whole hybrid receipts. Empty when this session is classic. The hash chain uses `receipts`. */
+  readonly hybridReceipts: HybridReceipt[] = [];
   checkpoints: SignedCheckpoint[] = [];
+  /** Whole hybrid checkpoints. Empty when this session is classic. */
+  hybridCheckpoints: HybridCheckpoint[] = [];
   readonly journal: JournalEntry[] = [];
   readonly payer: string;
   private issuer: Signer;
@@ -275,8 +326,17 @@ export class CedulonSession {
   /** Fingerprint of the state file as this session last saw it. */
   private lastSeenState: string | null = null;
   private lockDepth = 0;
+  /** Set before load so a classic file and a hybrid file are told apart. */
+  private hybridMode: "off" | "on" = "off";
+  private hybrid: InstalledHybrid | null = null;
 
-  constructor(opts?: { policy?: Policy; keys?: AdapterKeys; statePath?: string | null; payer?: string }) {
+  constructor(opts?: {
+    policy?: Policy;
+    keys?: AdapterKeys;
+    statePath?: string | null;
+    payer?: string;
+    hybrid?: SessionHybridProfile;
+  }) {
     this.payer = opts?.payer ?? envOr("CEDULON_PAYER", "payer-1");
     const rawPath = opts?.statePath !== undefined ? opts.statePath : process.env.CEDULON_STATE_PATH || null;
     this.statePath = rawPath ? resolveTmpdirPrefix(rawPath) : null;
@@ -287,6 +347,16 @@ export class CedulonSession {
       receiptPublicPem: generated.publicKeyPem,
     };
     this.issuer = pemSigner(this.keys.receiptPrivatePem, this.keys.receiptPublicPem);
+    const selection = selectHybrid(opts);
+    if (selection === "bad") {
+      throw new Error("pq-signer-failed");
+    }
+    if (selection === "on") {
+      if (!ensureSignProbe()) {
+        throw new Error("pq-unsupported-runtime");
+      }
+      this.hybridMode = "on";
+    }
     if (this.statePath) {
       // Read through on load, a symlink at this path lets whoever placed it
       // decide what this server starts up believing. Refusing the path is the
@@ -294,10 +364,54 @@ export class CedulonSession {
       this.assertNoSymlink();
     }
     this.load();
+    if (this.hybridMode === "on") {
+      this.keys = this.installHybrid(opts?.hybrid);
+    }
     if (this.statePath) {
       this.lastSeenState = this.readStateFingerprint();
       this.recoverJournal();
     }
+  }
+
+  /**
+   * Attach the hybrid profile after load, so the Ed25519 key is the one the
+   * file restored. The caller's keys object is not given the PQ signer.
+   */
+  private installHybrid(option: SessionHybridProfile | undefined): AdapterKeys {
+    const profile = option ?? profileFromEnv(this.keys.receiptPublicPem);
+    const receipt = asPqSigner(profile.receiptPqSigner);
+    const checkpoint = asPqSigner(profile.checkpointPqSigner);
+    if (receipt === null || checkpoint === null) {
+      throw new Error("pq-signer-failed");
+    }
+    if (!isPinnedPolicy(profile.rail) || !isPinnedPolicy(profile.manifest)) {
+      throw new Error("hybrid-policy-invalid");
+    }
+    const created = createHybridPolicy(profile.policy);
+    if (!created.ok) {
+      throw new Error(created.code);
+    }
+    this.hybrid = {
+      receiptPqSigner: receipt,
+      checkpointPqSigner: checkpoint,
+      policy: profile.policy,
+      built: created.policy,
+      rail: profile.rail,
+      manifest: profile.manifest,
+    };
+    return {
+      receiptPrivatePem: this.keys.receiptPrivatePem,
+      receiptPublicPem: this.keys.receiptPublicPem,
+      receiptPqSigner: receipt,
+    };
+  }
+
+  private signersMatchProfile(): boolean {
+    if (this.hybrid === null) return true;
+    return (
+      roleMatches(this.hybrid.built, "receipt", this.keys.receiptPublicPem, this.hybrid.receiptPqSigner.publicKeyPem) &&
+      roleMatches(this.hybrid.built, "checkpoint", this.keys.receiptPublicPem, this.hybrid.checkpointPqSigner.publicKeyPem)
+    );
   }
 
   spend(args: SpendArgs, nowMs = Date.now()): SpendOutcome {
@@ -505,7 +619,9 @@ export class CedulonSession {
     const lastSeenState = this.lastSeenState;
     try {
       this.receipts.length = 0;
+      this.hybridReceipts.length = 0;
       this.checkpoints = [];
+      this.hybridCheckpoints = [];
       this.journal.length = 0;
       this.sealedPrivate = null;
       this.keyUnprotectOk = false;
@@ -531,8 +647,10 @@ export class CedulonSession {
   private snapshot() {
     return {
       receipts: [...this.receipts],
+      hybridReceipts: [...this.hybridReceipts],
       settlements: this.ledger.extract(),
       checkpoints: this.checkpoints,
+      hybridCheckpoints: [...this.hybridCheckpoints],
       usedNonces: new Set(this.engine.store.usedNonces),
       consumedDecisions: new Set(this.engine.store.consumedDecisions),
       counters: { ...this.engine.store.counters },
@@ -543,8 +661,10 @@ export class CedulonSession {
 
   private restore(snap: ReturnType<CedulonSession["snapshot"]>): void {
     this.receipts.splice(0, this.receipts.length, ...snap.receipts);
+    this.hybridReceipts.splice(0, this.hybridReceipts.length, ...snap.hybridReceipts);
     this.ledger.restore(snap.settlements);
     this.checkpoints = snap.checkpoints;
+    this.hybridCheckpoints = [...snap.hybridCheckpoints];
     this.engine.store.usedNonces.clear();
     for (const n of snap.usedNonces) this.engine.store.usedNonces.add(n);
     this.engine.store.consumedDecisions.clear();
@@ -555,6 +675,9 @@ export class CedulonSession {
   }
 
   private settleAndRecord(args: SpendArgs, nowMs: number): SpendOutcome {
+    if (this.hybrid !== null && !this.signersMatchProfile()) {
+      return { ok: false, reason: "issuer-key-mismatch" };
+    }
     const prev = this.receipts.length === 0 ? null : receiptHash(this.receipts[this.receipts.length - 1]);
     const result = gatedSettleWithLedger(
       this.engine,
@@ -570,7 +693,7 @@ export class CedulonSession {
         payer: this.payer,
         paymentHeader: "mock",
       },
-      this.keys,
+      this.payKeys(),
       nowMs,
       this.ledger,
       prev,
@@ -578,10 +701,28 @@ export class CedulonSession {
     if (result.status !== 200) {
       return { ok: false, reason: result.reason };
     }
-    this.receipts.push(result.receipt);
-    this.rebuildCheckpoint(nowMs);
+    const stored = splitStoredReceipt(result.receipt);
+    if (this.hybrid !== null && stored.hybrid === null) {
+      throw new Error("pq-signer-failed");
+    }
+    const signed = this.signCheckpointOver([...this.receipts, stored.classic], nowMs);
+    this.receipts.push(stored.classic);
+    if (stored.hybrid) this.hybridReceipts.push(stored.hybrid);
+    this.checkpoints = signed.classic ? [signed.classic] : [];
+    this.hybridCheckpoints = signed.hybrid ? [signed.hybrid] : [];
     this.save();
-    return { ok: true, receipt: result.receipt };
+    return { ok: true, receipt: stored.classic };
+  }
+
+  /** Classic sessions pass only the two PEMs, so a stray PQ signer on the caller's keys is not used. */
+  private payKeys(): AdapterKeys {
+    if (this.hybrid === null) {
+      return {
+        receiptPrivatePem: this.keys.receiptPrivatePem,
+        receiptPublicPem: this.keys.receiptPublicPem,
+      };
+    }
+    return this.keys;
   }
 
   audit(args: AuditArgs = {}) {
@@ -593,6 +734,26 @@ export class CedulonSession {
     const side = args.extract
       ? { extract: args.extract }
       : { settlements: [...this.ledger.extract(), ...(args.extraSettlements ?? [])] };
+    if (this.hybrid !== null) {
+      const input: Record<string, unknown> = {
+        receipts: this.hybridReceipts,
+        checkpoints: this.hybridCheckpoints,
+        ...side,
+        trust: args.trust,
+        witnessTrust: args.witnessTrust,
+        payeeTrust: args.payeeTrust,
+        manifest: args.manifest,
+        manifestTrust: args.manifestTrust,
+      };
+      if (Object.hasOwn(args, "issuerTrust")) {
+        input.issuerTrust = args.issuerTrust;
+      }
+      return auditHybrid(input as HybridRecordsAuditInput, this.hybrid.policy, {
+        strict: true,
+        rail: this.hybrid.rail,
+        manifest: this.hybrid.manifest,
+      });
+    }
     return audit({
       receipts: this.receipts,
       checkpoints: this.checkpoints,
@@ -985,6 +1146,23 @@ export class CedulonSession {
     const undo = this.snapshot();
     let durable = false;
     try {
+      if (this.hybrid !== null) {
+        if (!this.signersMatchProfile()) {
+          return { ok: false, reason: "issuer-key-mismatch" };
+        }
+        const existing = this.foldedIntent(args.nonce);
+        if (existing?.phase === "accepted") {
+          if (existing.amount !== args.amount || existing.currency !== args.currency || existing.payee !== args.payee) {
+            return { ok: false, reason: "evidence-mismatch" };
+          }
+          try {
+            const receipt = this.persistCutSettled(args, nowMs, existing.atMs);
+            return { ok: true, receipt };
+          } catch (err) {
+            return { ok: false, reason: namedSignerRefusal(err) };
+          }
+        }
+      }
       const decision = this.engine.evaluate({
         amount: BigInt(args.amount),
         currency: args.currency,
@@ -1026,6 +1204,16 @@ export class CedulonSession {
         this.save();
         return { ok: false, reason: "rail-failed" };
       }
+      if (this.hybrid !== null) {
+        this.appendJournal({ ...row, phase: "accepted", atMs: nowMs });
+        this.save();
+        try {
+          const receipt = this.persistCutSettled(args, nowMs, nowMs);
+          return { ok: true, receipt };
+        } catch (err) {
+          return { ok: false, reason: namedSignerRefusal(err) };
+        }
+      }
       const receipt = this.persistCutSettled(args, nowMs, nowMs);
       return { ok: true, receipt };
     } catch (err) {
@@ -1050,28 +1238,30 @@ export class CedulonSession {
     }
   }
 
-  private cutSettledReceipt(args: SpendArgs, nowMs: number): SignedReceipt {
+  private cutSettledReceipt(args: SpendArgs, nowMs: number): { classic: SignedReceipt; hybrid: HybridReceipt | null } {
     const prev = this.receipts.length === 0 ? null : receiptHash(this.receipts[this.receipts.length - 1]);
     const policyHash = createHash("sha256")
       .update(canonical(policyDocument(this.engine.policy)))
       .digest("hex");
-    return signReceipt(
-      {
-        payer: this.payer,
-        payee: args.payee,
-        amount: args.amount,
-        currency: args.currency,
-        policyHash,
-        manifestHash: null,
-        noManifest: true,
-        x402PaymentRef: `x402-${args.nonce}`,
-        timestampMs: nowMs,
-        nonce: args.nonce,
-        prevReceiptHash: prev,
-        outcome: "settled",
-      },
-      this.issuer,
-    );
+    const claims: SpendReceiptClaims = {
+      payer: this.payer,
+      payee: args.payee,
+      amount: args.amount,
+      currency: args.currency,
+      policyHash,
+      manifestHash: null,
+      noManifest: true,
+      x402PaymentRef: `x402-${args.nonce}`,
+      timestampMs: nowMs,
+      nonce: args.nonce,
+      prevReceiptHash: prev,
+      outcome: "settled",
+    };
+    if (this.hybrid !== null) {
+      const hybrid = signHybridReceipt(claims, this.issuer, this.hybrid.receiptPqSigner);
+      return { classic: hybrid.receipt, hybrid };
+    }
+    return { classic: signReceipt(claims, this.issuer), hybrid: null };
   }
 
   private retryIndeterminateLocked(nonce: string, rail: ExternalRail, nowMs: number): SpendOutcome {
@@ -1143,7 +1333,16 @@ export class CedulonSession {
     } catch {
       return { ok: false, reason: "evidence-unverified" };
     }
-    if (!verifyRailExtract(extract, railKeyPem)) {
+    if (this.hybrid !== null) {
+      const verdict = verifyHybridRailExtract(extract, this.hybrid.rail);
+      if (!verdict.ok) {
+        return { ok: false, reason: "evidence-unverified" };
+      }
+      const pinned = this.hybrid.rail.classicIssuerKeys("receipt");
+      if (pinned.length !== 1 || !sameSpkiKey(railKeyPem, pinned[0] ?? "")) {
+        return { ok: false, reason: "evidence-unverified" };
+      }
+    } else if (!verifyRailExtract(extract, railKeyPem)) {
       return { ok: false, reason: "evidence-unverified" };
     }
     const times = this.submittedTimesSinceReserve(nonce);
@@ -1216,15 +1415,18 @@ export class CedulonSession {
     nowMs: number,
     receiptTimestampMs: number,
   ): SignedReceipt {
-    const receipt = this.cutSettledReceipt(args, receiptTimestampMs);
-    this.receipts.push(receipt);
+    const cut = this.cutSettledReceipt(args, receiptTimestampMs);
+    const signed = this.signCheckpointOver([...this.receipts, cut.classic], nowMs);
+    this.receipts.push(cut.classic);
+    if (cut.hybrid) this.hybridReceipts.push(cut.hybrid);
     this.ledger.record({
-      ref: receipt.claims.x402PaymentRef ?? `x402-${args.nonce}`,
+      ref: cut.classic.claims.x402PaymentRef ?? `x402-${args.nonce}`,
       amount: args.amount,
       currency: args.currency,
       timestampMs: receiptTimestampMs,
     });
-    this.rebuildCheckpoint(nowMs);
+    this.checkpoints = signed.classic ? [signed.classic] : [];
+    this.hybridCheckpoints = signed.hybrid ? [signed.hybrid] : [];
     this.appendJournal({
       nonce: args.nonce,
       amount: args.amount,
@@ -1234,7 +1436,7 @@ export class CedulonSession {
       atMs: nowMs,
     });
     this.save();
-    return receipt;
+    return cut.classic;
   }
 
   private recordExternalSettled(
@@ -1356,17 +1558,59 @@ export class CedulonSession {
     }
   }
 
-  private rebuildCheckpoint(nowMs: number): void {
-    if (this.receipts.length === 0) {
-      this.checkpoints = [];
-      return;
+  private signCheckpointOver(
+    receipts: SignedReceipt[],
+    nowMs: number,
+  ): { classic: SignedCheckpoint | null; hybrid: HybridCheckpoint | null } {
+    if (receipts.length === 0) {
+      return { classic: null, hybrid: null };
     }
-    const times = this.receipts.map((r) => r.claims.timestampMs);
+    const times = receipts.map((r) => r.claims.timestampMs);
     const startMs = Math.min(...times);
     const endMs = Math.max(Math.max(...times) + 1, nowMs + 1);
-    this.checkpoints = [
-      signCheckpoint(buildCheckpointClaims(1, this.receipts, startMs, endMs, null), this.issuer),
-    ];
+    const claims = buildCheckpointClaims(1, receipts, startMs, endMs, null);
+    if (this.hybrid !== null) {
+      const hybrid = signHybridCheckpoint(claims, this.issuer, this.hybrid.checkpointPqSigner);
+      return { classic: hybrid.checkpoint, hybrid };
+    }
+    return { classic: signCheckpoint(claims, this.issuer), hybrid: null };
+  }
+
+  private loadHybridRecords(parsed: Persisted): void {
+    if (!Object.hasOwn(parsed, "hybridReceipts")) {
+      if (parsed.receipts.length > 0) throw new Error("pq-signature-missing");
+      this.receipts.splice(0, this.receipts.length);
+      this.hybridReceipts.splice(0, this.hybridReceipts.length);
+    } else {
+      const list = parsed.hybridReceipts;
+      if (!Array.isArray(list) || list.length > AUDIT_MAX_RECEIPTS) {
+        throw new Error("cedulon-state-unreadable");
+      }
+      const envelopes: HybridReceipt[] = [];
+      for (const row of list) {
+        if (!isStoredHybridReceipt(row)) throw new Error("pq-signature-missing");
+        envelopes.push(row);
+      }
+      this.hybridReceipts.splice(0, this.hybridReceipts.length, ...envelopes);
+      this.receipts.splice(0, this.receipts.length, ...envelopes.map((row) => row.receipt));
+    }
+    if (!Object.hasOwn(parsed, "hybridCheckpoints")) {
+      if (parsed.checkpoints.length > 0) throw new Error("pq-signature-missing");
+      this.checkpoints = [];
+      this.hybridCheckpoints = [];
+      return;
+    }
+    const list = parsed.hybridCheckpoints;
+    if (!Array.isArray(list) || list.length > AUDIT_MAX_CHECKPOINTS) {
+      throw new Error("cedulon-state-unreadable");
+    }
+    const envelopes: HybridCheckpoint[] = [];
+    for (const row of list) {
+      if (!isStoredHybridCheckpoint(row)) throw new Error("pq-signature-missing");
+      envelopes.push(row);
+    }
+    this.hybridCheckpoints = envelopes;
+    this.checkpoints = envelopes.map((row) => row.checkpoint);
   }
 
   private load(): void {
@@ -1400,6 +1644,10 @@ export class CedulonSession {
     if (parsed.version !== 1) {
       throw new Error("cedulon-state-version");
     }
+    const hybridFile = Object.hasOwn(parsed, "hybridReceipts") || Object.hasOwn(parsed, "hybridCheckpoints");
+    if (this.hybridMode === "off" && hybridFile) {
+      throw new Error("cedulon-state-version");
+    }
     this.keys.receiptPublicPem = parsed.keys.receiptPublicPem;
     const blob = parsed.keys.receiptPrivateDpapi;
     if (typeof blob === "string" && blob.length > 0) {
@@ -1417,8 +1665,12 @@ export class CedulonSession {
     } else {
       throw new Error("cedulon-state-key-unreadable");
     }
-    this.receipts.splice(0, this.receipts.length, ...parsed.receipts);
-    this.checkpoints = parsed.checkpoints;
+    if (this.hybridMode === "on") {
+      this.loadHybridRecords(parsed);
+    } else {
+      this.receipts.splice(0, this.receipts.length, ...parsed.receipts);
+      this.checkpoints = parsed.checkpoints;
+    }
     for (const row of parsed.settlements) {
       this.ledger.record(row);
     }
@@ -1458,6 +1710,10 @@ export class CedulonSession {
       },
       journal: this.journal,
     };
+    if (this.hybrid !== null) {
+      payload.hybridReceipts = this.hybridReceipts;
+      payload.hybridCheckpoints = this.hybridCheckpoints;
+    }
     // On Windows the private key is a DPAPI blob already in hand; this write
     // does not Protect again. POSIX still writes the PEM, and so does a first
     // Windows save that could not wrap the key.
@@ -1544,6 +1800,136 @@ export class CedulonSession {
       return null;
     }
   }
+}
+
+/** The cose package does not export its PEM text bound. Files are refused before they are read. */
+const PEM_TEXT_MAX = 4096;
+const NAMED_REFUSAL = /^[a-z0-9-]{1,64}$/;
+
+function selectHybrid(opts: { hybrid?: SessionHybridProfile } | undefined): "off" | "on" | "bad" {
+  if (opts !== undefined && opts.hybrid !== undefined) return "on";
+  const flag = process.env.CEDULON_HYBRID_PROFILE;
+  if (flag === undefined || flag === "" || flag === "0") return "off";
+  if (flag === "1") return "on";
+  return "bad";
+}
+
+function namedSignerRefusal(err: unknown): string {
+  const message = err instanceof Error ? err.message : "";
+  return NAMED_REFUSAL.test(message) ? message : "pq-signer-failed";
+}
+
+function asPqSigner(value: PqSigner | undefined): PqSigner | null {
+  if (value === undefined || value === null || typeof value !== "object") return null;
+  if (value.alg !== -50 || typeof value.sign !== "function" || typeof value.publicKeyPem !== "string") return null;
+  return value;
+}
+
+function roleMatches(policy: HybridPolicy, role: "receipt" | "checkpoint", edPem: string, pqPem: string): boolean {
+  try {
+    const found = policy.find(role, kidFromPublicKeyPem(edPem), kidFromPublicKeyPem(pqPem));
+    return found !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+function readConfiguredPem(path: string | undefined): string {
+  if (typeof path !== "string" || path.length === 0) throw new Error("pq-signer-failed");
+  let listed;
+  try {
+    listed = lstatSync(path);
+  } catch {
+    throw new Error("pq-signer-failed");
+  }
+  if (listed.isSymbolicLink() || !listed.isFile() || listed.size > PEM_TEXT_MAX) {
+    throw new Error("pq-signer-failed");
+  }
+  const text = readFileSync(path, "utf8");
+  if (text.length > PEM_TEXT_MAX) throw new Error("pq-signer-failed");
+  return text;
+}
+
+function pairPolicy(edPem: string, pqPem: string, issuerId: string): HybridPolicy {
+  const created = createHybridPolicy({
+    mode: "hybrid",
+    issuerId,
+    receiptPairs: [{ ed25519Spki: edPem, mlDsa87Spki: pqPem }],
+    checkpointPairs: [{ ed25519Spki: edPem, mlDsa87Spki: pqPem }],
+  });
+  if (!created.ok) throw new Error(created.code);
+  return created.policy;
+}
+
+function profileFromEnv(edPublicPem: string): SessionHybridProfile {
+  let receiptSigner: PqSigner;
+  let checkpointSigner: PqSigner;
+  try {
+    receiptSigner = pemPqSigner(
+      readConfiguredPem(process.env.CEDULON_RECEIPT_PQ_PRIVATE_PEM_FILE),
+      readConfiguredPem(process.env.CEDULON_RECEIPT_PQ_PUBLIC_PEM_FILE),
+    );
+    checkpointSigner = pemPqSigner(
+      readConfiguredPem(process.env.CEDULON_CHECKPOINT_PQ_PRIVATE_PEM_FILE),
+      readConfiguredPem(process.env.CEDULON_CHECKPOINT_PQ_PUBLIC_PEM_FILE),
+    );
+  } catch (err) {
+    throw new Error(namedSignerRefusal(err));
+  }
+  const receiptPublic = receiptSigner.publicKeyPem;
+  const checkpointPublic = checkpointSigner.publicKeyPem;
+  return {
+    receiptPqSigner: receiptSigner,
+    checkpointPqSigner: checkpointSigner,
+    policy: {
+      mode: "hybrid",
+      issuerId: "cedulon-mcp",
+      receiptPairs: [{ ed25519Spki: edPublicPem, mlDsa87Spki: receiptPublic }],
+      checkpointPairs: [{ ed25519Spki: edPublicPem, mlDsa87Spki: checkpointPublic }],
+    },
+    rail: pairPolicy(
+      readConfiguredPem(process.env.CEDULON_RAIL_ED_SPKI_FILE),
+      readConfiguredPem(process.env.CEDULON_RAIL_ML_DSA_SPKI_FILE),
+      "cedulon-mcp-rail",
+    ),
+    manifest: pairPolicy(
+      readConfiguredPem(process.env.CEDULON_MANIFEST_ED_SPKI_FILE),
+      readConfiguredPem(process.env.CEDULON_MANIFEST_ML_DSA_SPKI_FILE),
+      "cedulon-mcp-manifest",
+    ),
+  };
+}
+
+function splitStoredReceipt(receipt: SignedReceipt | HybridReceipt): { classic: SignedReceipt; hybrid: HybridReceipt | null } {
+  const row = receipt as Partial<HybridReceipt>;
+  if (row.hybrid === 1 && typeof row.pqCoseHex === "string" && row.receipt !== undefined) {
+    return { classic: row.receipt, hybrid: row as HybridReceipt };
+  }
+  return { classic: receipt as SignedReceipt, hybrid: null };
+}
+
+function isStoredHybridReceipt(value: unknown): value is HybridReceipt {
+  if (value === null || typeof value !== "object") return false;
+  const row = value as Partial<HybridReceipt>;
+  return (
+    row.hybrid === 1 &&
+    typeof row.pqCoseHex === "string" &&
+    row.pqCoseHex.length > 0 &&
+    row.receipt !== undefined &&
+    typeof row.receipt.coseHex === "string"
+  );
+}
+
+function isStoredHybridCheckpoint(value: unknown): value is HybridCheckpoint {
+  if (value === null || typeof value !== "object") return false;
+  const row = value as Partial<HybridCheckpoint>;
+  return (
+    row.hybrid === 1 &&
+    typeof row.pqCoseHex === "string" &&
+    row.pqCoseHex.length > 0 &&
+    row.checkpoint !== undefined &&
+    typeof row.checkpoint.coseHex === "string"
+  );
 }
 
 export function receiptFromArgs(args: VerifyArgs): SignedReceipt {

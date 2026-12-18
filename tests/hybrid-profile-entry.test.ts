@@ -1,0 +1,926 @@
+/**
+ * Hybrid profile at the product entry points. Callers that do not select it
+ * keep the classic receipt bytes. Callers that select it get both signatures,
+ * and a runtime that cannot produce the second one refuses to start.
+ */
+import { strict as assert } from "node:assert";
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { auditHybrid, type AuditReport } from "@cedulon/audit";
+import { buildCheckpointClaims, signHybridCheckpoint } from "@cedulon/checkpoint";
+import * as cose from "@cedulon/cose";
+import { MemoryStore, PolicyEngine, type Policy } from "@cedulon/core";
+import { generateManifestKeys, signManifest } from "@cedulon/manifest";
+import { receiptHash, type SignedReceipt } from "@cedulon/receipts";
+import {
+  RailLedger,
+  gatedSettle,
+  gatedSettleWithLedger,
+  signHybridRailExtract,
+  unguardedSettle,
+  verifyHybridRailExtract,
+  type AdapterKeys,
+  type HybridRailExtract,
+  type RailExtractBody,
+} from "@cedulon/x402-adapter";
+
+import {
+  CedulonSession,
+  MockExternalRail,
+  foldJournal,
+  type SpendArgs,
+} from "../packages/mcp-server/src/session.ts";
+import { mlDsa87Pair, requirePositiveRuntime } from "./pq-fixtures.ts";
+
+const GATED_COSE =
+  "845830a301320378206170706c69636174696f6e2f636564756c6f6e2d726563656970742b63626f72044806e3fd8fda29bb60a058d2ac3a000111706770617965722d313a000111716770617965652d313a0001117261313a00011173635553443a000111747840636266313562393730336630626666613864313561386562626263393930623832336564653038663634336533313632613836643833643738656465623666373a00011175f63a00011176f53a0001117776783430322d636c61737369632d70726f66696c652d313a000111781b0000018bcfe568003a0001117971636c61737369632d70726f66696c652d313a0001117af63a0001117b67736574746c656458402782201affa11c28aa4de9676b8adfed1bd97b50ca2b5e187dc14758d4e8a08d751c133d25f1f012ca79b2461badddc3ee2e4351dc861b05ca5b138162241602";
+const GATED_RESPONSE =
+  "eyJhbW91bnQiOiIxIiwiY3VycmVuY3kiOiJVU0QiLCJtYW5pZmVzdEhhc2giOm51bGwsIm5vTWFuaWZlc3QiOnRydWUsIm5vbmNlIjoiY2xhc3NpYy1wcm9maWxlLTEiLCJvdXRjb21lIjoic2V0dGxlZCIsInBheWVlIjoicGF5ZWUtMSIsInBheWVyIjoicGF5ZXItMSIsInBvbGljeUhhc2giOiJjYmYxNWI5NzAzZjBiZmZhOGQxNWE4ZWJiYmM5OTBiODIzZWRlMDhmNjQzZTMxNjJhODZkODNkNzhlZGViNmY3IiwicHJldlJlY2VpcHRIYXNoIjpudWxsLCJ0aW1lc3RhbXBNcyI6MTcwMDAwMDAwMDAwMCwieDQwMlBheW1lbnRSZWYiOiJ4NDAyLWNsYXNzaWMtcHJvZmlsZS0xIn0=";
+const UNGUARDED_COSE =
+  "845830a301320378206170706c69636174696f6e2f636564756c6f6e2d726563656970742b63626f72044806e3fd8fda29bb60a058c5ac3a000111706770617965722d313a000111716770617965652d313a0001117261313a00011173635553443a000111747840363764613061623139636632626162303730626530383164653461363631643965373431356362306531353165313130643966373439306666316663613037613a00011175f63a00011176f53a0001117769756e677561726465643a000111781b0000018bcfe568003a0001117971636c61737369632d70726f66696c652d313a0001117af63a0001117b67736574746c6564584079e965ecf29f58285daa00e96b16a121875f381fdeb95d3f3c24a8b1f4aee7108b59aff6489d2a8070ff2e2bf8a1b24a44dff2cb5e847b2b14fe808718e42f0d";
+const UNGUARDED_RESPONSE =
+  "eyJhbW91bnQiOiIxIiwiY3VycmVuY3kiOiJVU0QiLCJtYW5pZmVzdEhhc2giOm51bGwsIm5vTWFuaWZlc3QiOnRydWUsIm5vbmNlIjoiY2xhc3NpYy1wcm9maWxlLTEiLCJvdXRjb21lIjoic2V0dGxlZCIsInBheWVlIjoicGF5ZWUtMSIsInBheWVyIjoicGF5ZXItMSIsInBvbGljeUhhc2giOiI2N2RhMGFiMTljZjJiYWIwNzBiZTA4MWRlNGE2NjFkOWU3NDE1Y2IwZTE1MWUxMTBkOWY3NDkwZmYxZmNhMDdhIiwicHJldlJlY2VpcHRIYXNoIjpudWxsLCJ0aW1lc3RhbXBNcyI6MTcwMDAwMDAwMDAwMCwieDQwMlBheW1lbnRSZWYiOiJ1bmd1YXJkZWQifQ==";
+
+const NOW = 1_700_000_000_000;
+const NONCE = "classic-profile-1";
+const POLICY: Policy = {
+  maxAmount: 10n,
+  maxCumulative: 30n,
+  maxPayments: 3,
+  windowMs: 3_600_000,
+  allowedPayees: ["payee-1"],
+  allowedCurrencies: ["USD"],
+};
+const PEMS = cose.fixtureEd25519Pems();
+const KEYS: AdapterKeys = {
+  receiptPrivatePem: PEMS.privateKeyPem,
+  receiptPublicPem: PEMS.publicKeyPem,
+};
+const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+
+type Envelope = {
+  hybrid?: unknown;
+  pqCoseHex?: string;
+  receipt?: SignedReceipt;
+  checkpoint?: { claims?: { chainHeadHash?: string | null } };
+};
+
+function pay(nonce = NONCE) {
+  return {
+    req: {
+      amount: 1n,
+      currency: "USD",
+      payee: "payee-1",
+      nonce,
+      nowMs: NOW,
+      tool: "spend",
+    },
+    payer: "payer-1",
+    paymentHeader: "mock",
+  };
+}
+
+function spendArgs(nonce: string): SpendArgs {
+  return { amount: "1", currency: "USD", payee: "payee-1", nonce };
+}
+
+function engine(): PolicyEngine {
+  return new PolicyEngine(POLICY);
+}
+
+function isEnvelope(value: unknown): value is Envelope & { hybrid: 1; pqCoseHex: string; receipt: SignedReceipt } {
+  if (value === null || typeof value !== "object") return false;
+  const row = value as Envelope;
+  return row.hybrid === 1 && typeof row.pqCoseHex === "string" && row.pqCoseHex.length > 0 && typeof row.receipt?.coseHex === "string";
+}
+
+function codes(report: AuditReport): string[] {
+  return report.findings.map((finding) => finding.code);
+}
+
+function pqSigner(): { publicKeyPem: string; privateKeyPem: string; signer: cose.PqSigner } {
+  const pair = mlDsa87Pair();
+  return { ...pair, signer: cose.pemPqSigner(pair.privateKeyPem, pair.publicKeyPem) };
+}
+
+function throwingSigner(message: string, publicKeyPem: string): cose.PqSigner {
+  return {
+    alg: -50,
+    publicKeyPem,
+    sign() {
+      throw new Error(message);
+    },
+  };
+}
+
+describe("classic profile bytes stay put", () => {
+  it("a gated payment with only Ed25519 keys matches the base receipt", () => {
+    const result = gatedSettle(engine(), pay(), KEYS, NOW);
+    assert.equal(result.status, 200);
+    if (result.status !== 200) return;
+    assert.equal(result.receipt.coseHex, GATED_COSE);
+    assert.equal(result.headers["PAYMENT-RESPONSE"], GATED_RESPONSE);
+  });
+
+  it("an unguarded payment with only Ed25519 keys matches the base receipt", () => {
+    const result = unguardedSettle(pay(), KEYS, NOW);
+    assert.equal(result.status, 200);
+    if (result.status !== 200) return;
+    assert.equal(result.receipt.coseHex, UNGUARDED_COSE);
+    assert.equal(result.headers["PAYMENT-RESPONSE"], UNGUARDED_RESPONSE);
+  });
+
+  it("a session that does not select the hybrid profile signs the classic receipt", () => {
+    const session = new CedulonSession({ policy: POLICY, keys: KEYS, statePath: null, payer: "payer-1" });
+    const spent = session.spend(spendArgs(NONCE), NOW);
+    assert.equal(spent.ok, true);
+    if (!spent.ok) return;
+    assert.equal(spent.receipt.coseHex, GATED_COSE);
+  });
+
+  it("a bad manifest is still refused by the classic check when a PQ signer is present", () => {
+    const trust = generateManifestKeys();
+    const other = generateManifestKeys();
+    const manifest = signManifest(
+      {
+        description: "one unit of work",
+        amount: "1",
+        currency: "USD",
+        acceptanceCriteriaHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        cancelCondition: "none",
+        expiresAtMs: NOW + 60_000,
+        payee: "payee-1",
+      },
+      other.privateKeyPem,
+      other.publicKeyPem,
+    );
+    let signed = 0;
+    const result = gatedSettle(
+      engine(),
+      { ...pay(), manifest, manifestTrust: trust.publicKeyPem },
+      {
+        ...KEYS,
+        receiptPqSigner: {
+          alg: -50,
+          publicKeyPem: "not-a-key",
+          sign() {
+            signed += 1;
+            return new Uint8Array();
+          },
+        },
+      },
+      NOW,
+    );
+    assert.equal(result.status, 402);
+    if (result.status !== 402) return;
+    assert.equal(result.reason, "manifest-bad-sig");
+    assert.equal(signed, 0);
+  });
+});
+
+describe("hybrid profile at the payment and the rail", () => {
+  it("a rail extract signed through the ledger verifies, and a removed PQ signature does not", () => {
+    if (!requirePositiveRuntime()) return;
+    const ledger = new RailLedger();
+    ledger.record({ ref: "rail-ref-1", amount: "1", currency: "USD", timestampMs: NOW });
+    const railEd = cose.fixtureEd25519Pems();
+    const railPq = pqSigner();
+    const sign = (ledger as unknown as { signedHybridExtract?: (a: string, b: string, c: cose.PqSigner) => HybridRailExtract }).signedHybridExtract;
+    assert.equal(typeof sign, "function");
+    const extract = sign!.call(ledger, railEd.privateKeyPem, railEd.publicKeyPem, railPq.signer);
+    const policy = builtPolicy(railEd.publicKeyPem, railPq.publicKeyPem, railPq.publicKeyPem, "rail-test");
+    assert.deepEqual(verifyHybridRailExtract(extract, policy), { ok: true });
+    const { pqCoseHex: _dropped, ...stripped } = extract;
+    const refused = verifyHybridRailExtract(stripped, policy);
+    assert.equal(refused.ok, false);
+    if (refused.ok) return;
+    assert.equal(refused.code, "pq-signature-missing");
+  });
+
+  it("a gated payment with a PQ signer returns a hybrid receipt the strict audit accepts", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    const result = gatedSettle(engine(), pay(), { ...KEYS, receiptPqSigner: pq.signer }, NOW);
+    assert.equal(result.status, 200);
+    if (result.status !== 200) return;
+    assert.equal(isEnvelope(result.receipt), true);
+    if (!isEnvelope(result.receipt)) return;
+    assert.equal(result.receipt.receipt.coseHex, GATED_COSE);
+    const report = auditOf(result.receipt, pq.signer, pq.publicKeyPem);
+    assert.equal(report.ok, true, codes(report).join(","));
+    assert.equal(report.summary, "audit: balanced");
+  });
+
+  it("the same hybrid receipt with the PQ signature removed is refused", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    const result = gatedSettle(engine(), pay(), { ...KEYS, receiptPqSigner: pq.signer }, NOW);
+    assert.equal(result.status, 200);
+    if (result.status !== 200) return;
+    assert.equal(isEnvelope(result.receipt), true);
+    if (!isEnvelope(result.receipt)) return;
+    const { pqCoseHex: _dropped, ...stripped } = result.receipt;
+    const report = auditOf(stripped, pq.signer, pq.publicKeyPem);
+    assert.equal(report.ok, false);
+    assert.ok(codes(report).includes("pq-signature-missing"), codes(report).join(","));
+  });
+
+  it("an unguarded payment with a PQ signer returns a hybrid receipt", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    const result = unguardedSettle(pay(), { ...KEYS, receiptPqSigner: pq.signer }, NOW);
+    assert.equal(result.status, 200);
+    if (result.status !== 200) return;
+    assert.equal(isEnvelope(result.receipt), true);
+    if (!isEnvelope(result.receipt)) return;
+    assert.equal(result.receipt.receipt.coseHex, UNGUARDED_COSE);
+  });
+
+  it("a PQ signer that throws does not consume the decision, the nonce, or the ledger row", () => {
+    if (!requirePositiveRuntime()) return;
+    const book = new RailLedger();
+    const gate = new PolicyEngine(POLICY, new MemoryStore(), {
+      privateKeyPem: PEMS.privateKeyPem,
+      publicKeyPem: PEMS.publicKeyPem,
+      ttlMs: 60_000,
+    });
+    const before = (gate as unknown as { nextDecision: number }).nextDecision;
+    const pq = pqSigner();
+    const result = gatedSettleWithLedger(
+      gate,
+      pay(),
+      { ...KEYS, receiptPqSigner: throwingSigner("pq-signer-failed", pq.publicKeyPem) },
+      NOW,
+      book,
+    );
+    assert.equal(result.status, 402);
+    if (result.status !== 402) return;
+    assert.equal(result.reason, "pq-signer-failed");
+    assert.equal(gate.store.usedNonces.size, 0);
+    assert.equal(gate.store.consumedDecisions.size, 0);
+    assert.equal(gate.store.counters.allowedCount, 0);
+    assert.equal(gate.store.counters.allowedSum, 0n);
+    assert.equal((gate as unknown as { nextDecision: number }).nextDecision, before);
+    assert.equal(book.extract().length, 0);
+  });
+
+  it("a PQ signer that succeeds consumes the decision and writes one ledger row", () => {
+    if (!requirePositiveRuntime()) return;
+    const book = new RailLedger();
+    const gate = new PolicyEngine(POLICY, new MemoryStore(), {
+      privateKeyPem: PEMS.privateKeyPem,
+      publicKeyPem: PEMS.publicKeyPem,
+      ttlMs: 60_000,
+    });
+    const pq = pqSigner();
+    const result = gatedSettleWithLedger(gate, pay(), { ...KEYS, receiptPqSigner: pq.signer }, NOW, book);
+    assert.equal(result.status, 200);
+    if (result.status !== 200) return;
+    assert.equal(isEnvelope(result.receipt), true);
+    assert.equal(gate.store.usedNonces.size, 1);
+    assert.equal(gate.store.consumedDecisions.size, 1);
+    assert.equal(gate.store.counters.allowedCount, 1);
+    assert.equal(book.extract().length, 1);
+  });
+
+  it("an unguarded payment whose PQ signer throws writes no ledger row", () => {
+    if (!requirePositiveRuntime()) return;
+    const book = new RailLedger();
+    const pq = pqSigner();
+    const result = unguardedSettle(
+      pay(),
+      { ...KEYS, receiptPqSigner: throwingSigner("not a named reason", pq.publicKeyPem) },
+      NOW,
+      book,
+    );
+    assert.equal(result.status, 402);
+    if (result.status !== 402) return;
+    assert.equal(result.reason, "pq-signer-failed");
+    assert.equal(book.extract().length, 0);
+  });
+
+  it("a getter on the PQ signer is not called and the payment is refused", () => {
+    const gate = engine();
+    let reads = 0;
+    const keys = { ...KEYS } as AdapterKeys;
+    Object.defineProperty(keys, "receiptPqSigner", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return undefined;
+      },
+    });
+    const result = gatedSettle(gate, pay(), keys, NOW);
+    assert.equal(result.status, 402);
+    if (result.status !== 402) return;
+    assert.equal(result.reason, "pq-signer-failed");
+    assert.equal(reads, 0);
+    assert.equal(gate.store.usedNonces.size, 0);
+  });
+
+  it("a non-enumerable PQ signer is refused and the engine is unchanged", () => {
+    const gate = engine();
+    const keys = { ...KEYS } as AdapterKeys;
+    Object.defineProperty(keys, "receiptPqSigner", {
+      enumerable: false,
+      configurable: true,
+      writable: true,
+      value: throwingSigner("pq-signer-failed", PEMS.publicKeyPem),
+    });
+    const result = gatedSettle(gate, pay(), keys, NOW);
+    assert.equal(result.status, 402);
+    if (result.status !== 402) return;
+    assert.equal(result.reason, "pq-signer-failed");
+    assert.equal(gate.store.counters.allowedCount, 0);
+  });
+});
+
+describe("hybrid profile on the session", () => {
+  it("exports the sign probe the session uses to refuse a runtime", () => {
+    assert.equal(typeof (cose as { ensureSignProbe?: unknown }).ensureSignProbe, "function");
+  });
+
+  it("a spend stores the whole envelope beside the classic inner receipt, and the chain uses the inner hash", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    const session = hybridSession(pq.signer, pq.publicKeyPem);
+    const first = session.spend(spendArgs("session-nonce-0001"), NOW);
+    assert.equal(first.ok, true, first.ok ? "" : first.reason);
+    const envelopes = hybridReceipts(session);
+    assert.equal(envelopes.length, 1);
+    assert.equal((envelopes[0]?.pqCoseHex.length ?? 0) > 0, true);
+    assert.equal(session.receipts[0]?.coseHex, envelopes[0]?.receipt.coseHex);
+    const second = session.spend(spendArgs("session-nonce-0002"), NOW + 1);
+    assert.equal(second.ok, true, second.ok ? "" : second.reason);
+    if (!second.ok) return;
+    const head = receiptHash(session.receipts[0]!);
+    assert.equal(second.receipt.claims.prevReceiptHash, head);
+    assert.equal(session.checkpoints[0]?.claims.chainHeadHash, receiptHash(session.receipts[1]!));
+    const audited = session.audit();
+    assert.equal(audited.ok, true, codes(audited).join(","));
+  });
+
+  it("a receipt envelope whose PQ signature was removed fails the strict audit", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    const session = hybridSession(pq.signer, pq.publicKeyPem);
+    assert.equal(session.spend(spendArgs("session-nonce-0003"), NOW).ok, true);
+    const kept = hybridReceipts(session)[0]!;
+    const { pqCoseHex: _dropped, ...stripped } = kept;
+    const report = auditHybrid(
+      { receipts: [stripped], checkpoints: hybridCheckpoints(session) } as never,
+      profileConfig(pq.publicKeyPem, pq.publicKeyPem),
+      { strict: true, rail: profilePolicy(pq.publicKeyPem), manifest: profilePolicy(pq.publicKeyPem) },
+    );
+    assert.equal(report.ok, false);
+    assert.ok(codes(report).includes("pq-signature-missing"), codes(report).join(","));
+  });
+
+  it("a checkpoint envelope whose PQ signature was removed fails the strict audit", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    const session = hybridSession(pq.signer, pq.publicKeyPem);
+    assert.equal(session.spend(spendArgs("session-nonce-0004"), NOW).ok, true);
+    const kept = hybridCheckpoints(session)[0]!;
+    const { pqCoseHex: _dropped, ...stripped } = kept;
+    const report = auditHybrid(
+      { receipts: hybridReceipts(session), checkpoints: [stripped] } as never,
+      profileConfig(pq.publicKeyPem, pq.publicKeyPem),
+      { strict: true, rail: profilePolicy(pq.publicKeyPem), manifest: profilePolicy(pq.publicKeyPem) },
+    );
+    assert.equal(report.ok, false);
+    assert.ok(codes(report).includes("pq-signature-missing"), codes(report).join(","));
+  });
+
+  it("a profile pinned to a different ML-DSA key refuses the receipt", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    const other = pqSigner();
+    const session = hybridSession(pq.signer, other.publicKeyPem);
+    const spent = session.spend(spendArgs("session-nonce-0005"), NOW);
+    assert.equal(spent.ok, false);
+    if (spent.ok) return;
+    assert.equal(spent.reason, "issuer-key-mismatch");
+    assert.equal(session.receipts.length, 0);
+  });
+
+  it("an external payment stores the hybrid envelope and the accepted phase", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    const session = hybridSession(pq.signer, pq.publicKeyPem);
+    const rail = new MockExternalRail("settled");
+    const out = session.submitExternal(spendArgs("external-nonce-01"), rail, NOW);
+    assert.equal(out.ok, true, out.ok ? "" : out.reason);
+    assert.equal(rail.submitCalls, 1);
+    assert.deepEqual(phases(session, "external-nonce-01"), ["prepared", "submitted", "accepted", "settled"]);
+    assert.equal(isEnvelope(hybridReceipts(session)[0]), true);
+  });
+
+  it("a receipt signer that throws keeps the reservation and the retry does not pay again", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    let calls = 0;
+    const flaky: cose.PqSigner = {
+      alg: -50,
+      publicKeyPem: pq.publicKeyPem,
+      sign(bytes) {
+        calls += 1;
+        if (calls === 1) throw new Error("pq-signer-failed");
+        return pq.signer.sign(bytes);
+      },
+    };
+    const session = hybridSession(flaky, pq.publicKeyPem);
+    const rail = new MockExternalRail("settled");
+    const first = session.submitExternal(spendArgs("external-nonce-02"), rail, NOW);
+    assert.equal(first.ok, false);
+    if (first.ok) return;
+    assert.equal(first.reason, "pq-signer-failed");
+    assert.equal(session.receipts.length, 0);
+    assert.equal(rail.submitCalls, 1);
+    assert.equal(session.engine.store.usedNonces.has("external-nonce-02"), true);
+    const again = session.submitExternal(spendArgs("external-nonce-02"), rail, NOW + 5);
+    assert.equal(again.ok, true, again.ok ? "" : again.reason);
+    assert.equal(rail.submitCalls, 1);
+    assert.equal(session.receipts.length, 1);
+    assert.equal(isEnvelope(hybridReceipts(session)[0]), true);
+  });
+
+  it("a checkpoint signer that throws keeps the reservation and the retry does not pay again", () => {
+    if (!requirePositiveRuntime()) return;
+    const receiptPq = pqSigner();
+    const checkpointPq = pqSigner();
+    let calls = 0;
+    const flaky: cose.PqSigner = {
+      alg: -50,
+      publicKeyPem: checkpointPq.publicKeyPem,
+      sign(bytes) {
+        calls += 1;
+        if (calls === 1) throw new Error("pq-signer-failed");
+        return checkpointPq.signer.sign(bytes);
+      },
+    };
+    const session = hybridSession(receiptPq.signer, receiptPq.publicKeyPem, flaky, checkpointPq.publicKeyPem);
+    const rail = new MockExternalRail("settled");
+    const first = session.submitExternal(spendArgs("external-nonce-03"), rail, NOW);
+    assert.equal(first.ok, false);
+    if (first.ok) return;
+    assert.equal(first.reason, "pq-signer-failed");
+    assert.equal(session.receipts.length, 0);
+    assert.equal(session.ledger.extract().length, 0);
+    assert.equal(rail.submitCalls, 1);
+    const again = session.submitExternal(spendArgs("external-nonce-03"), rail, NOW + 5);
+    assert.equal(again.ok, true, again.ok ? "" : again.reason);
+    assert.equal(rail.submitCalls, 1);
+    assert.equal(session.checkpoints.length, 1);
+    assert.equal(hybridCheckpoints(session).length, 1);
+  });
+
+  it("a restarted session reloads the whole envelopes", () => {
+    if (!requirePositiveRuntime()) return;
+    const dir = mkdtempSync(join(tmpdir(), "cedulon-hybrid-restart-"));
+    try {
+      const pq = pqSigner();
+      const path = join(dir, "state.json");
+      const first = hybridSession(pq.signer, pq.publicKeyPem, undefined, undefined, path);
+      assert.equal(first.spend(spendArgs("session-nonce-0006"), NOW).ok, true);
+      const saved = hybridReceipts(first)[0]?.pqCoseHex;
+      const second = hybridSession(pq.signer, pq.publicKeyPem, undefined, undefined, path);
+      assert.equal(hybridReceipts(second)[0]?.pqCoseHex, saved);
+      assert.equal(second.receipts[0]?.coseHex, hybridReceipts(second)[0]?.receipt.coseHex);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a checkpoint signer that throws on the second spend restores the first envelope", () => {
+    if (!requirePositiveRuntime()) return;
+    const pq = pqSigner();
+    let calls = 0;
+    const flaky: cose.PqSigner = {
+      alg: -50,
+      publicKeyPem: pq.publicKeyPem,
+      sign(bytes) {
+        calls += 1;
+        if (calls === 2) throw new Error("pq-signer-failed");
+        return pq.signer.sign(bytes);
+      },
+    };
+    const session = hybridSession(pq.signer, pq.publicKeyPem, flaky, pq.publicKeyPem);
+    assert.equal(session.spend(spendArgs("session-nonce-0007"), NOW).ok, true);
+    const kept = hybridReceipts(session)[0]?.pqCoseHex;
+    const second = session.spend(spendArgs("session-nonce-0008"), NOW + 1);
+    assert.equal(second.ok, false);
+    assert.equal(session.receipts.length, 1);
+    assert.equal(hybridReceipts(session)[0]?.pqCoseHex, kept);
+    assert.equal(session.engine.store.usedNonces.has("session-nonce-0008"), false);
+  });
+
+  it("a hit whose rail PQ signature was removed stays reserved", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openIndeterminate("external-nonce-04");
+    try {
+      const { pqCoseHex: _dropped, ...stripped } = opened.extract;
+      const resolved = opened.session.resolveIndeterminate(
+        "external-nonce-04",
+        { extract: stripped, railKeyPem: opened.railPublic },
+        NOW + 1,
+      );
+      assert.equal(resolved.ok, false);
+      if (resolved.ok) return;
+      assert.equal(resolved.reason, "evidence-unverified");
+      assert.equal(opened.session.receipts.length, 0);
+      assert.equal(opened.session.engine.store.usedNonces.has("external-nonce-04"), true);
+    } finally {
+      rmSync(opened.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("an absence whose rail PQ signature was removed is not released", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openIndeterminate("external-nonce-05", false);
+    try {
+      const { pqCoseHex: _dropped, ...stripped } = opened.extract;
+      const resolved = opened.session.resolveIndeterminate(
+        "external-nonce-05",
+        { extract: stripped, railKeyPem: opened.railPublic },
+        NOW + 1,
+      );
+      assert.equal(resolved.ok, false);
+      if (resolved.ok) return;
+      assert.equal(resolved.reason, "evidence-unverified");
+      assert.equal(opened.session.engine.store.usedNonces.has("external-nonce-05"), true);
+    } finally {
+      rmSync(opened.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a classic session refuses a file that already holds hybrid envelopes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cedulon-hybrid-classic-"));
+    try {
+      const path = join(dir, "state.json");
+      writeFileSync(
+        path,
+        JSON.stringify({
+          version: 1,
+          nextDecision: 1,
+          keys: { receiptPublicPem: PEMS.publicKeyPem, receiptPrivatePem: PEMS.privateKeyPem },
+          receipts: [],
+          settlements: [],
+          checkpoints: [],
+          usedNonces: [],
+          consumedDecisions: [],
+          counters: { windowStartMs: 0, allowedCount: 0, allowedSum: "0" },
+          journal: [],
+          hybridReceipts: [],
+        }),
+      );
+      assert.throws(() => new CedulonSession({ keys: KEYS, statePath: path, payer: "payer-1" }), /cedulon-state-version/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a runtime whose sign probe fails refuses to start and does not fall back", async () => {
+    const childPath = fileURLToPath(new URL("./hybrid-profile-probe-child.ts", import.meta.url));
+    const child = spawn(process.execPath, ["--experimental-strip-types", childPath], { cwd: ROOT, env: process.env });
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+    });
+    const code = await new Promise<number>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (status) => resolve(status ?? -1));
+    });
+    assert.equal(code, 1);
+    assert.equal(out, "pq-unsupported-runtime\n");
+  });
+});
+
+describe("the product server keeps the rail PQ signature", () => {
+  it("cedulon_audit receives the PQ signature of a hybrid rail extract", { timeout: 120_000 }, async () => {
+    if (!requirePositiveRuntime()) return;
+    const dir = mkdtempSync(join(tmpdir(), "cedulon-hybrid-mcp-"));
+    const receiptPq = pqSigner();
+    const checkpointPq = pqSigner();
+    const railEd = cose.fixtureEd25519Pems();
+    const railPq = pqSigner();
+    const manifestEd = cose.fixtureEd25519Pems();
+    const manifestPq = pqSigner();
+    const files = {
+      CEDULON_RECEIPT_PQ_PRIVATE_PEM_FILE: join(dir, "receipt.priv.pem"),
+      CEDULON_RECEIPT_PQ_PUBLIC_PEM_FILE: join(dir, "receipt.pub.pem"),
+      CEDULON_CHECKPOINT_PQ_PRIVATE_PEM_FILE: join(dir, "checkpoint.priv.pem"),
+      CEDULON_CHECKPOINT_PQ_PUBLIC_PEM_FILE: join(dir, "checkpoint.pub.pem"),
+      CEDULON_RAIL_ED_SPKI_FILE: join(dir, "rail.ed.pem"),
+      CEDULON_RAIL_ML_DSA_SPKI_FILE: join(dir, "rail.pq.pem"),
+      CEDULON_MANIFEST_ED_SPKI_FILE: join(dir, "manifest.ed.pem"),
+      CEDULON_MANIFEST_ML_DSA_SPKI_FILE: join(dir, "manifest.pq.pem"),
+    };
+    writeFileSync(files.CEDULON_RECEIPT_PQ_PRIVATE_PEM_FILE, receiptPq.privateKeyPem);
+    writeFileSync(files.CEDULON_RECEIPT_PQ_PUBLIC_PEM_FILE, receiptPq.publicKeyPem);
+    writeFileSync(files.CEDULON_CHECKPOINT_PQ_PRIVATE_PEM_FILE, checkpointPq.privateKeyPem);
+    writeFileSync(files.CEDULON_CHECKPOINT_PQ_PUBLIC_PEM_FILE, checkpointPq.publicKeyPem);
+    writeFileSync(files.CEDULON_RAIL_ED_SPKI_FILE, railEd.publicKeyPem);
+    writeFileSync(files.CEDULON_RAIL_ML_DSA_SPKI_FILE, railPq.publicKeyPem);
+    writeFileSync(files.CEDULON_MANIFEST_ED_SPKI_FILE, manifestEd.publicKeyPem);
+    writeFileSync(files.CEDULON_MANIFEST_ML_DSA_SPKI_FILE, manifestPq.publicKeyPem);
+    const server = spawn(process.execPath, ["--experimental-strip-types", "packages/mcp-server/src/index.ts"], {
+      cwd: ROOT,
+      env: { ...process.env, CEDULON_HYBRID_PROFILE: "1", CEDULON_STATE_PATH: "", ...files },
+    });
+    let stderr = "";
+    server.stderr?.setEncoding("utf8");
+    server.stderr?.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    try {
+      const rpc = new LineRpc(server);
+      await rpc.request("initialize", {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "cedulon-hybrid-test", version: "0" },
+      });
+      rpc.notify("notifications/initialized", {});
+      const spent = await rpc.callTool("cedulon_spend", {
+        amount: "1",
+        currency: "USD",
+        payee: "payee-1",
+        nonce: "mcp-hybrid-nonce1",
+        tool: "spend",
+      });
+      const spendBody = spent as { ok?: boolean; receipt?: Envelope & { receipt?: { claims?: { timestampMs?: number; x402PaymentRef?: string; amount?: string; currency?: string } } } };
+      assert.equal(spendBody.ok, true, stderr);
+      assert.equal(spendBody.receipt?.hybrid, 1);
+      const claims = spendBody.receipt?.receipt?.claims;
+      const paidAt = claims?.timestampMs;
+      assert.equal(typeof paidAt, "number");
+      const body: RailExtractBody = {
+        accountId: "acct-hybrid-mcp",
+        railId: "rail-hybrid-mcp",
+        windowStartMs: (paidAt as number) - 3_600_000,
+        windowEndMs: (paidAt as number) + 3_600_000,
+        settlements: [{
+          ref: claims?.x402PaymentRef as string,
+          amount: claims?.amount as string,
+          currency: claims?.currency as string,
+          timestampMs: paidAt as number,
+        }],
+      };
+      const extract = signHybridRailExtract(body, railEd.privateKeyPem, railEd.publicKeyPem, railPq.signer);
+      const trust = {
+        publicKeyPem: railEd.publicKeyPem,
+        accountId: body.accountId,
+        railId: body.railId,
+        windowStartMs: body.windowStartMs,
+        windowEndMs: body.windowEndMs,
+      };
+      const audited = await rpc.callTool("cedulon_audit", { extract, trust });
+      const auditBody = audited as { ok?: boolean; summary?: string };
+      assert.equal(auditBody.ok, true, JSON.stringify(audited));
+      assert.equal(auditBody.summary, "audit: balanced");
+      const { pqCoseHex: _dropped, ...stripped } = extract;
+      const refused = await rpc.callTool("cedulon_audit", { extract: stripped, trust });
+      assert.match(JSON.stringify(refused), /pq-signature-missing/);
+    } finally {
+      killTree(server);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a getter on pqCoseHex is not called", async () => {
+    const asExtract = await loadExtract();
+    let reads = 0;
+    const value = presentedExtract();
+    Object.defineProperty(value, "pqCoseHex", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads += 1;
+        return "bb";
+      },
+    });
+    assert.throws(() => asExtract(value), /pqCoseHex must be an own enumerable string/);
+    assert.equal(reads, 0);
+  });
+
+  it("an own enumerable pqCoseHex is kept", async () => {
+    const asExtract = await loadExtract();
+    const out = asExtract({ ...presentedExtract(), pqCoseHex: "cc" }) as { pqCoseHex?: string };
+    assert.equal(out.pqCoseHex, "cc");
+    assert.equal(Object.keys(out).includes("pqCoseHex"), true);
+  });
+});
+
+function presentedExtract() {
+  return {
+    body: {
+      accountId: "acct",
+      railId: "rail",
+      windowStartMs: 1,
+      windowEndMs: 2,
+      settlements: [],
+    },
+    signature: "aa",
+    publicKeyPem: "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA\n-----END PUBLIC KEY-----\n",
+  };
+}
+
+function profileConfig(receiptPq: string, checkpointPq: string): cose.HybridPolicyConfig {
+  return {
+    mode: "hybrid",
+    issuerId: "profile-test",
+    receiptPairs: [{ ed25519Spki: PEMS.publicKeyPem, mlDsa87Spki: receiptPq }],
+    checkpointPairs: [{ ed25519Spki: PEMS.publicKeyPem, mlDsa87Spki: checkpointPq }],
+  };
+}
+
+function builtPolicy(ed: string, receiptPq: string, checkpointPq: string, issuerId: string): cose.HybridPolicy {
+  const created = cose.createHybridPolicy({
+    mode: "hybrid",
+    issuerId,
+    receiptPairs: [{ ed25519Spki: ed, mlDsa87Spki: receiptPq }],
+    checkpointPairs: [{ ed25519Spki: ed, mlDsa87Spki: checkpointPq }],
+  });
+  if (!created.ok) throw new Error(created.code);
+  return created.policy;
+}
+
+function profilePolicy(publicPem: string): cose.HybridPolicy {
+  return builtPolicy(PEMS.publicKeyPem, publicPem, publicPem, "profile-test");
+}
+
+function hybridSession(
+  receiptSigner: cose.PqSigner,
+  receiptPublic: string,
+  checkpointSigner: cose.PqSigner = receiptSigner,
+  checkpointPublic = receiptPublic,
+  statePath: string | null = null,
+  rail: cose.HybridPolicy = profilePolicy(receiptPublic),
+): CedulonSession {
+  return new CedulonSession({
+    policy: POLICY,
+    keys: KEYS,
+    statePath,
+    payer: "payer-1",
+    hybrid: {
+      receiptPqSigner: receiptSigner,
+      checkpointPqSigner: checkpointSigner,
+      policy: profileConfig(receiptPublic, checkpointPublic),
+      rail,
+      manifest: profilePolicy(checkpointPublic),
+    },
+  });
+}
+
+function hybridReceipts(session: CedulonSession): Array<Envelope & { pqCoseHex: string; receipt: SignedReceipt }> {
+  const rows = (session as unknown as { hybridReceipts?: unknown }).hybridReceipts;
+  assert.equal(Array.isArray(rows), true);
+  return rows as Array<Envelope & { pqCoseHex: string; receipt: SignedReceipt }>;
+}
+
+function hybridCheckpoints(session: CedulonSession): Array<{ pqCoseHex: string }> {
+  const rows = (session as unknown as { hybridCheckpoints?: unknown }).hybridCheckpoints;
+  assert.equal(Array.isArray(rows), true);
+  return rows as Array<{ pqCoseHex: string }>;
+}
+
+function phases(session: CedulonSession, nonce: string): string[] {
+  return session.journal.filter((row) => row.nonce === nonce).map((row) => row.phase);
+}
+
+function auditOf(receipt: unknown, pq: cose.PqSigner, publicPem: string): AuditReport {
+  const inner = (receipt as Envelope).receipt;
+  const claims = buildCheckpointClaims(1, [inner as SignedReceipt], NOW, NOW + 10, null);
+  const checkpoint = signHybridCheckpoint(claims, cose.pemSigner(PEMS.privateKeyPem, PEMS.publicKeyPem), pq);
+  return auditHybrid(
+    {
+      receipts: [receipt],
+      checkpoints: [checkpoint],
+      settlements: [{
+        ref: inner?.claims.x402PaymentRef ?? "x402-classic-profile-1",
+        amount: "1",
+        currency: "USD",
+        timestampMs: NOW,
+      }],
+    } as never,
+    profileConfig(publicPem, publicPem),
+    { strict: true, manifest: profilePolicy(publicPem) },
+  );
+}
+
+function openIndeterminate(nonce: string, withHit = true) {
+  const dir = mkdtempSync(join(tmpdir(), "cedulon-hybrid-indeterminate-"));
+  const path = join(dir, "state.json");
+  const pq = pqSigner();
+  const railEd = cose.fixtureEd25519Pems();
+  const railPq = pqSigner();
+  const rail = builtPolicy(railEd.publicKeyPem, railPq.publicKeyPem, railPq.publicKeyPem, "rail-pin");
+  const first = hybridSession(pq.signer, pq.publicKeyPem, undefined, undefined, path, rail);
+  assert.throws(
+    () => first.submitExternal(spendArgs(nonce), new MockExternalRail("crash"), NOW),
+    /cedulon-rail-crash/,
+  );
+  const session = hybridSession(pq.signer, pq.publicKeyPem, undefined, undefined, path, rail);
+  assert.equal(foldJournal(session.journal).find((row) => row.nonce === nonce)?.phase, "indeterminate");
+  const body: RailExtractBody = {
+    accountId: "probe-account",
+    railId: "probe-rail",
+    windowStartMs: NOW,
+    windowEndMs: NOW + 10,
+    settlements: withHit
+      ? [{ ref: `x402-${nonce}`, amount: "1", currency: "USD", timestampMs: NOW }]
+      : [],
+  };
+  const extract = signHybridRailExtract(body, railEd.privateKeyPem, railEd.publicKeyPem, railPq.signer);
+  return { dir, session, extract, railPublic: railEd.publicKeyPem };
+}
+
+async function loadExtract(): Promise<(value: unknown) => unknown> {
+  const mod = (await import("../packages/mcp-server/src/extract.ts")) as { asExtract?: (value: unknown) => unknown };
+  assert.equal(typeof mod.asExtract, "function");
+  return mod.asExtract!;
+}
+
+class LineRpc {
+  private buf = Buffer.alloc(0);
+  private next = 1;
+  private readonly pending = new Map<number, { resolve: (row: unknown) => void; reject: (err: Error) => void }>();
+  private readonly child: ChildProcess;
+  constructor(child: ChildProcess) {
+    this.child = child;
+    this.child.stdout?.on("data", (chunk: Buffer) => this.onData(chunk));
+  }
+  request(method: string, params: unknown): Promise<unknown> {
+    const id = this.next++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`timeout waiting for ${method}`));
+      }, 20_000);
+      this.pending.set(id, {
+        resolve: (row) => {
+          clearTimeout(timer);
+          resolve(row);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      this.child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+  }
+  notify(method: string, params: unknown): void {
+    this.child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+  }
+  async callTool(name: string, args: unknown): Promise<unknown> {
+    const result = (await this.request("tools/call", { name, arguments: args })) as {
+      content?: Array<{ text?: string }>;
+      isError?: boolean;
+    };
+    const text = result.content?.[0]?.text ?? "";
+    return JSON.parse(text) as unknown;
+  }
+  private onData(chunk: Buffer): void {
+    this.buf = Buffer.concat([this.buf, chunk]);
+    while (true) {
+      const idx = this.buf.indexOf("\n");
+      if (idx < 0) return;
+      const line = this.buf.slice(0, idx).toString("utf8").replace(/\r$/, "");
+      this.buf = this.buf.slice(idx + 1);
+      if (!line) continue;
+      let parsed: { id?: number; result?: unknown; error?: { message?: string } };
+      try {
+        parsed = JSON.parse(line) as { id?: number; result?: unknown; error?: { message?: string } };
+      } catch {
+        continue;
+      }
+      if (parsed.id === undefined) continue;
+      const pending = this.pending.get(parsed.id);
+      if (!pending) continue;
+      this.pending.delete(parsed.id);
+      if (parsed.error) pending.reject(new Error(parsed.error.message ?? "rpc"));
+      else pending.resolve(parsed.result);
+    }
+  }
+}
+
+function killTree(child: ChildProcess): void {
+  if (child.pid === undefined) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      child.kill();
+    }
+    return;
+  }
+  child.kill("SIGKILL");
+}

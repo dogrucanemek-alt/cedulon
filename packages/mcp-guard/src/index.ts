@@ -72,10 +72,21 @@ export function wrapToolsCall(deps: GuardDeps): (call: ToolCall) => ToolResult {
       };
     }
     return {
-      content: [{ type: "text", text: `paid:${result.receipt.claims.nonce}` }],
+      content: [{ type: "text", text: `paid:${settledNonce(result.receipt)}` }],
       isError: false,
     };
   };
+}
+
+function settledNonce(receipt: {
+  hybrid?: unknown;
+  claims?: { nonce?: string };
+  receipt?: { claims?: { nonce?: string } };
+}): string {
+  if (receipt.hybrid === 1 && typeof receipt.receipt?.claims?.nonce === "string") {
+    return receipt.receipt.claims.nonce;
+  }
+  return receipt.claims?.nonce ?? "";
 }
 
 function argsToRequest(args: Record<string, unknown>, nowMs: number): SpendRequest {

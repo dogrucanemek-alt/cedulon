@@ -1,5 +1,6 @@
 import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
-import { pemSigner, sameSpkiKey, toSpkiDer } from "@cedulon/cose";
+import { pemSigner, sameSpkiKey, toSpkiDer, type PqSigner } from "@cedulon/cose";
+import { signHybridRailExtract, type HybridRailExtract } from "./hybrid-rail.ts";
 import { canonical, isValidAmountText, jcsEncodeRefusal, jsonDuplicateMemberName, parseIJson } from "@cedulon/core";
 
 /**
@@ -261,6 +262,25 @@ export class RailLedger {
     railId = "mock-rail",
   ): SignedRailExtract {
     return signRailExtract(extractBodyOf(this.rows, accountId, railId), privateKeyPem, publicKeyPem);
+  }
+
+  /**
+   * The same body as `signedExtract`, with the ML-DSA-87 half beside it.
+   * `signedExtract` is unchanged.
+   */
+  signedHybridExtract(
+    privateKeyPem: string,
+    publicKeyPem: string,
+    pqSigner: PqSigner,
+    accountId = "mock-account",
+    railId = "mock-rail",
+  ): HybridRailExtract {
+    return signHybridRailExtract(
+      extractBodyOf(this.rows, accountId, railId),
+      privateKeyPem,
+      publicKeyPem,
+      pqSigner,
+    );
   }
 
   toJson(): string {
