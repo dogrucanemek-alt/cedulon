@@ -3,7 +3,7 @@ import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { audit, formatAudit, toFindingObject } from "@cedulon/audit";
-import { receiptHash } from "@cedulon/receipts";
+import { receiptHash, type SignedReceipt } from "@cedulon/receipts";
 import { PolicyEngine, canonical } from "@cedulon/core";
 import { fixtureEd25519Pems } from "@cedulon/cose";
 import {
@@ -13,6 +13,8 @@ import {
   signRailExtract,
   verifyRailExtract,
   type AdapterKeys,
+  type PayResult,
+  type PaySettledHybrid,
 } from "@cedulon/x402-adapter";
 
 const NOW = 1_700_000_000_000;
@@ -59,6 +61,16 @@ function pin(rail: RailKeys, overrides: Record<string, unknown> = {}) {
     windowEndMs: WINDOW_END,
     ...overrides,
   };
+}
+
+function classicSettlement(result: PayResult | PaySettledHybrid): SignedReceipt {
+  assert.equal(result.status, 200);
+  if (result.status !== 200) {
+    throw new Error("expected settlement");
+  }
+  if ("hybrid" in result.receipt && result.receipt.hybrid === 1) return result.receipt.receipt;
+  if ("claims" in result.receipt) return result.receipt;
+  throw new Error("expected settlement");
 }
 
 function adapterKeys(): AdapterKeys {
@@ -188,8 +200,9 @@ describe("rail extract binding", () => {
       ledger,
       null,
     );
-    const receipt = (result as any).receipt;
+    const receipt = classicSettlement(result);
     const legitRef = receipt.claims.x402PaymentRef;
+    assert.ok(legitRef);
     ledger.record({ ref: legitRef, amount: "7", currency: "USD", timestampMs: NOW + 1 });
 
     const red = audit({ receipts: [receipt], checkpoints: [], settlements: ledger.extract() });
@@ -212,7 +225,7 @@ describe("rail extract binding", () => {
       null,
     );
     const green = audit({
-      receipts: [(ok as any).receipt],
+      receipts: [classicSettlement(ok)],
       checkpoints: [],
       settlements: clean.extract(),
     });
@@ -540,8 +553,9 @@ describe("rail extract binding", () => {
       ledger,
       null,
     );
-    const receipt = (result as any).receipt;
+    const receipt = classicSettlement(result);
     const ref = receipt.claims.x402PaymentRef;
+    assert.ok(ref);
 
     // The rail reports this ref twice, both rows in EUR, so the ref takes the
     // dedup path and USD exists on the receipt side alone.
@@ -585,6 +599,7 @@ describe("rail extract binding", () => {
       ledger,
       null,
     );
+    const firstReceipt = classicSettlement(first);
     const later = NOW + 86_400_000;
     const second = gatedSettleWithLedger(
       engine(),
@@ -596,14 +611,15 @@ describe("rail extract binding", () => {
       keys,
       later,
       ledger,
-      receiptHash((first as any).receipt),
+      receiptHash(firstReceipt),
     );
 
-    const firstReceipt = (first as any).receipt;
-    const secondReceipt = (second as any).receipt;
+    const secondReceipt = classicSettlement(second);
+    const firstRef = firstReceipt.claims.x402PaymentRef;
+    assert.ok(firstRef);
     const extract = railExtract(rail, [
       {
-        ref: firstReceipt.claims.x402PaymentRef,
+        ref: firstRef,
         amount: "1",
         currency: "USD",
         timestampMs: NOW,

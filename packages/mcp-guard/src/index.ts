@@ -1,5 +1,5 @@
 import { isValidAmountText, type PolicyEngine, type SpendRequest } from "@cedulon/core";
-import { gatedSettle, type AdapterKeys, type PayResult } from "@cedulon/x402-adapter";
+import { gatedSettle, type AdapterKeys } from "@cedulon/x402-adapter";
 import type { SignedManifest } from "@cedulon/manifest";
 
 export type ToolCall = {
@@ -54,7 +54,7 @@ export function wrapToolsCall(deps: GuardDeps): (call: ToolCall) => ToolResult {
     // The gate answers a refusal it cannot read with a 402 carrying that
     // refusal's name, so nothing here has to catch one: a bound is a denial
     // like any other, not an exception travelling up through the host.
-    const result: PayResult = gatedSettle(
+    const result = gatedSettle(
       deps.engine,
       {
         req,

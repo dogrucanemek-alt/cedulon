@@ -3,6 +3,7 @@ import {
   generateReceiptKeys,
   receiptHash,
   verifyReceipt,
+  type HybridReceipt,
   type SignedReceipt,
 } from "@cedulon/receipts";
 import { gatedSettle, type AdapterKeys } from "@cedulon/x402-adapter";
@@ -53,8 +54,9 @@ export function runRunaway(nowMs = 1_700_000_000_000): {
     );
     if (result.status === 200) {
       allowed += 1;
-      receipts.push(result.receipt);
-      prev = receiptHash(result.receipt);
+      const signed = chainReceipt(result.receipt);
+      receipts.push(signed);
+      prev = receiptHash(signed);
     } else {
       blocked += 1;
     }
@@ -70,4 +72,11 @@ export function assertRunaway(result: ReturnType<typeof runRunaway>): void {
   if (!result.receipts.every((r) => verifyReceipt(r, result.issuerPublicKeyPem))) {
     throw new Error("receipt verify failed");
   }
+}
+
+/** The chain is the classic receipt. An envelope, when the keys carry a signer, holds it inside. */
+function chainReceipt(receipt: SignedReceipt | HybridReceipt): SignedReceipt {
+  if ("hybrid" in receipt && receipt.hybrid === 1) return receipt.receipt;
+  if ("claims" in receipt) return receipt;
+  throw new Error("expected receipt");
 }

@@ -674,10 +674,17 @@ export class CedulonSession {
     this.journal.splice(0, this.journal.length, ...snap.journal);
   }
 
-  private settleAndRecord(args: SpendArgs, nowMs: number): SpendOutcome {
+  /** The pinned Ed25519 + ML-DSA pair, checked before any path signs. */
+  private hybridPinRefusal(): { ok: false; reason: "issuer-key-mismatch" } | null {
     if (this.hybrid !== null && !this.signersMatchProfile()) {
       return { ok: false, reason: "issuer-key-mismatch" };
     }
+    return null;
+  }
+
+  private settleAndRecord(args: SpendArgs, nowMs: number): SpendOutcome {
+    const pin = this.hybridPinRefusal();
+    if (pin) return pin;
     const prev = this.receipts.length === 0 ? null : receiptHash(this.receipts[this.receipts.length - 1]);
     const result = gatedSettleWithLedger(
       this.engine,
@@ -1147,9 +1154,8 @@ export class CedulonSession {
     let durable = false;
     try {
       if (this.hybrid !== null) {
-        if (!this.signersMatchProfile()) {
-          return { ok: false, reason: "issuer-key-mismatch" };
-        }
+        const pin = this.hybridPinRefusal();
+        if (pin) return pin;
         const existing = this.foldedIntent(args.nonce);
         if (existing?.phase === "accepted") {
           if (existing.amount !== args.amount || existing.currency !== args.currency || existing.payee !== args.payee) {
@@ -1272,6 +1278,8 @@ export class CedulonSession {
     if (rail.idempotentSubmit !== true) {
       return { ok: false, reason: "rail-not-idempotent" };
     }
+    const pin = this.hybridPinRefusal();
+    if (pin) return pin;
     const row = {
       nonce: folded.nonce,
       amount: folded.amount,
@@ -1297,6 +1305,15 @@ export class CedulonSession {
       // the authority to spend is not returned.
       this.markIndeterminate(row, nowMs);
       return { ok: false, reason: "rail-failed-unverified" };
+    }
+    if (this.hybrid !== null) {
+      this.appendJournal({ ...row, phase: "accepted", atMs: nowMs });
+      this.save();
+      try {
+        return this.recordExternalSettled(row, nowMs, nowMs);
+      } catch (err) {
+        return { ok: false, reason: namedSignerRefusal(err) };
+      }
     }
     return this.recordExternalSettled(row, nowMs, nowMs);
   }
@@ -1371,6 +1388,8 @@ export class CedulonSession {
       if (hit.amount !== folded.amount || hit.currency !== folded.currency) {
         return { ok: false, reason: "evidence-mismatch" };
       }
+      const pin = this.hybridPinRefusal();
+      if (pin) return pin;
       const receipt = this.recordExternalSettled(
         {
           nonce: folded.nonce,
@@ -1443,7 +1462,9 @@ export class CedulonSession {
     row: { nonce: string; amount: string; currency: string; payee: string },
     nowMs: number,
     receiptTimestampMs: number,
-  ): { ok: true; receipt: SignedReceipt } {
+  ): SpendOutcome {
+    const pin = this.hybridPinRefusal();
+    if (pin) return pin;
     return {
       ok: true,
       receipt: this.persistCutSettled(

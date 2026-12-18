@@ -1,7 +1,7 @@
 import { PolicyEngine } from "@cedulon/core";
 import { audit, formatAudit, toFindingObject } from "@cedulon/audit";
 import { buildCheckpointClaims, signCheckpoint } from "@cedulon/checkpoint";
-import { generateReceiptKeys, receiptHash } from "@cedulon/receipts";
+import { generateReceiptKeys, receiptHash, type HybridReceipt, type SignedReceipt } from "@cedulon/receipts";
 import { RailLedger, gatedSettleWithLedger, type AdapterKeys } from "@cedulon/x402-adapter";
 
 const nowMs = 1_700_000_000_000;
@@ -40,8 +40,9 @@ for (let i = 0; i < 2; i += 1) {
     console.error("audit fixture failed to settle");
     process.exit(2);
   }
-  receipts.push(result.receipt);
-  prev = receiptHash(result.receipt);
+  const signed = chainReceipt(result.receipt);
+  receipts.push(signed);
+  prev = receiptHash(signed);
 }
 const checkpoint = signCheckpoint(
   buildCheckpointClaims(1, receipts, nowMs, nowMs + 10, null),
@@ -55,3 +56,10 @@ if (process.argv.includes("--json")) {
   console.log(formatAudit(report, receipts.length));
 }
 process.exit(report.ok ? 0 : 1);
+
+/** The chain is the classic receipt. An envelope, when the keys carry a signer, holds it inside. */
+function chainReceipt(receipt: SignedReceipt | HybridReceipt): SignedReceipt {
+  if ("hybrid" in receipt && receipt.hybrid === 1) return receipt.receipt;
+  if ("claims" in receipt) return receipt;
+  throw new Error("audit fixture failed to settle");
+}

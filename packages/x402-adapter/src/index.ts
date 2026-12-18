@@ -106,6 +106,17 @@ export type PaySettledHybrid = {
 
 export type PayResult = PayDenied | PaySettled;
 
+/**
+ * What a caller is allowed to read from a settlement.
+ * No PQ slot: classic receipt. Required signer: hybrid envelope.
+ * Optional signer: either, because the value may carry one.
+ */
+export type PayResultForKeys<K> = "receiptPqSigner" extends keyof K
+  ? undefined extends K["receiptPqSigner"]
+    ? PayResult | PaySettledHybrid
+    : PayDenied | PaySettledHybrid
+  : PayResult;
+
 const NAMED_REFUSAL = /^[a-z0-9-]{1,64}$/;
 
 /**
@@ -200,18 +211,12 @@ export function challenge(req: SpendRequest): PayResult {
   return deny402(req, "payment-required");
 }
 
-export function unguardedSettle(
+export function unguardedSettle<K extends AdapterKeys>(
   input: PayInput,
-  keys: AdapterKeys & { receiptPqSigner: PqSigner },
+  keys: K,
   nowMs: number,
   ledger?: RailLedger,
-): PayDenied | PaySettledHybrid;
-export function unguardedSettle(
-  input: PayInput,
-  keys: AdapterKeys,
-  nowMs: number,
-  ledger?: RailLedger,
-): PayResult;
+): PayResultForKeys<K>;
 export function unguardedSettle(
   input: PayInput,
   keys: AdapterKeys,
@@ -276,20 +281,13 @@ export function bypassRailOnly(input: PayInput, nowMs: number, ledger: RailLedge
   return row;
 }
 
-export function gatedSettle(
+export function gatedSettle<K extends AdapterKeys>(
   engine: PolicyEngine | null,
   input: PayInput,
-  keys: AdapterKeys & { receiptPqSigner: PqSigner },
+  keys: K,
   nowMs: number,
   prevReceiptHash?: string | null,
-): PayDenied | PaySettledHybrid;
-export function gatedSettle(
-  engine: PolicyEngine | null,
-  input: PayInput,
-  keys: AdapterKeys,
-  nowMs: number,
-  prevReceiptHash?: string | null,
-): PayResult;
+): PayResultForKeys<K>;
 export function gatedSettle(
   engine: PolicyEngine | null,
   input: PayInput,
@@ -393,22 +391,14 @@ export function gatedSettle(
   return issue(input, keys, nowMs, `x402-${input.req.nonce}`, prevReceiptHash, engine, undefined);
 }
 
-export function gatedSettleWithLedger(
+export function gatedSettleWithLedger<K extends AdapterKeys>(
   engine: PolicyEngine | null,
   input: PayInput,
-  keys: AdapterKeys & { receiptPqSigner: PqSigner },
+  keys: K,
   nowMs: number,
   ledger: RailLedger,
   prevReceiptHash?: string | null,
-): PayDenied | PaySettledHybrid;
-export function gatedSettleWithLedger(
-  engine: PolicyEngine | null,
-  input: PayInput,
-  keys: AdapterKeys,
-  nowMs: number,
-  ledger: RailLedger,
-  prevReceiptHash?: string | null,
-): PayResult;
+): PayResultForKeys<K>;
 export function gatedSettleWithLedger(
   engine: PolicyEngine | null,
   input: PayInput,
