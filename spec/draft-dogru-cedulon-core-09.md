@@ -4570,14 +4570,16 @@ Coverage:
   redaction. Every requirement added in the posted series {{CEDULON-DT}} is covered by a
   red-then-green case written before the text. The -06 tree's
   re-submission path released a payment in doubt when the rail answered
-  "failed", contrary to `MUST-T12-4`. This revision's tree keeps that
-  payment indeterminate until verified extract evidence resolves it, or a
-  later idempotent retry answers "settled" and records the receipt. Under
-  the MCP session's hybrid profile, a "settled" answer is first journaled
-  as accepted, the payment stays reserved, and the receipt is recorded
-  once the hybrid signing and the state write after it complete. Until
-  then it stays accepted rather than indeterminate, and a repeated
-  submission with the same details signs it without paying again. The
+  "failed", contrary to `MUST-T12-4`. This revision's tree does not
+  release that payment: it stays indeterminate until verified extract
+  evidence resolves it, or until a later idempotent retry answers
+  "settled". With classic receipts, that answer records the receipt.
+  Under the MCP session's hybrid profile, a "settled" answer is first
+  journaled as accepted, with the payment still reserved, and the hybrid
+  receipt is recorded once its signing and the state write after it
+  complete; until then a repeated submission with the same details signs
+  it without paying again. If the accepted entry cannot be saved, the
+  payment stays as it was before the answer. The
   reversal branch is still specified and not executed.
   `MUST-T6-7` and `MUST-T10-21` are the requirement identifiers this
   document adds beyond that series. The rule for the two optional
