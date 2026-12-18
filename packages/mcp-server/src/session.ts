@@ -326,6 +326,8 @@ export class CedulonSession {
   /** Fingerprint of the state file as this session last saw it. */
   private lastSeenState: string | null = null;
   private lockDepth = 0;
+  /** Armed by `failNextStateWrite`. Zero unless a test asked the next write to fail. */
+  private pendingStateWriteFaults = 0;
   /** Set before load so a classic file and a hybrid file are told apart. */
   private hybridMode: "off" | "on" = "off";
   private hybrid: InstalledHybrid | null = null;
@@ -642,6 +644,19 @@ export class CedulonSession {
     }
     const now = new Set(this.receipts.map((r) => r.claims.nonce));
     return { dropped: held.filter((nonce) => !now.has(nonce)) };
+  }
+
+  /**
+   * Test-only. The next state write throws before the file changes. Making the
+   * directory unreadable is not that fault: the lock is removed after the
+   * write, and a non-root process on Linux or macOS cannot remove a lock from
+   * a directory it cannot write, so that EACCES replaces the state-io the
+   * caller was owed. This throw is the same JavaScript exception on Windows,
+   * Linux and macOS, and the directory stays one the owner can write, so the
+   * lock cleanup still runs.
+   */
+  failNextStateWrite(): void {
+    this.pendingStateWriteFaults += 1;
   }
 
   private snapshot() {
@@ -1206,8 +1221,8 @@ export class CedulonSession {
         return { ok: false, reason: "rail-failed" };
       }
       if (this.hybrid !== null) {
-        this.appendJournal({ ...row, phase: "accepted", atMs: nowMs });
-        this.save();
+        const refused = this.recordAccepted(row, nowMs);
+        if (refused) return refused;
         return this.persistHybridSettled(args, nowMs, nowMs);
       }
       const receipt = this.persistCutSettled(args, nowMs, nowMs);
@@ -1297,8 +1312,8 @@ export class CedulonSession {
       return { ok: false, reason: "rail-failed-unverified" };
     }
     if (this.hybrid !== null) {
-      this.appendJournal({ ...row, phase: "accepted", atMs: nowMs });
-      this.save();
+      const refused = this.recordAccepted(row, nowMs);
+      if (refused) return refused;
     }
     return this.recordExternalSettled(row, nowMs, nowMs);
   }
@@ -1423,6 +1438,31 @@ export class CedulonSession {
     this.commitSettledCut(cut, signed, args, nowMs, receiptTimestampMs);
     this.save();
     return cut.classic;
+  }
+
+  /**
+   * The accepted row is durable only when this save completes. The snapshot
+   * is taken before the append, so a failure puts memory back to what the
+   * file holds (still submitted) and the caller hears state-io. A symlink is
+   * restored and still thrown. Any other failure is state-io; the reason is
+   * not taken from the error text.
+   */
+  private recordAccepted(
+    row: { nonce: string; amount: string; currency: string; payee: string },
+    nowMs: number,
+  ): { ok: false; reason: "state-io" } | null {
+    const undo = this.snapshot();
+    try {
+      this.appendJournal({ ...row, phase: "accepted", atMs: nowMs });
+      this.save();
+      return null;
+    } catch (err) {
+      this.restore(undo);
+      if ((err as Error)?.message === "cedulon-state-symlink") {
+        throw err;
+      }
+      return { ok: false, reason: "state-io" };
+    }
   }
 
   /**
@@ -1830,6 +1870,13 @@ export class CedulonSession {
   private writeState(dir: string, payload: Persisted): void {
     if (!this.statePath) {
       return;
+    }
+    if (this.pendingStateWriteFaults > 0) {
+      this.pendingStateWriteFaults -= 1;
+      // Before the temp file exists, so a caught fault leaves the previous
+      // file byte for byte. The message is not a refusal name: the catch that
+      // owns the write decides state-io, and a symlink still throws its own.
+      throw new Error("cedulon-state-write-failed");
     }
     const tmp = join(dir, `.${basename(this.statePath)}.${process.pid}.tmp`);
     writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { mode: 0o600 });

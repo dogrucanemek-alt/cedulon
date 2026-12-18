@@ -5,9 +5,9 @@
  */
 import { strict as assert } from "node:assert";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -1095,8 +1095,7 @@ describe("fix round 2", () => {
     const path = join(dir, "state.json");
     const nonce = "state-write-retry01";
     try {
-      const sealing = sealAfterSign(pq.signer, path);
-      const session = hybridSession(sealing, pq.publicKeyPem, sealing, pq.publicKeyPem, path);
+      const session = sessionThatFailsTheWriteAfterSign(pq, path);
       leaveIndeterminate(session, nonce);
       const rail = new MockExternalRail("settled", { idempotentSubmit: true });
       const failed = session.retryIndeterminate(nonce, rail, NOW + 1);
@@ -1107,7 +1106,7 @@ describe("fix round 2", () => {
       assert.equal(foldedPhase(session, nonce), "accepted");
       assert.equal(session.receipts.length, 0);
       assertMemoryMatchesStateFile(session, path);
-      unsealState(path);
+      assert.equal(existsSync(`${path}.lock`), false);
       const fresh = hybridSession(pq.signer, pq.publicKeyPem, pq.signer, pq.publicKeyPem, path);
       const unpaid = railThatMustNotBeCalled();
       const again = fresh.submitExternal(spendArgs(nonce), unpaid, NOW + 2);
@@ -1116,7 +1115,6 @@ describe("fix round 2", () => {
       assert.equal(fresh.receipts.length, 1);
       assert.equal(isEnvelope(hybridReceipts(fresh)[0]), true);
     } finally {
-      unsealState(path);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -1128,8 +1126,7 @@ describe("fix round 2", () => {
     const path = join(dir, "state.json");
     const nonce = "state-write-first01";
     try {
-      const sealing = sealAfterSign(pq.signer, path);
-      const session = hybridSession(sealing, pq.publicKeyPem, sealing, pq.publicKeyPem, path);
+      const session = sessionThatFailsTheWriteAfterSign(pq, path);
       const rail = new MockExternalRail("settled");
       const failed = session.submitExternal(spendArgs(nonce), rail, NOW);
       assert.equal(failed.ok, false);
@@ -1140,7 +1137,7 @@ describe("fix round 2", () => {
       assert.equal(session.receipts.length, 0);
       assert.equal(session.ledger.extract().length, 0);
       assertMemoryMatchesStateFile(session, path);
-      unsealState(path);
+      assert.equal(existsSync(`${path}.lock`), false);
       const fresh = hybridSession(pq.signer, pq.publicKeyPem, pq.signer, pq.publicKeyPem, path);
       const unpaid = railThatMustNotBeCalled();
       const again = fresh.submitExternal(spendArgs(nonce), unpaid, NOW + 2);
@@ -1149,7 +1146,6 @@ describe("fix round 2", () => {
       assert.equal(fresh.receipts.length, 1);
       assert.equal(isEnvelope(hybridReceipts(fresh)[0]), true);
     } finally {
-      unsealState(path);
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -1159,15 +1155,7 @@ describe("fix round 2", () => {
     const nonce = "state-write-resolv1";
     const opened = crashToIndeterminate(nonce);
     try {
-      const sealing = sealAfterSign(opened.pq.signer, opened.path);
-      const session = hybridSession(
-        sealing,
-        opened.pq.publicKeyPem,
-        sealing,
-        opened.pq.publicKeyPem,
-        opened.path,
-        opened.rail,
-      );
+      const session = sessionThatFailsTheWriteAfterSign(opened.pq, opened.path, opened.rail);
       assert.equal(foldedPhase(session, nonce), "indeterminate");
       const failed = session.resolveIndeterminate(
         nonce,
@@ -1181,7 +1169,7 @@ describe("fix round 2", () => {
       assert.equal(session.receipts.length, 0);
       assert.equal(session.ledger.extract().length, 0);
       assertMemoryMatchesStateFile(session, opened.path);
-      unsealState(opened.path);
+      assert.equal(existsSync(`${opened.path}.lock`), false);
       const fresh = hybridSession(
         opened.pq.signer,
         opened.pq.publicKeyPem,
@@ -1202,7 +1190,6 @@ describe("fix round 2", () => {
       assert.equal(fresh.receipts.length, 1);
       assert.equal(isEnvelope(hybridReceipts(fresh)[0]), true);
     } finally {
-      unsealState(opened.path);
       rmSync(opened.dir, { recursive: true, force: true });
     }
   });
@@ -1285,6 +1272,121 @@ describe("fix round 2", () => {
       assert.equal(failed.reason, "pq-signer-failed");
       assert.equal(foldedPhase(session, nonce), "indeterminate");
       assert.equal(session.receipts.length, 0);
+    } finally {
+      rmSync(opened.dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("fix round 3", () => {
+  it("a first external payment whose rail settles and whose accepted state write fails reports state-io, and a fresh session reaches the receipt with one rail call", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openAcceptedWrite("first", "accepted-write-first1");
+    try {
+      assert.equal(opened.rail.idempotentSubmit, false);
+      const failed = callAcceptedWrite(opened);
+      assert.equal(failed.ok, false);
+      if (failed.ok) return;
+      assert.equal(failed.reason, "state-io");
+      assert.equal(opened.rail.submitCalls, 1);
+      assert.equal(opened.session.receipts.length, 0);
+      assert.equal(opened.session.ledger.extract().length, 0);
+      assertMemoryMatchesStateFile(opened.session, opened.path);
+      assert.equal(foldedPhase(opened.session, opened.nonce), "submitted");
+      assert.equal(existsSync(`${opened.path}.lock`), false);
+      const fresh = hybridSession(
+        opened.pq.signer,
+        opened.pq.publicKeyPem,
+        opened.pq.signer,
+        opened.pq.publicKeyPem,
+        opened.path,
+        opened.evidence.policy,
+      );
+      assert.equal(foldedPhase(fresh, opened.nonce), "indeterminate");
+      const resolved = fresh.resolveIndeterminate(
+        opened.nonce,
+        { extract: opened.evidence.extract, railKeyPem: opened.evidence.railPublic },
+        NOW + 2,
+      );
+      assert.equal(resolved.ok, true, resolved.ok ? "" : resolved.reason);
+      if (!resolved.ok || !("receipt" in resolved)) return;
+      assert.equal(opened.rail.submitCalls, 1);
+      assert.equal(fresh.receipts.length, 1);
+      assert.equal(isEnvelope(hybridReceipts(fresh)[0]), true);
+    } finally {
+      rmSync(opened.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a settled hybrid retry whose rail settles and whose accepted state write fails reports state-io, and a fresh session reaches the receipt with one rail call", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openAcceptedWrite("retry", "accepted-write-retry1");
+    try {
+      assert.equal(opened.rail.idempotentSubmit, true);
+      const failed = callAcceptedWrite(opened);
+      assert.equal(failed.ok, false);
+      if (failed.ok) return;
+      assert.equal(failed.reason, "state-io");
+      assert.equal(opened.rail.submitCalls, 1);
+      assert.equal(opened.session.receipts.length, 0);
+      assert.equal(opened.session.ledger.extract().length, 0);
+      assertMemoryMatchesStateFile(opened.session, opened.path);
+      assert.equal(foldedPhase(opened.session, opened.nonce), "submitted");
+      assert.equal(existsSync(`${opened.path}.lock`), false);
+      const fresh = hybridSession(
+        opened.pq.signer,
+        opened.pq.publicKeyPem,
+        opened.pq.signer,
+        opened.pq.publicKeyPem,
+        opened.path,
+        opened.evidence.policy,
+      );
+      assert.equal(foldedPhase(fresh, opened.nonce), "indeterminate");
+      const resolved = fresh.resolveIndeterminate(
+        opened.nonce,
+        { extract: opened.evidence.extract, railKeyPem: opened.evidence.railPublic },
+        NOW + 2,
+      );
+      assert.equal(resolved.ok, true, resolved.ok ? "" : resolved.reason);
+      if (!resolved.ok || !("receipt" in resolved)) return;
+      assert.equal(opened.rail.submitCalls, 1);
+      assert.equal(fresh.receipts.length, 1);
+      assert.equal(isEnvelope(hybridReceipts(fresh)[0]), true);
+    } finally {
+      rmSync(opened.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a non-idempotent rail is read once and refused after an accepted write failed, and it does not submit", () => {
+    if (!requirePositiveRuntime()) return;
+    const opened = openAcceptedWrite("first", "accepted-write-nonidem1");
+    try {
+      const failed = callAcceptedWrite(opened);
+      assert.equal(failed.ok, false);
+      if (failed.ok) return;
+      assert.equal(failed.reason, "state-io");
+      assertMemoryMatchesStateFile(opened.session, opened.path);
+      const fresh = hybridSession(
+        opened.pq.signer,
+        opened.pq.publicKeyPem,
+        opened.pq.signer,
+        opened.pq.publicKeyPem,
+        opened.path,
+        opened.evidence.policy,
+      );
+      assert.equal(foldedPhase(fresh, opened.nonce), "indeterminate");
+      const submittedBefore = phases(fresh, opened.nonce).filter((phase) => phase === "submitted").length;
+      const refusedRail = nonIdempotentRail();
+      const again = fresh.retryIndeterminate(opened.nonce, refusedRail, NOW + 2);
+      assert.equal(again.ok, false);
+      if (again.ok) return;
+      assert.equal(again.reason, "rail-not-idempotent");
+      assert.equal(refusedRail.reads, 1);
+      assert.equal(refusedRail.submitCalls, 0);
+      assert.equal(opened.rail.submitCalls, 1);
+      assert.equal(fresh.receipts.length, 0);
+      assert.equal(foldedPhase(fresh, opened.nonce), "indeterminate");
+      assert.equal(phases(fresh, opened.nonce).filter((phase) => phase === "submitted").length, submittedBefore);
     } finally {
       rmSync(opened.dir, { recursive: true, force: true });
     }
@@ -1458,31 +1560,138 @@ function phases(session: CedulonSession, nonce: string): string[] {
   return session.journal.filter((row) => row.nonce === nonce).map((row) => row.phase);
 }
 
-function sealState(statePath: string): void {
-  if (process.platform === "win32") chmodSync(statePath, 0o444);
-  else chmodSync(dirname(statePath), 0o500);
-}
-
-function unsealState(statePath: string): void {
-  try {
-    if (process.platform === "win32") chmodSync(statePath, 0o666);
-    else chmodSync(dirname(statePath), 0o700);
-  } catch {
-    // Setup can fail before the file or directory exists.
-  }
-}
-
-/** Signs for real, then makes the state file unwritable so the final save fails. */
-function sealAfterSign(inner: cose.PqSigner, statePath: string): cose.PqSigner {
+/**
+ * Signs for real, then asks the session to fail its next state write. One
+ * wrapper used as both the receipt signer and the checkpoint signer arms the
+ * fault once: the receipt sign and the checkpoint sign are one cut.
+ */
+function armStateWriteFaultAfterSign(inner: cose.PqSigner, arm: () => void): cose.PqSigner {
+  let armed = false;
   return {
     alg: -50,
     publicKeyPem: inner.publicKeyPem,
     sign(bytes) {
       const signed = inner.sign(bytes);
-      sealState(statePath);
+      if (!armed) {
+        armed = true;
+        arm();
+      }
       return signed;
     },
   };
+}
+
+function sessionThatFailsTheWriteAfterSign(
+  pq: { signer: cose.PqSigner; publicKeyPem: string },
+  statePath: string,
+  rail?: cose.HybridPolicy,
+): CedulonSession {
+  const box: { session: CedulonSession | null } = { session: null };
+  const sealing = armStateWriteFaultAfterSign(pq.signer, () => {
+    const current = box.session;
+    assert.ok(current);
+    current.failNextStateWrite();
+  });
+  const session =
+    rail === undefined
+      ? hybridSession(sealing, pq.publicKeyPem, sealing, pq.publicKeyPem, statePath)
+      : hybridSession(sealing, pq.publicKeyPem, sealing, pq.publicKeyPem, statePath, rail);
+  box.session = session;
+  return session;
+}
+
+function railSettlesThenFailsAcceptedWrite(session: CedulonSession, idempotentSubmit: boolean): {
+  idempotentSubmit: boolean;
+  submitCalls: number;
+  submit(): "settled";
+} {
+  return {
+    idempotentSubmit,
+    submitCalls: 0,
+    submit() {
+      this.submitCalls += 1;
+      session.failNextStateWrite();
+      return "settled";
+    },
+  };
+}
+
+function nonIdempotentRail(): {
+  idempotentSubmit: boolean;
+  reads: number;
+  submitCalls: number;
+  submit(): "settled";
+} {
+  return {
+    reads: 0,
+    submitCalls: 0,
+    get idempotentSubmit() {
+      this.reads += 1;
+      return false;
+    },
+    submit() {
+      this.submitCalls += 1;
+      return "settled";
+    },
+  };
+}
+
+function railEvidence(nonce: string): {
+  policy: cose.HybridPolicy;
+  extract: HybridRailExtract;
+  railPublic: string;
+} {
+  const railEd = cose.fixtureEd25519Pems();
+  const railPq = pqSigner();
+  const policy = builtPolicy(railEd.publicKeyPem, railPq.publicKeyPem, railPq.publicKeyPem, "rail-pin");
+  const body: RailExtractBody = {
+    accountId: "probe-account",
+    railId: "probe-rail",
+    windowStartMs: NOW,
+    windowEndMs: NOW + 10,
+    settlements: [{ ref: `x402-${nonce}`, amount: "1", currency: "USD", timestampMs: NOW }],
+  };
+  return {
+    policy,
+    extract: signHybridRailExtract(body, railEd.privateKeyPem, railEd.publicKeyPem, railPq.signer),
+    railPublic: railEd.publicKeyPem,
+  };
+}
+
+function openAcceptedWrite(kind: "first" | "retry", nonce: string): {
+  kind: "first" | "retry";
+  dir: string;
+  path: string;
+  nonce: string;
+  pq: ReturnType<typeof pqSigner>;
+  evidence: ReturnType<typeof railEvidence>;
+  session: CedulonSession;
+  rail: ReturnType<typeof railSettlesThenFailsAcceptedWrite>;
+} {
+  const dir = mkdtempSync(join(tmpdir(), "cedulon-accepted-write-"));
+  const path = join(dir, "state.json");
+  const pq = pqSigner();
+  const evidence = railEvidence(nonce);
+  const session = hybridSession(pq.signer, pq.publicKeyPem, pq.signer, pq.publicKeyPem, path, evidence.policy);
+  const rail = railSettlesThenFailsAcceptedWrite(session, kind === "retry");
+  if (kind === "retry") {
+    const opened = session.submitExternal(spendArgs(nonce), railDown(), NOW);
+    assert.equal(opened.ok, false);
+    if (!opened.ok) assert.equal(opened.reason, "state-io");
+    assert.equal(foldedPhase(session, nonce), "indeterminate");
+  }
+  return { kind, dir, path, nonce, pq, evidence, session, rail };
+}
+
+function callAcceptedWrite(opened: ReturnType<typeof openAcceptedWrite>): ReturnType<CedulonSession["submitExternal"]> {
+  try {
+    if (opened.kind === "retry") {
+      return opened.session.retryIndeterminate(opened.nonce, opened.rail, NOW + 1);
+    }
+    return opened.session.submitExternal(spendArgs(opened.nonce), opened.rail, NOW);
+  } catch (err) {
+    assert.fail(`accepted write threw ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 function railThatMustNotBeCalled(): {
