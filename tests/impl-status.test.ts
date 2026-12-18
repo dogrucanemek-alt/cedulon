@@ -49,11 +49,60 @@ const nestedJUnit =
   "</testsuite>" +
   "</testsuites>";
 
+/**
+ * The changes section repeats the local count. Returns why it disagrees with
+ * the Implementation Status sentence, or null when both name the same cases
+ * and skips. A changes section that no longer repeats the count is reported,
+ * so the test is retired on purpose and not passed by accident.
+ */
+function changesCountMismatch(text: string): string | null {
+  // Only this revision's changes section: from the first "# Changes since"
+  // heading to the next one. Older sections keep the counts of their day.
+  const start = text.search(/^# Changes since /m);
+  if (start < 0) return "the draft has no changes section";
+  const after = text.slice(start + 1);
+  const next = after.search(/^# Changes since /m);
+  const section = next < 0 ? after : after.slice(0, next);
+  const flat = section.replace(/\s+/g, " ");
+  const changes = /The local Windows measurement in Implementation Status is (\d+) cases, (\d+) skipped/.exec(flat);
+  if (!changes) return "the changes section no longer repeats the local count";
+  const claim = claimedCount(text);
+  if (Number(changes[1]) !== claim.total || Number(changes[2]) !== claim.skipped) {
+    return `changes section says ${changes[1]} cases, ${changes[2]} skipped; Implementation Status says ${claim.total}, ${claim.skipped}`;
+  }
+  return null;
+}
+
 describe("the Implementation Status count answers to a run", () => {
   it("the sentence is still shaped the way the gate reads it", () => {
     const claim = claimedCount(spec);
     assert.equal(claim.passed, claim.total);
     assert.ok(claim.total > 0);
+  });
+
+  it("the changes section names the same local count as Implementation Status", () => {
+    assert.equal(changesCountMismatch(spec), null);
+  });
+
+  it("RED: a changes section left at the previous count is caught", () => {
+    const claim = claimedCount(spec);
+    const stale = spec.replace(
+      /The local Windows measurement in Implementation Status is \d+ cases/,
+      `The local Windows measurement in Implementation Status is ${claim.total - 54} cases`,
+    );
+    assert.match(changesCountMismatch(stale) ?? "", /changes section says \d+ cases/);
+  });
+
+  it("RED: only this revision's changes section is read, not an older one", () => {
+    const claim = claimedCount(spec);
+    const start = spec.search(/^# Changes since /m);
+    const head = spec.slice(0, start);
+    const rest = spec.slice(start).replace(
+      /The local Windows measurement in Implementation Status is \d+ cases/,
+      "The local Windows measurement in this revision is",
+    );
+    const message = changesCountMismatch(head + rest) ?? "";
+    assert.equal(message, "the changes section no longer repeats the local count", `${message} (Implementation Status ${claim.total})`);
   });
 
   // Bound to this revision's local sentence. The draft says a count of three
