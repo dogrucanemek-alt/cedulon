@@ -291,7 +291,7 @@ async function main() {
         signatureBytes: sig.length,
         coseSign1Bytes: coseSign1.length,
         coseSign1Sha256,
-        matchesFixture: set.alg === -65537,
+        fixtureStatus: set.alg === -65537 ? "matched" : "not_available",
         checks: {
           seedPrefixOk,
           deterministicRepeatIdentical,
