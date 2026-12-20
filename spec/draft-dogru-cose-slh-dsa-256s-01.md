@@ -238,8 +238,8 @@ The measurement of the -00 revision of this document signed with the
 keys of {{vectors}} in the hedged variant, so those keys were used with
 both signing variants, which Section 7.5 of
 {{I-D.ietf-cose-sphincs-plus}} advises against. The figures below
-replace those of -00. They were measured on the same virtual machine,
-with the same software versions, on 20 December 2026 (UTC).
+replace those of -00. They were measured with the same hardware and
+software configuration as those of -00, on 20 December 2026 (UTC).
 
 For each algorithm, a program signed the COSE Sig_structure of a
 COSE_Sign1 11 times and verified the first of those signatures 101
@@ -295,8 +295,8 @@ Signing:
 : Pure SLH-DSA with the empty context string, deterministic variant of
   {{FIPS205}}, so that signing again with the same key and payload
   gives the same signature. The external additional authenticated
-  data is empty. These keys are for testing only and are used with the
-  deterministic variant only.
+  data is empty. These keys are for testing only; in this
+  revision they are used with the deterministic variant only.
 
 ## SLH-DSA-SHA2-256s {#vector-sha2}
 
@@ -2382,8 +2382,8 @@ RFC Editor: please remove this section before publication.
   bytes of priv equal pub and the rejection of a key that fails a
   check ({{keys}}); the alg of a key identifying which of the two
   algorithms is used ({{keys}}); keys identified for HashSLH-DSA not
-  used with these algorithms ({{parameter-sets}}); the hedged variant
-  as the SHOULD and one variant per key pair ({{signing}}); the
+  used with these algorithms ({{parameter-sets}}); the recommendation
+  to use the hedged variant and one variant per key pair ({{signing}}); the
   randomness requirements at n = 32 ({{security}}).
 * The measurement uses SLH-DSA keys generated for the run, with hedged
   signing only, and replaces the figures of -00, which signed with the
