@@ -198,8 +198,8 @@ a COSE_Sign1 or COSE_Signature structure without further encoding
 with the same public key. As Section 7.5 of
 {{I-D.ietf-cose-sphincs-plus}} specifies, the hedged variant SHOULD be
 used, and a key pair SHOULD be used with only one of the two variants.
-The deterministic variant is for signatures that have to be
-reproducible, such as the test vectors of {{vectors}}.
+The deterministic variant is useful when signatures have to be
+reproducible, as for the test vectors of {{vectors}}.
 
 # Use Case: A Third Checkpoint Signature (Informative) {#use-case}
 
@@ -239,7 +239,7 @@ keys of {{vectors}} in the hedged variant, so those keys were used with
 both signing variants, which Section 7.5 of
 {{I-D.ietf-cose-sphincs-plus}} advises against. The figures below
 replace those of -00. They were measured on the same virtual machine,
-with the same software versions, on 21 December 2026.
+with the same software versions, on 20 December 2026 (UTC).
 
 For each algorithm, a program signed the COSE Sig_structure of a
 COSE_Sign1 11 times and verified the first of those signatures 101
