@@ -11,11 +11,18 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PREFIX = "draft-dogru-cedulon";
-const API = `https://datatracker.ietf.org/api/v1/doc/document/?name__startswith=${PREFIX}&format=json&limit=100`;
+const COSE_SLH_DSA_256S = "draft-dogru-cose-slh-dsa-256s";
+const API_CEDULON = `https://datatracker.ietf.org/api/v1/doc/document/?name__startswith=${PREFIX}&format=json&limit=100`;
+const API_COSE_SLH_DSA_256S = `https://datatracker.ietf.org/api/v1/doc/document/?name__startswith=${COSE_SLH_DSA_256S}&format=json&limit=100`;
 
-/** Ours: the base name itself, or a family whose name starts with it and a hyphen. */
+/**
+ * Ours: the `draft-dogru-cedulon` family (the base name, or a name that
+ * starts with it and a hyphen), and the single name
+ * `draft-dogru-cose-slh-dsa-256s`. A neighbour such as
+ * `draft-dogru-cose-slh-dsa-256sx` is not ours.
+ */
 export function isOurDraft(name: string): boolean {
-  return name === PREFIX || name.startsWith(`${PREFIX}-`);
+  return name === PREFIX || name.startsWith(`${PREFIX}-`) || name === COSE_SLH_DSA_256S;
 }
 
 export type ManifestEntry = { hash: string; file: string; draft: string; rev: number; kind: "txt" | "md" };
@@ -94,9 +101,9 @@ export function compare(posted: Map<string, number>, listed: Map<string, Map<num
   return problems;
 }
 
-async function fetchAll(): Promise<Array<{ name: unknown; rev: unknown }>> {
+async function fetchQuery(api: string): Promise<Array<{ name: unknown; rev: unknown }>> {
   const objects: Array<{ name: unknown; rev: unknown }> = [];
-  let url: string | null = API;
+  let url: string | null = api;
   let total: number | undefined;
   for (let page = 0; url !== null; page += 1) {
     if (page >= 20) throw new Error("datatracker answer has more pages than expected");
@@ -107,10 +114,16 @@ async function fetchAll(): Promise<Array<{ name: unknown; rev: unknown }>> {
     if (total === undefined) total = body.meta.total_count;
     else if (body.meta.total_count !== total) throw new Error("datatracker total changed between pages");
     objects.push(...body.objects);
-    url = body.meta.next ? new URL(body.meta.next, API).href : null;
+    url = body.meta.next ? new URL(body.meta.next, api).href : null;
   }
   if (objects.length !== total) throw new Error("datatracker list was cut short");
   return objects;
+}
+
+async function fetchAll(): Promise<Array<{ name: unknown; rev: unknown }>> {
+  const cedulon = await fetchQuery(API_CEDULON);
+  const cose = await fetchQuery(API_COSE_SLH_DSA_256S);
+  return [...cedulon, ...cose];
 }
 
 async function main(): Promise<void> {
