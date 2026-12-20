@@ -2373,7 +2373,7 @@ dd5465dda1522a92db58c06b6399fac8cc1ac92941a26ea662e637e34eca1d9a
 d0ce96da91653398dfbfc3deba18d3254fe0d23ae786520fb4cf604c2b526f5a
 ~~~
 
-# Changes Since -00
+# Changes from -00
 {:numbered="false"}
 
 RFC Editor: please remove this section before publication.
