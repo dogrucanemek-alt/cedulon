@@ -152,6 +152,35 @@ describe("crlf-guard", () => {
     assert.deepEqual(green, [], green.map((h) => `${h.file}:${h.count}`).join("\n"));
   });
 
+  it("RED then GREEN: a .cbor fixture with a CR byte and no NUL is accepted, while a text file with a CR is still refused", { timeout: WATCHDOG_MS }, async () => {
+    const cborA2 = readFileSync(
+      join(root, "tests", "rfc9942-receipt-position", "vectors", "A2_size_8", "receipt.cbor"),
+    );
+    const cborB1 = readFileSync(
+      join(root, "tests", "rfc9942-receipt-position", "vectors", "B1_equal_siblings_index_2_to_3", "receipt.cbor"),
+    );
+    assert.equal(cborA2.includes(0), false);
+    assert.equal(cborB1.includes(0), false);
+    assert.ok(countCarriageReturns(cborA2) > 0);
+    assert.ok(countCarriageReturns(cborB1) > 0);
+
+    const textWithCr = Buffer.from("line1\rline2\n", "utf8");
+    assert.ok(countCarriageReturns(textWithCr) > 0);
+
+    assert.equal(
+      isBinaryPath("tests/rfc9942-receipt-position/vectors/A2_size_8/receipt.cbor"),
+      true,
+    );
+    assert.equal(isBinaryPath("tests/.crlf-guard-text-cr.txt"), false);
+
+    const hits = await findCarriageReturns(root, [
+      { file: "tests/rfc9942-receipt-position/vectors/A2_size_8/receipt.cbor", bytes: cborA2 },
+      { file: "tests/rfc9942-receipt-position/vectors/B1_equal_siblings_index_2_to_3/receipt.cbor", bytes: cborB1 },
+      { file: "tests/.crlf-guard-text-cr.txt", bytes: textWithCr },
+    ]);
+    assert.deepEqual(hits, [{ file: "tests/.crlf-guard-text-cr.txt", count: 1 }]);
+  });
+
   it("reads spec/ and does not rewrite it", { timeout: WATCHDOG_MS }, async () => {
     const spec = (await trackedFiles(root)).filter((f) => f.startsWith("spec/"));
     assert.ok(spec.length > 0, "expected frozen drafts to be tracked");
