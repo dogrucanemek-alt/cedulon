@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compare, listedRevisions, parseManifest, postedRevisions } from "../scripts/posted-drafts-check.ts";
+import { compare, isOurDraft, listedRevisions, parseManifest, postedRevisions } from "../scripts/posted-drafts-check.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const spec = join(root, "spec");
@@ -140,5 +140,87 @@ describe("the datatracker comparison (no network)", () => {
     );
     assert.equal(bad.entries.length, 0);
     assert.equal(bad.errors.length, 3);
+  });
+
+  it("treats draft-dogru-cose-slh-dsa-256s as ours", () => {
+    assert.equal(isOurDraft("draft-dogru-cose-slh-dsa-256s"), true);
+  });
+
+  it("parses a list that holds the COSE SLH-DSA 256s -00 .txt and .md lines", () => {
+    const parsed = parseManifest(
+      [`${h}  draft-dogru-cose-slh-dsa-256s-00.txt`, `${h}  draft-dogru-cose-slh-dsa-256s-00.md`].join("\n"),
+    );
+    assert.deepEqual(parsed.errors, []);
+    assert.deepEqual(
+      parsed.entries.map((e) => e.file),
+      ["draft-dogru-cose-slh-dsa-256s-00.txt", "draft-dogru-cose-slh-dsa-256s-00.md"],
+    );
+  });
+
+  it("keeps draft-dogru-cose-slh-dsa-256s from a datatracker answer", () => {
+    const fromApi = postedRevisions([{ name: "draft-dogru-cose-slh-dsa-256s", rev: "00" }]);
+    assert.deepEqual([...fromApi.posted.entries()], [["draft-dogru-cose-slh-dsa-256s", 0]]);
+    assert.deepEqual(fromApi.errors, []);
+  });
+
+  it("names a posted COSE SLH-DSA 256s revision missing from the list", () => {
+    const parsed = parseManifest(sample);
+    assert.deepEqual(parsed.errors, []);
+    const revs = listedRevisions(parsed.entries);
+    assert.deepEqual(compare(new Map([["draft-dogru-cose-slh-dsa-256s", 0]]), revs), [
+      "draft-dogru-cose-slh-dsa-256s-00 is posted but not listed with its .txt and .md",
+      "draft-dogru-cedulon-alpha-00 is listed but the datatracker has no such revision",
+      "draft-dogru-cedulon-alpha-01 is listed but the datatracker has no such revision",
+    ]);
+  });
+
+  it("names a listed COSE SLH-DSA 256s revision the datatracker has not posted", () => {
+    const listed = listedRevisions([
+      { hash: h, file: "draft-dogru-cedulon-alpha-00.txt", draft: "draft-dogru-cedulon-alpha", rev: 0, kind: "txt" },
+      { hash: h, file: "draft-dogru-cedulon-alpha-00.md", draft: "draft-dogru-cedulon-alpha", rev: 0, kind: "md" },
+      { hash: h, file: "draft-dogru-cedulon-alpha-01.txt", draft: "draft-dogru-cedulon-alpha", rev: 1, kind: "txt" },
+      { hash: h, file: "draft-dogru-cedulon-alpha-01.md", draft: "draft-dogru-cedulon-alpha", rev: 1, kind: "md" },
+      { hash: h, file: "draft-dogru-cose-slh-dsa-256s-00.txt", draft: "draft-dogru-cose-slh-dsa-256s", rev: 0, kind: "txt" },
+      { hash: h, file: "draft-dogru-cose-slh-dsa-256s-00.md", draft: "draft-dogru-cose-slh-dsa-256s", rev: 0, kind: "md" },
+    ]);
+    assert.deepEqual(compare(new Map([["draft-dogru-cedulon-alpha", 1]]), listed), [
+      "draft-dogru-cose-slh-dsa-256s-00 is listed but the datatracker has no such revision",
+    ]);
+  });
+
+  it("refuses draft-dogru-cose-slh-dsa-256sx in the list", () => {
+    const bad = parseManifest(`${h}  draft-dogru-cose-slh-dsa-256sx-00.txt`);
+    assert.equal(bad.entries.length, 0);
+    assert.equal(bad.errors.length, 1);
+  });
+
+  it("refuses draft-dogru-cose-slh-dsa-256s-extra in the list", () => {
+    const bad = parseManifest(`${h}  draft-dogru-cose-slh-dsa-256s-extra-00.txt`);
+    assert.equal(bad.entries.length, 0);
+    assert.equal(bad.errors.length, 1);
+  });
+
+  it("refuses draft-dogru-cose in the list", () => {
+    const bad = parseManifest(`${h}  draft-dogru-cose-00.txt`);
+    assert.equal(bad.entries.length, 0);
+    assert.equal(bad.errors.length, 1);
+  });
+
+  it("filters draft-dogru-cose-slh-dsa-256sx from a datatracker answer", () => {
+    const fromApi = postedRevisions([{ name: "draft-dogru-cose-slh-dsa-256sx", rev: "00" }]);
+    assert.deepEqual([...fromApi.posted.keys()], []);
+    assert.deepEqual(fromApi.errors, []);
+  });
+
+  it("filters draft-dogru-cose-slh-dsa-256s-extra from a datatracker answer", () => {
+    const fromApi = postedRevisions([{ name: "draft-dogru-cose-slh-dsa-256s-extra", rev: "00" }]);
+    assert.deepEqual([...fromApi.posted.keys()], []);
+    assert.deepEqual(fromApi.errors, []);
+  });
+
+  it("filters draft-dogru-cose from a datatracker answer", () => {
+    const fromApi = postedRevisions([{ name: "draft-dogru-cose", rev: "00" }]);
+    assert.deepEqual([...fromApi.posted.keys()], []);
+    assert.deepEqual(fromApi.errors, []);
   });
 });
