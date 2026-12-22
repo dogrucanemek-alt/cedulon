@@ -33,6 +33,10 @@
 /interop/scitt/**/*.cose binary
 /interop/scitt/**/*.bin binary
 
+# RFC 9942 receipt-position vector bytes. Last match wins: cbor and bin stay binary after /tests/** text.
+/tests/rfc9942-receipt-position/**/*.cbor binary
+/tests/rfc9942-receipt-position/**/*.bin binary
+
 # Hybrid PQ vectors and the standard-library Go gate. Not a spec/ rule.
 /interop/pq/** text eol=lf
 /tools/** text eol=lf
