@@ -38,9 +38,10 @@ export type CrHit = {
   count: number;
 };
 
-// .cose: a COSE message is binary CBOR; a 0x0D inside a signature or a hash
-// is payload, not a line ending (interop/scitt vectors).
-const BINARY_EXT = /\.(png|pdf|bin|cose)$/i;
+// .cose and .cbor: binary CBOR (RFC 8949 / COSE); a 0x0D inside a signature,
+// hash, or encoded item is payload, not a line ending (interop/scitt and
+// tests/rfc9942-receipt-position vectors).
+const BINARY_EXT = /\.(png|pdf|bin|cose|cbor)$/i;
 
 export function isBinaryPath(file: string): boolean {
   const normalized = file.replace(/\\/g, "/");
