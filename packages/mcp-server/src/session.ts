@@ -65,7 +65,7 @@ import {
   type FoldedIntent,
   type JournalEntry,
 } from "./journal.ts";
-import { protectPrivatePem, unprotectPrivatePem } from "./dpapi.ts";
+import { protectPrivatePem, unprotectPrivatePem, unprotectPrivatePemDetailed } from "./dpapi.ts";
 
 export type { ExternalRail, ExternalSubmitRow, JournalEntry, JournalPhase, FoldedIntent } from "./journal.ts";
 export { foldJournal, MockExternalRail } from "./journal.ts";
@@ -1795,11 +1795,11 @@ export class CedulonSession {
     this.keys.receiptPublicPem = parsed.keys.receiptPublicPem;
     const blob = parsed.keys.receiptPrivateDpapi;
     if (typeof blob === "string" && blob.length > 0) {
-      const pem = unprotectPrivatePem(blob);
-      if (pem === null) {
-        throw new Error("cedulon-state-key-unreadable");
+      const result = unprotectPrivatePemDetailed(blob);
+      if (!result.ok) {
+        throw new Error(`cedulon-state-key-unreadable: ${result.reason}`);
       }
-      this.keys.receiptPrivatePem = pem;
+      this.keys.receiptPrivatePem = result.pem;
       this.sealedPrivate = blob;
       this.keyUnprotectOk = true;
     } else if (typeof parsed.keys.receiptPrivatePem === "string") {
@@ -1807,7 +1807,7 @@ export class CedulonSession {
       this.sealedPrivate = null;
       this.keyUnprotectOk = false;
     } else {
-      throw new Error("cedulon-state-key-unreadable");
+      throw new Error("cedulon-state-key-unreadable: missing-private-key");
     }
     if (this.hybridMode === "on") {
       this.loadHybridRecords(parsed);
