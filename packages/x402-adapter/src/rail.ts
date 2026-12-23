@@ -120,6 +120,10 @@ export type RailSettlement = {
   timestampMs: number;
   /** When present, compared to the receipt payee. Extra members stay free. */
   beneficiary?: string;
+  /** Authorizing address of an ERC-3009 settlement, `0x` plus 40 lowercase hex digits. */
+  authorizer?: string;
+  /** ERC-3009 nonce, `0x` plus 64 lowercase hex digits. */
+  authorizationNonce?: string;
 };
 
 export type RailExtractBody = {

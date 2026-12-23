@@ -1,4 +1,15 @@
 import type { RailExtractBody, RailSettlement } from "@cedulon/x402-adapter";
+import {
+  AUTHORIZATION_USED_TOPIC0,
+  authorizationReader,
+  blockReader,
+  exactAddress,
+  isSupportedUsdcLog,
+  joinRangeLogs,
+  type ReceiptMap,
+} from "./usdc-receipt.ts";
+
+export { AUTHORIZATION_USED_TOPIC0 };
 
 /** Circle USDC on Base Sepolia. Public contract address, not a credential. */
 export const BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
@@ -35,10 +46,19 @@ export type RpcLog = {
   transactionHash: string;
   blockNumber: string;
   logIndex: string;
+  blockHash?: string;
 };
 
 export type RpcBlock = {
   timestamp: string;
+  hash?: string;
+};
+
+export type RpcReceipt = {
+  transactionHash: string;
+  blockHash: string;
+  blockNumber: string;
+  logs: RpcLog[];
 };
 
 export type DecodeTransfer = {
@@ -107,34 +127,51 @@ export function logsToExtract(input: {
   decimals?: number;
   usdc?: string;
   railId?: string;
+  receipts?: ReceiptMap;
 }): RailExtractBody {
   assertBlockRange(input.fromBlock, input.toBlock);
-  const fromBoundary = lookupBlock(input.blocks, input.fromBlock);
+  const receipts = input.receipts;
+  const readBlock = receipts === undefined ? null : blockReader(input.blocks);
+  const boundary = readBlock ?? ((n: number | string) => lookupBlock(input.blocks, n));
+  const fromBoundary = boundary(input.fromBlock);
   if (!fromBoundary) {
     throw new Error(`missing-boundary-block ${input.fromBlock}`);
   }
-  const toBoundary = lookupBlock(input.blocks, input.toBlock);
+  const toBoundary = boundary(input.toBlock);
   if (!toBoundary) {
     throw new Error(`missing-boundary-block ${input.toBlock}`);
   }
   const currency = input.currency ?? "USDC";
   const settlements: RailSettlement[] = [];
+  const readAuthorization = receipts === undefined ? null : authorizationReader(receipts);
+  const contract = receipts === undefined ? null : knownContract(input.usdc ?? BASE_SEPOLIA_USDC);
   for (const log of input.logs) {
     const decoded = decodeTransferLog(log);
     if (!decoded || !involvesAccount(decoded, input.account)) {
       continue;
     }
-    const block = input.blocks[log.blockNumber] ?? input.blocks[log.blockNumber.toLowerCase()];
+    const block =
+      readBlock === null
+        ? (input.blocks[log.blockNumber] ?? input.blocks[log.blockNumber.toLowerCase()])
+        : readBlock(log.blockNumber);
     if (!block) {
       throw new Error(`missing-block ${log.blockNumber}`);
     }
     const timestampMs = Number(hexToBigInt(block.timestamp)) * 1000;
-    settlements.push({
+    const row: RailSettlement = {
       ref: settlementRef(decoded.txHash, decoded.logIndex),
       amount: decoded.amount,
       currency,
       timestampMs,
-    });
+    };
+    if (readAuthorization !== null && isSupportedUsdcLog(log, contract)) {
+      const pair = readAuthorization(log, block);
+      if (pair !== null) {
+        row.authorizer = pair.authorizer;
+        row.authorizationNonce = pair.authorizationNonce;
+      }
+    }
+    settlements.push(row);
   }
   return {
     accountId: normalizeAddress(input.account),
@@ -175,7 +212,8 @@ export async function fetchUsdcExtract(input: {
 }): Promise<RailExtractBody> {
   assertBlockRange(input.fromBlock, input.toBlock);
   const usdc = input.usdc ?? BASE_SEPOLIA_USDC;
-  const known = USDC_RAILS[normalizeAddress(usdc)];
+  const contract = knownContract(usdc);
+  const known = contract === null ? undefined : USDC_RAILS[contract];
   if (!known && !input.railId) {
     throw new Error("unknown-usdc-contract");
   }
@@ -195,21 +233,57 @@ export async function fetchUsdcExtract(input: {
     input.rpc("eth_getLogs", [{ ...range, topics: [TRANSFER_TOPIC0, accountTopic] }]),
     input.rpc("eth_getLogs", [{ ...range, topics: [TRANSFER_TOPIC0, null, accountTopic] }]),
   ]);
-  const logs = dedupeLogs([...(asLogs(outLogs)), ...(asLogs(inLogs))]);
+  const rangeLogs = [...asLogs(outLogs), ...asLogs(inLogs)];
+  const logs = known ? joinRangeLogs(asLogs(outLogs), asLogs(inLogs)) : dedupeLogs(rangeLogs);
   const fromHex = toHexBlock(input.fromBlock);
   const toHex = toHexBlock(input.toBlock);
   const blockNums = new Set<string>([fromHex, toHex, ...logs.map((l) => l.blockNumber)]);
   const blocks: Record<string, RpcBlock> = {};
+  const asked = new Set<string>();
   for (const num of blockNums) {
     const hex = toHexBlock(num);
+    if (known && asked.has(hex)) {
+      continue;
+    }
+    asked.add(hex);
     const block = (await input.rpc("eth_getBlockByNumber", [hex, false])) as RpcBlock | null;
     if (!block) {
       throw new Error(`missing-block ${hex}`);
     }
-    const stamp = { timestamp: block.timestamp };
+    const stamp: RpcBlock = known
+      ? { timestamp: block.timestamp, hash: block.hash }
+      : { timestamp: block.timestamp };
     blocks[num] = stamp;
     blocks[hex] = stamp;
     blocks[hex.toLowerCase()] = stamp;
+  }
+  if (!known) {
+    return logsToExtract({
+      logs,
+      blocks,
+      account: input.account,
+      fromBlock: input.fromBlock,
+      toBlock: input.toBlock,
+      usdc,
+      railId: input.railId,
+    });
+  }
+  const receipts: Record<string, RpcReceipt | null> = {};
+  const seenTx = new Set<string>();
+  for (const log of logs) {
+    const decoded = decodeTransferLog(log);
+    if (!decoded || !involvesAccount(decoded, input.account)) {
+      continue;
+    }
+    if (!isSupportedUsdcLog(log, contract)) {
+      continue;
+    }
+    const hash = decoded.txHash;
+    if (seenTx.has(hash)) {
+      continue;
+    }
+    seenTx.add(hash);
+    receipts[hash] = (await input.rpc("eth_getTransactionReceipt", [hash])) as RpcReceipt | null;
   }
   return logsToExtract({
     logs,
@@ -219,11 +293,24 @@ export async function fetchUsdcExtract(input: {
     toBlock: input.toBlock,
     usdc,
     railId: input.railId,
+    receipts,
   });
 }
 
 function toHexBlock(n: number | string): string {
   return `0x${BigInt(n).toString(16)}`;
+}
+
+/**
+ * The contract as the address map writes it, or null when the map does not hold
+ * it. An address that only cutting or padding turns into one of the map is refused.
+ */
+function knownContract(usdc: string): string | null {
+  const address = exactAddress(usdc);
+  if (address === null && USDC_RAILS[normalizeAddress(usdc)]) {
+    throw new Error("unknown-usdc-contract");
+  }
+  return address !== null && USDC_RAILS[address] ? address : null;
 }
 
 function lookupBlock(blocks: Record<string, RpcBlock>, n: number | string): RpcBlock | undefined {
