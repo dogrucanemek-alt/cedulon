@@ -311,11 +311,35 @@ export function joinRangeLogs(outLogs: RpcLog[], inLogs: RpcLog[]): RpcLog[] {
   return out;
 }
 
-/** `configuredUsdc` and `knownContracts` are `0x` and 40 lowercase hex digits. */
-export function isSupportedUsdcLog(
-  log: RpcLog,
-  configuredUsdc: string,
-  knownContracts: ReadonlySet<string>,
-): boolean {
-  return `0x${hexOctets(log.address, 20)}` === configuredUsdc && knownContracts.has(configuredUsdc);
+/** `0x` and 40 lowercase hex digits, or null. Only a missing `0x` is added, nothing is cut or padded. */
+export function exactAddress(value: string): string | null {
+  const octets = hexOctets(/^0x/i.test(value) ? value : `0x${value}`, 20);
+  return octets === null ? null : `0x${octets}`;
+}
+
+/** `contract` is an address of the map in the form `exactAddress` gives, or null. */
+export function isSupportedUsdcLog(log: RpcLog, contract: string | null): boolean {
+  return `0x${hexOctets(log.address, 20)}` === contract;
+}
+
+/** One time and one hash per block number, however the number is written in the keys. */
+export function blockReader(
+  blocks: Record<string, RpcBlock>,
+): (n: number | string) => RpcBlock | undefined {
+  const byNumber = new Map<number, RpcBlock>();
+  for (const [key, block] of Object.entries(blocks)) {
+    const n = parseIndex(key);
+    if (n === null) {
+      continue;
+    }
+    const first = byNumber.get(n) ?? block;
+    if (
+      !sameValue(first.hash, block.hash, (value) => hexOctets(value, null)) ||
+      !sameValue(first.timestamp, block.timestamp, parseIndex)
+    ) {
+      throw new Error(`conflicting-block ${n}`);
+    }
+    byNumber.set(n, first);
+  }
+  return (n) => byNumber.get(parseIndex(n) ?? -1);
 }

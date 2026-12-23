@@ -36,10 +36,12 @@ the members are left out.
 transaction that holds at least one kept `Transfer` from the configured
 address. Callers of the known contracts now receive an error, where they
 previously received an extract, when the node does not answer
-`eth_getTransactionReceipt`, leaves out block hashes, or gives two
-conflicting copies of one log. A contract that is not in the address map
-and is fetched with a caller-given `railId` keeps the previous path and
-does not request receipts.
+`eth_getTransactionReceipt` for such a transaction, leaves the block hash
+out of such a `Transfer`, its receipt or its block, or gives two conflicting
+copies of one log. They also receive one when the configured address is one
+of the map only after digits are cut or added. A contract that is not in
+the address map and is fetched with a caller-given `railId` keeps the
+previous path and does not request receipts.
 
 The two members identify an authorization only together with the chain
 and the contract. The record does not carry the chain or the contract.
@@ -49,7 +51,8 @@ receipt whose first logs were left out by the node cannot always be told
 from a complete one. A later reorganisation is not followed.
 
 `logsToExtract` writes the same two members when the caller passes
-`receipts`. With `receipts` left out, the extract and every error already
-named by that function stay as they were.
+`receipts`. It then reads `blocks` by number, and two entries for one number
+that differ in time or hash are an error. With `receipts` left out, the
+extract and every error already named by that function stay as they were.
 
 Repository: https://github.com/dogrucanemek-alt/cedulon

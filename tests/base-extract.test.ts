@@ -1527,7 +1527,7 @@ describe("letter case, index spelling and shuffled receipt logs", () => {
     const lower = transferLog32({
       from: ACCOUNT,
       to: ACCOUNT,
-      amount: 4n,
+      amount: 0xabcdn,
       tx: TX_A,
       block: 10,
       logIndex: 11,
@@ -1578,7 +1578,7 @@ describe("letter case, index spelling and shuffled receipt logs", () => {
     const xfer = transferLog32({
       from: OTHER,
       to: ACCOUNT,
-      amount: 4n,
+      amount: 0xabcdn,
       tx: TX_A,
       block: 10,
       logIndex: 5,
@@ -1598,15 +1598,23 @@ describe("letter case, index spelling and shuffled receipt logs", () => {
       address: flipCase(BASE_SEPOLIA_USDC),
       topics: auth.topics.map((t) => flipCase(t)),
     };
+    assert.notEqual(casedXfer.data, xfer.data);
     const plain = callLogsToExtract(
       pairedExtractInput({
         logs: [xfer],
         receipts: { [TX_A]: receiptOf(TX_A, [auth, xfer]) },
       }),
     );
-    const mixed = callLogsToExtract(
+    const turned = callLogsToExtract(
       pairedExtractInput({
         logs: [casedXfer],
+        receipts: { [TX_A]: receiptOf(TX_A, [auth, xfer]) },
+      }),
+    );
+    assert.equal(canonical(turned), canonical(plain));
+    const mixed = callLogsToExtract(
+      pairedExtractInput({
+        logs: [xfer],
         receipts: {
           [TX_A]: receiptOf(TX_A, [casedAuth, casedXfer], {
             transactionHash: flipCase(TX_A),
@@ -1682,6 +1690,93 @@ describe("letter case, index spelling and shuffled receipt logs", () => {
       }),
     );
     assert.equal(canonical(ordered), canonical(shuffled));
+  });
+});
+
+describe("one block, one hash", () => {
+  const twoPayments = (hashOfSecond: string) => {
+    const logs: ReceiptLog[] = [];
+    const receipts: Record<string, unknown> = {};
+    for (const [tx, blockNumber, blockHash] of [
+      [TX_A, "0x0a", BLOCK_HASH_A],
+      [TX_B, "10", hashOfSecond],
+    ] as const) {
+      const at = { tx, block: 10, blockHash };
+      const auth = authorizationUsedLog({ ...at, authorizer: OTHER, nonce: NONCE_A, logIndex: 4 });
+      const xfer = transferLog32({ ...at, from: OTHER, to: ACCOUNT, amount: 1n, logIndex: 5 });
+      logs.push({ ...xfer, blockNumber });
+      receipts[tx] = receiptOf(tx, [auth, xfer], { blockHash });
+    }
+    return { logs, receipts };
+  };
+  const answering = (hashes: string[], input: ReturnType<typeof twoPayments>) => {
+    let asked = 0;
+    const inner = fakeRpc({ ...input, blocks: { "0xa": { timestamp: "0x64" } } });
+    const rpc: RpcPost = async (method, params) => {
+      if (method !== "eth_getBlockByNumber") {
+        return inner(method, params);
+      }
+      const hash = hashes[Math.min(asked, hashes.length - 1)];
+      asked += 1;
+      return { timestamp: "0x64", hash };
+    };
+    return { rpc, asked: () => asked };
+  };
+  const range = { account: ACCOUNT, fromBlock: 10, toBlock: 10 };
+
+  it("asks once for a block whose number is written in two ways", async () => {
+    const node = answering([BLOCK_HASH_A], twoPayments(BLOCK_HASH_A));
+    const extract = await fetchUsdcExtract({ rpc: node.rpc, ...range });
+    assert.equal(extract.settlements.filter((row) => row.authorizationNonce).length, 2);
+    assert.equal(node.asked(), 1);
+  });
+
+  it("does not accept two hashes for one block number", async () => {
+    const node = answering([BLOCK_HASH_A, BLOCK_HASH_B], twoPayments(BLOCK_HASH_B));
+    await assert.rejects(() => fetchUsdcExtract({ rpc: node.rpc, ...range }), {
+      message: `receipt-log-mismatch ${TX_B}`,
+    });
+  });
+
+  it("finds a block by its number in a direct call and names a second reading of it", () => {
+    const input = { ...twoPayments(BLOCK_HASH_A), ...range };
+    const block = { timestamp: "0x64", hash: BLOCK_HASH_A };
+    for (const blocks of [{ "0xa": block }, { "0x0A": block, "10": { ...block, timestamp: "100" } }]) {
+      assert.equal(callLogsToExtract({ ...input, blocks }).settlements.length, 2);
+    }
+    for (const over of [{ hash: BLOCK_HASH_B }, { hash: undefined }, { timestamp: "0x65" }]) {
+      const blocks = { "0xa": block, "10": { ...block, ...over } };
+      assert.throws(() => callLogsToExtract({ ...input, blocks }), {
+        message: "conflicting-block 10",
+      });
+    }
+    const beside = { "0xa": block, note: { timestamp: "0x1" }, latest: { timestamp: "0x2" } };
+    assert.equal(callLogsToExtract({ ...input, blocks: beside }).settlements.length, 2);
+  });
+});
+
+describe("configured contract address", () => {
+  const cut = [`0x${"f".repeat(24)}${BASE_SEPOLIA_USDC.slice(2)}`, BASE_SEPOLIA_USDC.replace("0x0", "0x")];
+
+  it("refuses an address that only cutting or padding turns into a known one", async () => {
+    for (const usdc of cut) {
+      for (const railId of [undefined, "own-rail"]) {
+        const input = pairedExtractInput({ usdc, railId });
+        const refused = { message: "unknown-usdc-contract" };
+        assert.throws(() => callLogsToExtract(input), refused);
+        const rpc = fakeRpc({ logs: input.logs, blocks: input.blocks, receipts: input.receipts });
+        const range = { account: ACCOUNT, fromBlock: 10, toBlock: 10 };
+        await assert.rejects(() => fetchUsdcExtract({ rpc, ...range, usdc, railId }), refused);
+      }
+    }
+  });
+
+  it("is not read before the earlier errors when receipts are left out", () => {
+    const { receipts: _left, ...input } = pairedExtractInput();
+    const logs = [{ ...input.logs[0]!, blockNumber: "0xc" }];
+    assert.throws(() => callLogsToExtract({ ...input, logs, usdc: 17 }), {
+      message: "missing-block 0xc",
+    });
   });
 });
 
