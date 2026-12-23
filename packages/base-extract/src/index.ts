@@ -1,4 +1,13 @@
 import type { RailExtractBody, RailSettlement } from "@cedulon/x402-adapter";
+import {
+  AUTHORIZATION_USED_TOPIC0,
+  authorizationReader,
+  isSupportedUsdcLog,
+  joinRangeLogs,
+  type ReceiptMap,
+} from "./usdc-receipt.ts";
+
+export { AUTHORIZATION_USED_TOPIC0 };
 
 /** Circle USDC on Base Sepolia. Public contract address, not a credential. */
 export const BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
@@ -35,10 +44,19 @@ export type RpcLog = {
   transactionHash: string;
   blockNumber: string;
   logIndex: string;
+  blockHash?: string;
 };
 
 export type RpcBlock = {
   timestamp: string;
+  hash?: string;
+};
+
+export type RpcReceipt = {
+  transactionHash: string;
+  blockHash: string;
+  blockNumber: string;
+  logs: RpcLog[];
 };
 
 export type DecodeTransfer = {
@@ -107,6 +125,7 @@ export function logsToExtract(input: {
   decimals?: number;
   usdc?: string;
   railId?: string;
+  receipts?: ReceiptMap;
 }): RailExtractBody {
   assertBlockRange(input.fromBlock, input.toBlock);
   const fromBoundary = lookupBlock(input.blocks, input.fromBlock);
@@ -119,6 +138,10 @@ export function logsToExtract(input: {
   }
   const currency = input.currency ?? "USDC";
   const settlements: RailSettlement[] = [];
+  const receipts = input.receipts;
+  const readAuthorization = receipts === undefined ? null : authorizationReader(receipts);
+  const configuredUsdc = normalizeAddress(input.usdc ?? BASE_SEPOLIA_USDC);
+  const knownContracts = new Set(Object.keys(USDC_RAILS));
   for (const log of input.logs) {
     const decoded = decodeTransferLog(log);
     if (!decoded || !involvesAccount(decoded, input.account)) {
@@ -129,12 +152,20 @@ export function logsToExtract(input: {
       throw new Error(`missing-block ${log.blockNumber}`);
     }
     const timestampMs = Number(hexToBigInt(block.timestamp)) * 1000;
-    settlements.push({
+    const row: RailSettlement = {
       ref: settlementRef(decoded.txHash, decoded.logIndex),
       amount: decoded.amount,
       currency,
       timestampMs,
-    });
+    };
+    if (readAuthorization !== null && isSupportedUsdcLog(log, configuredUsdc, knownContracts)) {
+      const pair = readAuthorization(log, block);
+      if (pair !== null) {
+        row.authorizer = pair.authorizer;
+        row.authorizationNonce = pair.authorizationNonce;
+      }
+    }
+    settlements.push(row);
   }
   return {
     accountId: normalizeAddress(input.account),
@@ -195,7 +226,8 @@ export async function fetchUsdcExtract(input: {
     input.rpc("eth_getLogs", [{ ...range, topics: [TRANSFER_TOPIC0, accountTopic] }]),
     input.rpc("eth_getLogs", [{ ...range, topics: [TRANSFER_TOPIC0, null, accountTopic] }]),
   ]);
-  const logs = dedupeLogs([...(asLogs(outLogs)), ...(asLogs(inLogs))]);
+  const rangeLogs = [...asLogs(outLogs), ...asLogs(inLogs)];
+  const logs = known ? joinRangeLogs(asLogs(outLogs), asLogs(inLogs)) : dedupeLogs(rangeLogs);
   const fromHex = toHexBlock(input.fromBlock);
   const toHex = toHexBlock(input.toBlock);
   const blockNums = new Set<string>([fromHex, toHex, ...logs.map((l) => l.blockNumber)]);
@@ -206,10 +238,41 @@ export async function fetchUsdcExtract(input: {
     if (!block) {
       throw new Error(`missing-block ${hex}`);
     }
-    const stamp = { timestamp: block.timestamp };
+    const stamp: RpcBlock = known
+      ? { timestamp: block.timestamp, hash: block.hash }
+      : { timestamp: block.timestamp };
     blocks[num] = stamp;
     blocks[hex] = stamp;
     blocks[hex.toLowerCase()] = stamp;
+  }
+  if (!known) {
+    return logsToExtract({
+      logs,
+      blocks,
+      account: input.account,
+      fromBlock: input.fromBlock,
+      toBlock: input.toBlock,
+      usdc,
+      railId: input.railId,
+    });
+  }
+  const receipts: Record<string, RpcReceipt | null> = {};
+  const seenTx = new Set<string>();
+  const knownContracts = new Set(Object.keys(USDC_RAILS));
+  for (const log of logs) {
+    const decoded = decodeTransferLog(log);
+    if (!decoded || !involvesAccount(decoded, input.account)) {
+      continue;
+    }
+    if (!isSupportedUsdcLog(log, normalizeAddress(usdc), knownContracts)) {
+      continue;
+    }
+    const hash = decoded.txHash;
+    if (seenTx.has(hash)) {
+      continue;
+    }
+    seenTx.add(hash);
+    receipts[hash] = (await input.rpc("eth_getTransactionReceipt", [hash])) as RpcReceipt | null;
   }
   return logsToExtract({
     logs,
@@ -219,6 +282,7 @@ export async function fetchUsdcExtract(input: {
     toBlock: input.toBlock,
     usdc,
     railId: input.railId,
+    receipts,
   });
 }
 
