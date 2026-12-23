@@ -16,9 +16,17 @@ useDefault = true
 # pq-hybrid-02 vectors: an AKP COSE key and an SPKI, both public. Their long
 # hex value matches the generic API key rule. They are allowed by path for the
 # same reason.
+#
+# The one value under regexes is the topic of the event
+# AuthorizationUsed(address,bytes32), the Keccak-256 of that text, which every
+# EIP-3009 token writes in its public logs. It is allowed by value, so the
+# files that hold it are still scanned.
 [allowlist]
-description = "published HPKE test vectors and public SLH-DSA pins"
+description = "published HPKE test vectors, public SLH-DSA pins and one public event topic"
 paths = [
   '''^tests/fixtures/hpke-pq-05-a6\.json$''',
   '''^interop/pq/v2/pins/[a-z]+-slh-(sha2|shake)\.json$''',
+]
+regexes = [
+  '''^0x98de503528ee59b575ef0c0a2576a82497bfc029a5685b209e9ec333479b10a5$''',
 ]
