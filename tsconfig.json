@@ -19,6 +19,7 @@
       "@cedulon/cose/canonical-local": ["packages/cose/src/canonical-local.ts"],
       "@cedulon/checkpoint/checkpoint-sha512": ["packages/checkpoint/src/checkpoint-sha512.ts"],
       "@cedulon/effect-extract/effect-sha512": ["packages/effect-extract/src/effect-sha512.ts"],
+      "@cedulon/audit/hybrid-audit-sha512": ["packages/audit/src/hybrid-audit-sha512.ts"],
       "@cedulon/*": ["packages/*/src/index.ts"]
     }
   },
