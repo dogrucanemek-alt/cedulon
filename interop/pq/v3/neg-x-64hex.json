@@ -1,0 +1,33 @@
+{
+  "expected": {
+    "shapeRefusal": "malformed-effect-hash",
+    "verdict": "refused"
+  },
+  "input": {
+    "caller": {
+      "signer": "extract"
+    },
+    "evidence": {
+      "extract": {
+        "body": {
+          "channelId": "verax.transition",
+          "deciderId": "fef26d0a175a6c292f1ad912a0c319287f7da4e039df4abbda77b35a8e6252e7",
+          "effects": [
+            {
+              "effectClass": "control",
+              "effectHash": "810b0c6ac4337f672e239b8924e9f50b0074c8eff1d10b7470a99f94d8a4d4d0",
+              "ref": "cedulon-pq-v3-t-ref",
+              "timestampMs": 1767225603000
+            }
+          ],
+          "windowEndMs": 1767225605000,
+          "windowStartMs": 1767225603000
+        },
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAu3G7gUHtcSIK47K2J9umLdCig/bDfJxKUMaNpTC6yc0=\n-----END PUBLIC KEY-----\n",
+        "signature": "VRI/Xzsu5J6GbiZI+FIhkSl0AqN53bwbQ54ooCr5dy/zsWIW4ovU6xnT4D3Rfn/saiAKt8o8d5Oxz2k/a5OrCQ=="
+      }
+    }
+  },
+  "record": "effect-extract-sha512",
+  "verify": "verifyEffectExtractSha512"
+}

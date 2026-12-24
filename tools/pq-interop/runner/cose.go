@@ -324,7 +324,7 @@ func contentTypeOf(record string) (string, bool) {
 		return ctyRecipientRetention, true
 	case "manifest":
 		return ctyManifest, true
-	case "decision-record":
+	case "decision-record", "decision-record-classic", "decision-record-sha512":
 		return ctyDecisionRecord, true
 	case "countersign":
 		return ctyCountersign, true
@@ -336,7 +336,7 @@ func contentTypeOf(record string) (string, bool) {
 		return ctyEffectExtract, true
 	case "blinded-holder":
 		return ctyBlindedReceipt, true
-	case "checkpoint-slh":
+	case "checkpoint-slh", "checkpoint-sha512":
 		return ctyCheckpoint, true
 	default:
 		return "", false

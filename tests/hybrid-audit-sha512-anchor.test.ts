@@ -1,7 +1,8 @@
 /**
  * The SHA-512 hybrid audit's coverage of classic anchor records, and the
- * `anchorCoverage` member of the internal report. The public `auditHybrid`
- * still refuses `identity`.
+ * `anchorCoverage` member of the report. Public `auditHybrid` with empty
+ * evidence under `identity` is `input` / `hybrid-evidence-empty`.
+ * `auditWindowsHybrid` still refuses `identity`.
  *
  * Cases that need step 6 or the member are red on the H5c first-half base.
  * The stored H5a reports, the public refusal, and a run that presents no
@@ -1363,11 +1364,12 @@ describe("SHA-512 anchor coverage: no member", () => {
     assert.deepEqual(whole(JSON.parse(child.stdout) as Report), refusedNoMember("pq-unsupported-runtime/runtime"));
   });
 
-  it("the public auditHybrid and auditWindowsHybrid still refuse identity", async () => {
+  it("the public auditHybrid refuses empty evidence under identity, and auditWindowsHybrid still refuses identity", async () => {
     if (!requirePositiveRuntime()) return;
     const f = await sha512Fixture();
     const hybrid = auditHybrid({ receipts: [], checkpoints: [] } as never, f.config, { identity: "sha512" } as never);
-    assert.deepEqual(whole(hybrid as Report), refusedNoMember("presented-object-malformed/records"));
+    assert.deepEqual(whole(hybrid as Report), refusedNoMember("presented-object-malformed/input"));
+    assert.equal(hybrid.findings[0]?.detail, "hybrid-evidence-empty");
     const windows = auditWindowsHybrid({ windows: [] } as never, f.config, { identity: "sha512" } as never);
     assert.equal(windows.ok, false);
     assert.deepEqual(codes(windows.findings), ["presented-object-malformed/records"]);

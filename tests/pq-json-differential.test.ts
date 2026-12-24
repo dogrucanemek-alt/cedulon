@@ -1764,7 +1764,7 @@ describe("v2 generation, with the Go tool", () => {
     assert.equal(readFileSync(join(dir, "SHA256SUMS"), "utf8"), want);
   });
 
-  it("generate takes -set v1 as the default set, and refuses an unknown -set, and -probe-ts with -set v2, as usage errors", (t) => {
+  it("generate takes -set v1 as the default set, and refuses an unknown -set, and -probe-ts with -set v2 or -set v3, as usage errors", (t) => {
     const tool = goTool(t);
     if (tool === null) return;
     const v1 = tempDir(t, "cedulon-v1-gen-");
@@ -1779,8 +1779,9 @@ describe("v2 generation, with the Go tool", () => {
     assert.deepEqual(readFileSync(join(probe, "set.ts")), readFileSync(join(probe, "default.ts")));
     const out = tempDir(t, "cedulon-v2-gen-");
     for (const args of [
-      ["generate", "-set", "v3", "-out", out],
+      ["generate", "-set", "no-such-set", "-out", out],
       ["generate", "-set", "v2", "-out", out, "-probe-ts", join(out, "probe.ts")],
+      ["generate", "-set", "v3", "-out", out, "-probe-ts", join(out, "probe.ts")],
     ]) {
       const ran = runGo(tool, args);
       assert.equal(ran.status, 2, `${args.join(" ")}: ${ran.stdout}`);

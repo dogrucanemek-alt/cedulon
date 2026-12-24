@@ -1,9 +1,10 @@
 /**
- * Compatibility of the public hybrid audit with the two new option names,
- * and of the package root with a consumer that does not set the internal
- * condition. These cases are green on the base by design: the public
- * `auditHybrid` still refuses `identity` and `anchorIssuer`, and inputs
- * without those names still give the stored equality reports.
+ * Compatibility of the public hybrid audit with the two option names
+ * `identity` and `anchorIssuer`, and of the package root with a consumer
+ * that does not set the internal condition. Empty evidence under those
+ * names is `input` / `hybrid-evidence-empty`. Inputs without those names
+ * still give the stored equality reports. `auditWindowsHybrid` still
+ * refuses both names.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -13,10 +14,10 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-import { audit, auditHybrid, auditWindowsHybrid, type AuditReport } from "@cedulon/audit";
+import { audit, auditHybrid, auditWindowsHybrid, DECISION_PROFILE, type AuditReport } from "@cedulon/audit";
 import { type HybridPolicyConfig } from "@cedulon/cose";
 import { h5aEqualityInputs, h5aEqualityReports, runH5aEqualityCase } from "./helpers/h5a-run-audit-equality.ts";
-import { makePair, pinOf } from "./helpers/hybrid-audit-sha512.ts";
+import { makePair, pinOf, sha512Fixture } from "./helpers/hybrid-audit-sha512.ts";
 import { issuerTrustReads } from "./helpers/issuer-trust-reads.ts";
 import { requirePositiveRuntime } from "./pq-fixtures.ts";
 
@@ -26,6 +27,12 @@ const REFUSAL = {
   code: "presented-object-malformed",
   id: "records",
   detail: "hybrid-policy-invalid",
+};
+
+const EMPTY = {
+  code: "presented-object-malformed",
+  id: "input",
+  detail: "hybrid-evidence-empty",
 };
 
 function hybridPolicy(): HybridPolicyConfig {
@@ -44,35 +51,93 @@ function findingOf(report: AuditReport): { code: string; id: string; detail: str
   return { code: finding.code, id: finding.id, detail: finding.detail };
 }
 
-describe("public auditHybrid still refuses identity and anchorIssuer", () => {
-  it("refuses identity sha512 as records / hybrid-policy-invalid", () => {
+describe("public auditHybrid with identity and anchorIssuer", () => {
+  it("empty evidence with identity sha512 is input / hybrid-evidence-empty", () => {
     if (!requirePositiveRuntime()) return;
     const report = auditHybrid(
       { receipts: [], checkpoints: [] } as never,
       hybridPolicy(),
       { identity: "sha512" } as never,
     );
-    assert.deepEqual(findingOf(report), REFUSAL);
+    assert.deepEqual(findingOf(report), EMPTY);
   });
 
-  it("refuses anchorIssuer as records / hybrid-policy-invalid", () => {
+  it("empty evidence with anchorIssuer is input / hybrid-evidence-empty", () => {
     if (!requirePositiveRuntime()) return;
     const report = auditHybrid(
       { receipts: [], checkpoints: [] } as never,
       hybridPolicy(),
       { anchorIssuer: { publicKeyPem: "pem" } } as never,
     );
-    assert.deepEqual(findingOf(report), REFUSAL);
+    assert.deepEqual(findingOf(report), EMPTY);
   });
 
-  it("refuses identity and anchorIssuer together as records / hybrid-policy-invalid", () => {
+  it("empty evidence with identity and anchorIssuer is input / hybrid-evidence-empty", () => {
     if (!requirePositiveRuntime()) return;
     const report = auditHybrid(
       { receipts: [], checkpoints: [] } as never,
       hybridPolicy(),
       { identity: "sha512", anchorIssuer: { publicKeyPem: "pem" } } as never,
     );
-    assert.deepEqual(findingOf(report), REFUSAL);
+    assert.deepEqual(findingOf(report), EMPTY);
+  });
+
+  // The fixture's record is attested on a SHA-512 run and has no effect row. The
+  // same input under today's options gives two `pq-suite-mismatch` findings.
+  function assertSha512Run(report: AuditReport): void {
+    assert.deepEqual(report.findings, [
+      {
+        code: "decision-without-effect",
+        id: "n-sha512--------",
+        detail: "decision nonce=n-sha512-------- ref=ref-1 has no effect row on the extract",
+      },
+    ]);
+    assert.equal(report.counts.receipts.attested, 1);
+    assert.equal(Object.hasOwn(report, "anchorCoverage"), false);
+  }
+
+  it("the same evidence without the option is today's run and attests nothing", async () => {
+    if (!requirePositiveRuntime()) return;
+    const f = await sha512Fixture();
+    const report = auditHybrid({ ...f.input(), profile: DECISION_PROFILE } as never, f.config, {});
+    assert.deepEqual(report.findings, [
+      { code: "pq-suite-mismatch", id: "receipts[0]", detail: "pair-value" },
+      { code: "pq-suite-mismatch", id: "checkpoints[0]", detail: "pair-value" },
+    ]);
+    assert.equal(report.counts.receipts.attested, 0);
+    assert.equal(Object.hasOwn(report, "anchorCoverage"), false);
+  });
+
+  it("identity sha512 with evidence that reaches the option check is accepted as that option", async () => {
+    if (!requirePositiveRuntime()) return;
+    const f = await sha512Fixture();
+    const input = { ...f.input(), profile: DECISION_PROFILE };
+    const report = auditHybrid(input as never, f.config, { identity: "sha512" } as never);
+    assertSha512Run(report);
+  });
+
+  it("anchorIssuer with evidence that reaches the option check is records.anchorIssuer", async () => {
+    if (!requirePositiveRuntime()) return;
+    const f = await sha512Fixture();
+    const input = { ...f.input(), profile: DECISION_PROFILE };
+    const report = auditHybrid(input as never, f.config, { anchorIssuer: { publicKeyPem: f.receipt.edPem } } as never);
+    assert.deepEqual(findingOf(report), {
+      code: "presented-object-malformed",
+      id: "records.anchorIssuer",
+      detail: "hybrid-policy-invalid",
+    });
+  });
+
+  it("identity and anchorIssuer with evidence that reaches the option check are accepted as those options", async () => {
+    if (!requirePositiveRuntime()) return;
+    const f = await sha512Fixture();
+    const input = { ...f.input(), profile: DECISION_PROFILE };
+    const report = auditHybrid(
+      input as never,
+      f.config,
+      { identity: "sha512", anchorIssuer: { publicKeyPem: f.receipt.edPem } } as never,
+    );
+    assertSha512Run(report);
   });
 
   it("auditWindowsHybrid refuses identity as records / hybrid-policy-invalid", () => {

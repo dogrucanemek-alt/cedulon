@@ -57,15 +57,34 @@ node --experimental-strip-types tools/pq-interop/v2-expected.ts interop/pq/v2
 GOTOOLCHAIN=local GOPROXY=off GOCACHE=build/go-cache GOMODCACHE=build/go-mod GOTMPDIR=build/go-tmp go run -C tools/pq-interop . checksum -dir ../../interop/pq/v2
 ```
 
+`generate -set v3` writes `interop/pq/v3/`: `pins/<signer>.json` for the four
+v3 signers (`classic`, `issuer`, `recovery`, `extract`), the 18 single-object
+SHA-512 profile vector files, the nine audit files, `PROVENANCE.md`, and
+`SHA256SUMS`. Every v3 key is derived from SHA-256 of a `cedulon-pq-v3` label;
+all signatures are deterministic Ed25519 and ML-DSA-87, so regenerating
+reproduces every byte. TypeScript runs all 27 vector files. The Go runner
+runs 16 of them: the single-object files except the two extract files.
+`-probe-ts` with `-set v3` is a usage error. `v3-expected.ts` writes each
+file's `expected` member from the TypeScript reference (refusing any
+mismatch with the table in `tests/pq-v3-vectors.ts`), and `checksum` runs last:
+
+```text
+GOTOOLCHAIN=local GOPROXY=off go run -C tools/pq-interop . generate -set v3 -out ../../interop/pq/v3
+node --experimental-strip-types tools/pq-interop/v3-expected.ts interop/pq/v3
+GOTOOLCHAIN=local GOPROXY=off go run -C tools/pq-interop . checksum -dir ../../interop/pq/v3
+```
+
 `checksum -dir` lists every file under the directory, at any depth, except
 the top-level `SHA256SUMS`, by relative path with `/` separators, sorted.
 
 `verify -record <record>` checks one v2 vector file of `erasure-record`,
 `disclosure-record`, `dispute-opening`, `recipient-retention`,
 `rail-extract`, `effect-extract`, `manifest`, `decision-record`, `inclusion`,
-`countersign`, `blinded-holder`, or `checkpoint-slh`. `-receipt` names the file and `-pins` the
-v2 `pins` directory; the signer names in the file's `caller` select the pin
-files. The checks are those of `verifyErasureRecord`,
+`countersign`, `blinded-holder`, or `checkpoint-slh`, or one v3 vector file
+of `decision-record-classic`, `decision-record-sha512`, or
+`checkpoint-sha512`. `-receipt` names the file and `-pins` the
+v2 or v3 `pins` directory; the signer names in the file's `caller` select the pin
+files. The v2 checks are those of `verifyErasureRecord`,
 `verifyDisclosureRecord`, `verifyHybridDisputeOpening`,
 `verifyHybridRecipientRetention`, `verifyHybridRailExtract`,
 `verifyHybridEffectExtract`, `verifyHybridManifest`,
@@ -78,11 +97,39 @@ their ML-DSA-87 half beside the classic one (`counterPqCoseHex`,
 with its pair digest over the anchored extract octets; the holder's ML-DSA-87
 key is read from claim -71101 of the credential the issuer's pair verified,
 never from `cnf`. The
-file's `expected` is not read. stdout is `{"verdict":"accepted"}` (exit 0) or
+file's `expected` is not read. For v2 records, stdout is `{"verdict":"accepted"}` (exit 0) or
 `{"code":"<code>","verdict":"refused"}` (exit 1); the Go detail of a refusal
-is on stderr. `-role checkpoint`, `-vector`, another record name, and a file
+is on stderr.
+
+The three v3 `-record` values check the SHA-512 profile single-object files:
+
+- `decision-record-classic`: `verifyDecisionRecord(record, issuerPem)` and
+  `decisionRecordHashSha512(record) === sha512` (boolean verdict: stdout
+  `{"verdict":"accepted"}` on exit 0 or `{"verdict":"refused"}` on exit 1).
+- `decision-record-sha512`: `verifyHybridDecisionRecordSha512` (`@cedulon/core/sha512`)
+  under the `receipt` pair role, with pair version 2 (`[2, [-19, -50], SHA-512(classic)]`)
+  and 128-hex hash claims.
+- `checkpoint-sha512`: `verifyHybridCheckpointSha512` (`@cedulon/checkpoint/sha512`)
+  under the `checkpoint` pair role (`-role receipt` exits 2), with pair version 2,
+  128-hex hash claims, and the optional `transition` claim (`-70113`).
+
+For `decision-record-sha512` and `checkpoint-sha512`, a refusal prints
+`{"code":"<code>","detail":"<detail>","verdict":"refused"}` on stdout (exit 1)
+and `pq-interop: <code>: <detail>` on stderr. The v3 effect-extract files
+(`x-t.json`, `neg-x-64hex.json`) are verified by TypeScript only and have no
+`-record` value. `verify -record` with `decision-record-classic`,
+`decision-record-sha512` or `checkpoint-sha512` exits 2 for an extract file.
+The default, `receipt`, exits 1 for it. The nine audit files are run by
+TypeScript only. One of them given to `verify` with otherwise valid arguments
+is a usage error (exit 2, nothing on stdout) that says the file is an audit
+file which the TypeScript reference runs. The file is known by its content,
+not by its name, on the default path, with `-vector`, and with a v3 `-record`
+value. `-record range-audit-sha512` and `-record range-audit-classic` are
+unknown kinds.
+
+`-role checkpoint` (for receipt-role records), `-vector`, another record name, and a file
 that is not a vector of the record, or whose pins cannot be read, exit 2 with
-nothing on stdout. `-record receipt`, the default, is the v1 verifier above.
+nothing on stdout.
 
 `verify -record checkpoint-slh` checks a hybrid checkpoint and its optional
 SLH-DSA signature the way `verifyHybridCheckpoint` does, under the

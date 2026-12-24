@@ -1,0 +1,32 @@
+{
+  "expected": {
+    "verdict": "accepted"
+  },
+  "input": {
+    "caller": {
+      "signer": "extract"
+    },
+    "evidence": {
+      "extract": {
+        "body": {
+          "channelId": "verax.transition",
+          "deciderId": "fef26d0a175a6c292f1ad912a0c319287f7da4e039df4abbda77b35a8e6252e7",
+          "effects": [
+            {
+              "effectClass": "control",
+              "effectHash": "810b0c6ac4337f672e239b8924e9f50b0074c8eff1d10b7470a99f94d8a4d4d0bc2d160cb34f082d7877512a09f552b779619ce617c06ef7c5feaaeda6543191",
+              "ref": "cedulon-pq-v3-t-ref",
+              "timestampMs": 1767225603000
+            }
+          ],
+          "windowEndMs": 1767225605000,
+          "windowStartMs": 1767225603000
+        },
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAu3G7gUHtcSIK47K2J9umLdCig/bDfJxKUMaNpTC6yc0=\n-----END PUBLIC KEY-----\n",
+        "signature": "xb0ySpBGNHVjIGm+xjtslhd0mlvZufC1aOI9RbJEmcJmcF5OaqMpp/3KjF+t46Nm3U4dJdhPiSagz4TBc/nUDw=="
+      }
+    }
+  },
+  "record": "effect-extract-sha512",
+  "verify": "verifyEffectExtractSha512"
+}

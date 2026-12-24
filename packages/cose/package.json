@@ -49,6 +49,10 @@
         "types": "./dist/canonical-local.d.ts",
         "import": "./dist/canonical-local.js"
       }
+    },
+    "./sha512": {
+      "types": "./dist/sha512.d.ts",
+      "import": "./dist/sha512.js"
     }
   },
   "files": [

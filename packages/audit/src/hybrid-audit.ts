@@ -28,6 +28,7 @@ import {
   type SignedCheckpoint,
 } from "@cedulon/checkpoint";
 import type { HybridDecisionRecord, SignedDecisionRecord } from "@cedulon/core";
+import type { HybridSha512AuditInput, HybridSha512RecordOptions } from "./hybrid-audit-sha512.ts";
 import { verifyHybridEffectExtract, type HybridEffectExtract } from "@cedulon/effect-extract";
 import { verifyHybridManifest, type HybridManifest, type SignedManifest } from "@cedulon/manifest";
 import {
@@ -310,10 +311,12 @@ function isBuiltPolicy(value: unknown): value is HybridPolicy {
  * member is taken from its own data descriptor: a getter is never called.
  * Refused as `records` / `hybrid-policy-invalid`, as an invalid policy is:
  * a value that is not a plain object (or is a proxy), a key other than the
- * seven members (a symbol key included), a member that is an accessor or not
- * enumerable, a pair member that is not a `HybridPolicy` built by
+ * members of `members` (a symbol key included), a member that is an accessor
+ * or not enumerable, a pair member that is not a `HybridPolicy` built by
  * `createHybridPolicy`, and `holder` or `strict` other than `true`. A member
- * whose value is `undefined` is absent. `strict` implies `holder`.
+ * whose value is `undefined` is absent. `strict` implies `holder`. The
+ * default set is the seven members of today. `auditHybrid` passes the set
+ * that also holds `identity` and `anchorIssuer`.
  */
 export function readHybridRecordOptions(
   records: unknown,
@@ -1754,7 +1757,11 @@ export function inclusionBodiesForWindow(
  * itself is not a manifest that key verifies. A refused manifest is left out
  * of the copy, and its refusal, named `manifest`, is the finding.
  */
-function judgeManifest(v: Verdicts, classic: Record<string, unknown>, findings: HybridFinding[]): void {
+export function judgeManifest(
+  v: Pick<Verdicts, "records" | "run">,
+  classic: Record<string, unknown>,
+  findings: HybridFinding[],
+): void {
   const manifestPair = v.records?.manifest;
   if (manifestPair === undefined || !presentsMember(classic, "manifest")) return;
   const manifest = ownData(classic, "manifest");
@@ -2238,7 +2245,22 @@ export function sha512CoreFns(): Sha512CoreFns {
  * (here it is charged and past the budget `audit-too-large` is thrown;
  * `audit(input, policy)` does not charge it). The package entry exports
  * this function and registers its records audit here when it loads.
+ *
+ * When `records` holds a value other than `undefined` under `identity` or
+ * `anchorIssuer`, the run is the SHA-512 audit. Otherwise it is today's
+ * audit. The SHA-512 overload is first; today's is last, so
+ * `Parameters<typeof auditHybrid>` stays today's tuple.
  */
+export function auditHybrid(
+  input: HybridSha512AuditInput,
+  policy: HybridPolicyConfig,
+  records: HybridSha512RecordOptions,
+): AuditReport;
+export function auditHybrid(
+  input: HybridRecordsAuditInput,
+  policy: HybridPolicyConfig,
+  records: HybridRecordOptions,
+): AuditReport;
 export function auditHybrid(
   input: HybridRecordsAuditInput,
   policy: HybridPolicyConfig,
