@@ -1,8 +1,10 @@
 /**
  * SHA-512 hybrid audit: input types, options, checks 2 to 8, and the
- * verified objects. Internal to this part: reached as
+ * verified objects. The internal entry is
  * `@cedulon/audit/hybrid-audit-sha512` under the `cedulon-internal`
- * condition only. The package root does not import this module.
+ * condition only. The package root loads this module and runs it from
+ * `auditHybrid` when `records.identity` or `records.anchorIssuer` holds a
+ * value other than `undefined`.
  *
  * The run builds one classic half per verified object and audits them
  * under a SHA-512 identity. Hybrid effect extracts (`records.effect`)
@@ -16,18 +18,18 @@ import {
   hexToBytes,
   policyHasCheckpointSlh,
   toSpkiDer,
+  type HybridPolicy,
   type HybridVerifiedPair,
 } from "@cedulon/cose";
-import { checkpointFromCborSha512 } from "@cedulon/cose/checkpoint-sha512";
-import { decisionRecordFromCborSha512 } from "@cedulon/cose/decision-record-sha512";
+import { checkpointFromCborSha512, decisionRecordFromCborSha512 } from "@cedulon/cose/sha512";
 import type { SignedCheckpoint } from "@cedulon/checkpoint";
 import {
   checkpointHashSha512,
   findCheckpointChainBreakSha512,
   verifyHybridCheckpointSha512WithClassic,
-} from "@cedulon/checkpoint/checkpoint-sha512";
+} from "@cedulon/checkpoint/sha512";
 import type { SignedEffectExtract } from "@cedulon/effect-extract";
-import { effectExtractEncodeRefusalSha512, verifyEffectExtractSha512 } from "@cedulon/effect-extract/effect-sha512";
+import { effectExtractEncodeRefusalSha512, verifyEffectExtractSha512 } from "@cedulon/effect-extract/sha512";
 import {
   decisionRecordFromCbor,
   decisionRecordHash,
@@ -41,7 +43,7 @@ import {
   decisionRecordHashSha512,
   hashClaimRefusalSha512,
   verifyHybridDecisionRecordSha512WithClassic,
-} from "@cedulon/core/decision-record-sha512";
+} from "@cedulon/core/sha512";
 import { ownField } from "./erasure-review.ts";
 import {
   AUDIT_MAX_RECEIPTS,
@@ -57,6 +59,7 @@ import {
   finishHybridLayerToday,
   hybridFindingOf,
   judgeAnchorSlh,
+  judgeManifest,
   judgeSlhObjects,
   prepareHybridLayerPreEvidence,
   readHybridRecordOptions,
@@ -67,12 +70,13 @@ import {
   type HybridFinding,
   type HybridLayer,
   type HybridRecordOptions,
+  type HybridRecordPairs,
   type HybridRecordsAuditInput,
 } from "./hybrid-audit.ts";
 import { isIntentionalThrow, withIntentionalThrowScope } from "./intentional-throw.ts";
 import { DECISION_PROFILE } from "./profiles/decision.ts";
-// Loading the entry registers the core this module calls. The entry does not
-// import this module, so the package root stays free of the SHA-512 entries.
+// Loading this module loads the package root, which registers the core this
+// module calls. The root also loads this module.
 import "./index.ts";
 import type { AuditInput, AuditReport, Finding as AuditFinding } from "./index.ts";
 
@@ -105,6 +109,13 @@ export type HybridSha512AuditInput = Omit<HybridRecordsAuditInput, "receipts"> &
  * `HybridRecordOptions`, plus `identity` and optional `anchorIssuer`.
  * Windows, hybrid effect extracts, witness, `layer2`, inclusion receipts and
  * erasure records are not supported on these options.
+ *
+ * `rail`, `payee` and `holder` are accepted, and over valid SHA-512 decision
+ * records they change no report: the decision profile has no rail extract, and
+ * a record with a payee countersignature or a blinded presentation is refused
+ * as a receipt. Under `strict`, a presented countersignature refuses the run
+ * as `records.payee` / `strict-unpaired` without `payee`; with it, the record
+ * is refused as a receipt.
  */
 export type HybridSha512RecordOptions = HybridRecordOptions & {
   identity: "sha512";
@@ -112,11 +123,11 @@ export type HybridSha512RecordOptions = HybridRecordOptions & {
 };
 
 /**
- * The internal SHA-512 report. `anchorCoverage` is present only when
- * `identity` is given, `anchorRecords` is presented and the run passed every
- * refusal before evidence. The public `AuditReport` gains the member when
- * the option opens. Windows, hybrid effect extracts, witness, `layer2`,
- * inclusion receipts and erasure records are not supported on this report.
+ * The SHA-512 report. `anchorCoverage` is present only when `identity` is
+ * given, `anchorRecords` is presented and the run passed every refusal
+ * before evidence. Public `AuditReport` carries the same optional member.
+ * Windows, hybrid effect extracts, witness, `layer2`, inclusion receipts
+ * and erasure records are not supported on this report.
  */
 export type HybridSha512AuditReport = AuditReport & {
   anchorCoverage?: "passed" | "failed";
@@ -334,29 +345,24 @@ function freezeList<T extends object>(list: T[]): readonly T[] {
 }
 
 /**
- * One internal stage: policy, records, today's refusals before evidence,
- * then checks 2 to 8, then each object verified once. Returns one refusal,
- * the prepared value, or today's layer when `identity` is absent.
+ * Continues after one policy creation and one read of `records`. The caller
+ * does not create the policy or read `records` again.
  */
-export function prepareHybridSha512Input(input: unknown, policy: unknown, records: unknown): HybridSha512PrepareResult {
-  if (policy === undefined || policy === null || typeof policy !== "object") {
-    return malformed("policy", "hybrid-policy-invalid");
-  }
-  const created = createdHybridPolicy(policy);
-  if (!created.ok) return created;
-  const read = readHybridRecordOptions(records, HYBRID_RECORD_MEMBERS_SHA512);
-  if (!read.ok) return read;
-
+export function prepareHybridSha512FromRead(
+  input: unknown,
+  policy: HybridPolicy,
+  read: { pairs: HybridRecordPairs; identity: unknown; anchorIssuer: unknown },
+): HybridSha512PrepareResult {
   const identity = read.identity;
   const sha512 = identity === "sha512";
   const run = createHybridRun();
   const pre = prepareHybridLayerPreEvidence(
     input,
-    created.policy,
+    policy,
     assertAuditBounds,
     read.pairs,
     run,
-    policyHasCheckpointSlh(created.policy) ? assertCheckpointSlhBound : undefined,
+    policyHasCheckpointSlh(policy) ? assertCheckpointSlhBound : undefined,
     sha512 ? () => boundAnchorRecords(input) : undefined,
   );
   if (!pre.ok) return pre;
@@ -428,7 +434,7 @@ export function prepareHybridSha512Input(input: unknown, policy: unknown, record
   pre.receiptItems.forEach((evidence, index) => {
     if (isPresentedRecord(evidence)) submittedReceipts += 1;
     const publicKeyPem = presentedPublicKeyPem(evidence, "receipt");
-    const verdict = verifyHybridDecisionRecordSha512WithClassic(evidence, created.policy);
+    const verdict = verifyHybridDecisionRecordSha512WithClassic(evidence, policy);
     if (!verdict.ok) {
       findings.push(hybridFindingOf(verdict, `receipts[${index}]`));
       return;
@@ -446,7 +452,7 @@ export function prepareHybridSha512Input(input: unknown, policy: unknown, record
   const accepted: AcceptedCheckpoint[] = [];
   pre.checkpointItems.forEach((evidence, index) => {
     const publicKeyPem = presentedPublicKeyPem(evidence, "checkpoint");
-    const verdict = verifyHybridCheckpointSha512WithClassic(evidence, created.policy);
+    const verdict = verifyHybridCheckpointSha512WithClassic(evidence, policy);
     if (!verdict.ok) {
       findings.push(hybridFindingOf(verdict, `checkpoints[${index}]`));
       return;
@@ -463,7 +469,7 @@ export function prepareHybridSha512Input(input: unknown, policy: unknown, record
 
   // The findings keep today's order: the checkpoints, the objects of
   // `checkpointSlh`, the anchor, and right after it the anchor's object.
-  const verdicts = pre.slh ? startVerdicts(created.policy, read.pairs, run, true, undefined) : undefined;
+  const verdicts = pre.slh ? startVerdicts(policy, read.pairs, run, true, undefined) : undefined;
   if (verdicts !== undefined) {
     const slhFindings: HybridFinding[] = [];
     const judged = judgeSlhObjects(verdicts, pre.slhItems, accepted, SLH_IDS, slhFindings);
@@ -478,7 +484,7 @@ export function prepareHybridSha512Input(input: unknown, policy: unknown, record
   let anchorRefused = false;
   if (pre.anchor !== undefined) {
     const publicKeyPem = presentedPublicKeyPem(pre.anchor, "checkpoint");
-    const verdict = verifyHybridCheckpointSha512WithClassic(pre.anchor, created.policy);
+    const verdict = verifyHybridCheckpointSha512WithClassic(pre.anchor, policy);
     if (!verdict.ok) {
       findings.push(hybridFindingOf(verdict, "anchor"));
       anchorRefused = true;
@@ -619,6 +625,12 @@ export function prepareHybridSha512Input(input: unknown, policy: unknown, record
       configurable: true,
     });
   }
+
+  // Under `records.manifest`, the manifest is verified as presented, as in
+  // today's audit. Its refusal is the last finding before the coverage step.
+  const manifestFindings: HybridFinding[] = [];
+  judgeManifest({ records: read.pairs, run }, passedThrough, manifestFindings);
+  findings.push(...manifestFindings);
 
   if (verifiedAnchor !== undefined) Object.freeze(verifiedAnchor);
   if (warning !== undefined) Object.freeze(warning);
@@ -813,6 +825,11 @@ function classicAnchorHalf(record: HybridSha512VerifiedAnchorRecord): SignedDeci
  * Step 6: the anchor's coverage of classic records. Runs only on the
  * verified anchor and the verified list. Each failure is one finding, in
  * table order. A record that failed step 3 is in no check.
+ *
+ * Without `anchorRecords` one check is left: a head the anchor signs is the
+ * record before this range, so `prevRecordHash` equals it. An anchor over no
+ * record signs no head. A range with no record and no `prevRecordHash` names
+ * no start to hold to it.
  */
 function anchorCoverageChecks(prepared: HybridSha512Prepared): { findings: Finding[]; failed: boolean } {
   const findings: Finding[] = [];
@@ -821,9 +838,20 @@ function anchorCoverageChecks(prepared: HybridSha512Prepared): { findings: Findi
     findings.push(finding);
     failed = true;
   };
-  if (!prepared.anchorRecordsPresented || prepared.anchor === undefined) return { findings, failed };
-
+  if (prepared.anchor === undefined) return { findings, failed };
   const claims = prepared.anchor.claims;
+  if (!prepared.anchorRecordsPresented) {
+    const startNamed = prepared.prevRecordHash !== null || prepared.records.length > 0;
+    if (startNamed && claims.chainHeadHash !== null && claims.chainHeadHash !== prepared.prevRecordHash) {
+      mark({
+        code: "receipt-chain-break",
+        id: "prevRecordHash",
+        detail: "prevRecordHash does not equal the chainHeadHash of the anchor",
+      });
+    }
+    return { findings, failed };
+  }
+
   const startMs = claims.startMs;
   const endMs = claims.endMs;
   const verified = prepared.anchorRecords;
@@ -931,8 +959,55 @@ function assembleSha512Report(
 }
 
 /**
+ * One internal stage: policy, records, today's refusals before evidence,
+ * then checks 2 to 8, then each object verified once. Returns one refusal,
+ * the prepared value, or today's layer when `identity` is absent.
+ */
+export function prepareHybridSha512Input(input: unknown, policy: unknown, records: unknown): HybridSha512PrepareResult {
+  if (policy === undefined || policy === null || typeof policy !== "object") {
+    return malformed("policy", "hybrid-policy-invalid");
+  }
+  const created = createdHybridPolicy(policy);
+  if (!created.ok) return created;
+  const read = readHybridRecordOptions(records, HYBRID_RECORD_MEMBERS_SHA512);
+  if (!read.ok) return read;
+  return prepareHybridSha512FromRead(input, created.policy, read);
+}
+
+/**
+ * The SHA-512 run after one policy creation and one read of `records`.
+ * The caller already holds the throw scope. `audit-too-large` is thrown;
+ * any other throw is left to that scope.
+ */
+export function runHybridSha512FromRead(
+  input: unknown,
+  policy: HybridPolicy,
+  read: { pairs: HybridRecordPairs; identity: unknown; anchorIssuer: unknown },
+): HybridSha512AuditReport {
+  const fns = sha512CoreFns();
+  const prepared = prepareHybridSha512FromRead(input, policy, read);
+  if (!prepared.ok) return fns.refusedReport(prepared.finding);
+  if ("today" in prepared) {
+    return fns.refusedReport({ code: "presented-object-malformed", id: "records.identity", detail: "hybrid-policy-invalid" });
+  }
+  const halves = sha512CoreInput(prepared.prepared);
+  const core = fns.runCore(halves.input, halves.identity);
+  const step6 = anchorCoverageChecks(prepared.prepared);
+  const coverage = prepared.prepared.anchorRecordsPresented
+    ? prepared.prepared.anchorRefused ||
+      prepared.prepared.anchorRecordRefused ||
+      halves.anchorLink.failed ||
+      step6.failed
+      ? "failed"
+      : "passed"
+    : undefined;
+  return assembleSha512Report(prepared.prepared, core, step6.findings, coverage);
+}
+
+/**
  * The SHA-512 hybrid audit: prepare, then the core under the identity of
- * that prepared value. Public `auditHybrid` still refuses `identity`.
+ * that prepared value. Public `auditHybrid` runs the same body when
+ * `identity` or `anchorIssuer` holds a value other than `undefined`.
  * Windows, hybrid effect extracts, witness, `layer2`, inclusion receipts and
  * erasure records are not supported.
  */
@@ -940,23 +1015,14 @@ export function auditHybridSha512(input: unknown, policy: unknown, records: unkn
   const fns = sha512CoreFns();
   return withIntentionalThrowScope(() => {
     try {
-      const prepared = prepareHybridSha512Input(input, policy, records);
-      if (!prepared.ok) return fns.refusedReport(prepared.finding);
-      if ("today" in prepared) {
-        return fns.refusedReport({ code: "presented-object-malformed", id: "records.identity", detail: "hybrid-policy-invalid" });
+      if (policy === undefined || policy === null || typeof policy !== "object") {
+        return fns.refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
       }
-      const halves = sha512CoreInput(prepared.prepared);
-      const core = fns.runCore(halves.input, halves.identity);
-      const step6 = anchorCoverageChecks(prepared.prepared);
-      const coverage = prepared.prepared.anchorRecordsPresented
-        ? prepared.prepared.anchorRefused ||
-          prepared.prepared.anchorRecordRefused ||
-          halves.anchorLink.failed ||
-          step6.failed
-          ? "failed"
-          : "passed"
-        : undefined;
-      return assembleSha512Report(prepared.prepared, core, step6.findings, coverage);
+      const created = createdHybridPolicy(policy);
+      if (!created.ok) return fns.refusedReport(created.finding);
+      const read = readHybridRecordOptions(records, HYBRID_RECORD_MEMBERS_SHA512);
+      if (!read.ok) return fns.refusedReport(read.finding);
+      return runHybridSha512FromRead(input, created.policy, read);
     } catch (err) {
       if (isIntentionalThrow(err)) throw err;
       return fns.safetyNetReport();

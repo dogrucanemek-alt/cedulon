@@ -20,7 +20,7 @@ import {
   verifyHybridCheckpointSha512 as verifyHalvesSha512,
   type CheckpointClaimsSha512,
   type CheckpointTransitionSha512,
-} from "@cedulon/cose/checkpoint-sha512";
+} from "@cedulon/cose/sha512";
 import type { ChainBreak, SignedCheckpoint } from "./checkpoint.ts";
 import { strictHexBytes } from "./transparency.ts";
 

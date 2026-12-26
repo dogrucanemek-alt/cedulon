@@ -23,7 +23,7 @@ import {
   signHybridDecisionRecordSha512 as signHalvesSha512,
   verifyHybridDecisionRecordSha512 as verifyHalvesSha512,
   verifyHybridDecisionRecordSha512WithClassic as verifyHalvesWithClassicSha512,
-} from "@cedulon/cose/decision-record-sha512";
+} from "@cedulon/cose/sha512";
 import { canonical } from "./canonical.ts";
 import {
   plainDecisionEvidence,

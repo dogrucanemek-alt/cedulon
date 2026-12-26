@@ -593,11 +593,17 @@ describe("classic verifier stays Ed25519", () => {
 
 /** SHA-256 of interop/pq/v1/SHA256SUMS. v1 is frozen: a change to any v1 file changes this digest. */
 const V1_SHA256SUMS_SHA256 = "0963020cd94d60ac5c0b41e82b9803daac76bd26bf943638fd61c7d5b3404df4";
+/** SHA-256 of interop/pq/v2/SHA256SUMS. v2 is published with 0.25.0 and frozen: a change to any v2 file changes this digest. */
+const V2_SHA256SUMS_SHA256 = "5756e706ef8fbb94b4b35c87794b071035a2b4a11c1d17ff401302ede70d4cbc";
 const PQ_V2_DIR = join(PQ_V1, "..", "v2");
 
 describe("interop/pq checksums", () => {
   it("pins the SHA-256 of v1/SHA256SUMS", () => {
     assert.equal(createHash("sha256").update(readFileSync(join(PQ_V1, "SHA256SUMS"))).digest("hex"), V1_SHA256SUMS_SHA256);
+  });
+
+  it("pins the SHA-256 of v2/SHA256SUMS", () => {
+    assert.equal(createHash("sha256").update(readFileSync(join(PQ_V2_DIR, "SHA256SUMS"))).digest("hex"), V2_SHA256SUMS_SHA256);
   });
 
   it("v2/SHA256SUMS lists every other file under v2 at any depth, by relative path with / separators, sorted, LF line ends, each digest correct", () => {

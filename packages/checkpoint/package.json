@@ -35,6 +35,10 @@
         "types": "./dist/checkpoint-sha512.d.ts",
         "import": "./dist/checkpoint-sha512.js"
       }
+    },
+    "./sha512": {
+      "types": "./dist/sha512.d.ts",
+      "import": "./dist/sha512.js"
     }
   },
   "files": [

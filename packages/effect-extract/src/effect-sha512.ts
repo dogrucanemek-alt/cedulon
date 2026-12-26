@@ -9,7 +9,7 @@
 import { verify } from "node:crypto";
 import { pemSigner, sameSpkiKey } from "@cedulon/cose";
 import { canonical, jcsEncodeRefusal } from "@cedulon/core";
-import { hashClaimRefusalSha512 } from "@cedulon/core/decision-record-sha512";
+import { hashClaimRefusalSha512 } from "@cedulon/core/sha512";
 import type { EffectExtractClaims, SignedEffectExtract } from "./effect.ts";
 
 const BODY_FIELDS = ["deciderId", "channelId", "windowStartMs", "windowEndMs", "effects"] as const;
