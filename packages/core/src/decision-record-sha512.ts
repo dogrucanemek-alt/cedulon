@@ -11,6 +11,7 @@ import {
   decodeCoseSign1,
   hexToBytes,
   verifyCoseSign1,
+  type HybridEnvelopeClassicResult,
   type HybridPolicy,
   type HybridVerifyResult,
   type PqSigner,
@@ -21,6 +22,7 @@ import {
   decisionRecordFromCborSha512,
   signHybridDecisionRecordSha512 as signHalvesSha512,
   verifyHybridDecisionRecordSha512 as verifyHalvesSha512,
+  verifyHybridDecisionRecordSha512WithClassic as verifyHalvesWithClassicSha512,
 } from "@cedulon/cose/decision-record-sha512";
 import { canonical } from "./canonical.ts";
 import {
@@ -91,13 +93,26 @@ export function signHybridDecisionRecordSha512(
  * operation verifies the copy.
  */
 export function verifyHybridDecisionRecordSha512(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
+  const verified = verifyHybridDecisionRecordSha512WithClassic(evidence, policy);
+  return verified.ok ? { ok: true } : verified;
+}
+
+/**
+ * The same inputs, checks, reads and refusals as
+ * `verifyHybridDecisionRecordSha512`. On success it returns the pair that
+ * verified and the classic octets that verification read.
+ */
+export function verifyHybridDecisionRecordSha512WithClassic(
+  evidence: unknown,
+  policy: HybridPolicy,
+): HybridEnvelopeClassicResult {
   // The policy and the runtime are the shared path's first two checks. Asked
   // with no evidence, it gives those refusals before the evidence is read.
   const gate = verifyHalvesSha512(null, policy);
   if (!gate.ok && (gate.code === "hybrid-policy-invalid" || gate.code === "pq-unsupported-runtime")) return gate;
   const copy = plainDecisionEvidence(evidence);
   if (!copy.plain) return { ok: false, code: "pq-suite-mismatch", detail: "wrapper-members" };
-  return verifyHalvesSha512(copy.value, policy);
+  return verifyHalvesWithClassicSha512(copy.value, policy);
 }
 
 /**
