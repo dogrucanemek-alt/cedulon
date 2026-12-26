@@ -29,6 +29,12 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./effect-sha512": {
+      "cedulon-internal": {
+        "types": "./dist/effect-sha512.d.ts",
+        "import": "./dist/effect-sha512.js"
+      }
     }
   },
   "files": [

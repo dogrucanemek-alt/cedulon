@@ -78,6 +78,12 @@ export function isUintClaim(value: unknown): value is number {
  */
 export const HASH_HEX_RE = /^[0-9a-f]{64}$/;
 
+/**
+ * SHA-512 profile hash-shaped claims: 128-character lowercase hex.
+ * The width never selects the profile; the caller does.
+ */
+export const HASH_HEX_SHA512_RE = /^[0-9a-f]{128}$/;
+
 /** Hash-shaped claims named by Table 3, Table 5, Table 7, and the decision labels. */
 export const HASH_CLAIM_FIELDS = [
   "policyHash",
@@ -113,4 +119,10 @@ export function malformedHashCode(field: HashClaimField): `malformed-${string}` 
 export function hashClaimRefusal(field: HashClaimField, value: unknown, nullable = false): string | null {
   if (value === null && nullable) return null;
   return isValidHashText(value) ? null : malformedHashCode(field);
+}
+
+/** Null when the value is in the SHA-512 grammar (or null on a nullable field). */
+export function hashClaimRefusalSha512(field: HashClaimField, value: unknown, nullable = false): string | null {
+  if (value === null && nullable) return null;
+  return typeof value === "string" && HASH_HEX_SHA512_RE.test(value) ? null : malformedHashCode(field);
 }

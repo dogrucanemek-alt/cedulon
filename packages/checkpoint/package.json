@@ -29,6 +29,12 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./checkpoint-sha512": {
+      "cedulon-internal": {
+        "types": "./dist/checkpoint-sha512.d.ts",
+        "import": "./dist/checkpoint-sha512.js"
+      }
     }
   },
   "files": [

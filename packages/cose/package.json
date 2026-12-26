@@ -31,6 +31,24 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./decision-record-sha512": {
+      "cedulon-internal": {
+        "types": "./dist/decision-record-sha512.d.ts",
+        "import": "./dist/decision-record-sha512.js"
+      }
+    },
+    "./checkpoint-sha512": {
+      "cedulon-internal": {
+        "types": "./dist/checkpoint-sha512.d.ts",
+        "import": "./dist/checkpoint-sha512.js"
+      }
+    },
+    "./canonical-local": {
+      "cedulon-internal": {
+        "types": "./dist/canonical-local.d.ts",
+        "import": "./dist/canonical-local.js"
+      }
     }
   },
   "files": [

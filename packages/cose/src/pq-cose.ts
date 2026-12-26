@@ -229,7 +229,36 @@ export function verifyHybridEnvelope(
   expectedContentTypeOrCheck: string | ClaimsCheck,
   checkClaims?: ClaimsCheck,
 ): HybridVerifyResult {
-  const outcome = verifyHybridShared(evidence, policy, role, expectedContentTypeOrCheck, checkClaims);
+  const outcome = verifyHybridShared(evidence, policy, role, expectedContentTypeOrCheck, checkClaims, 1);
+  return outcome.pair !== null ? { ok: true } : outcome.result;
+}
+
+/**
+ * Internal version 2 envelope check. Same inputs as `verifyHybridEnvelope`;
+ * the required pair version is 2, taken from this function, not from the
+ * header. Not a package export.
+ */
+export function verifyHybridEnvelopeVersion2(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentType: string,
+  checkClaims: ClaimsCheck,
+): HybridVerifyResult;
+export function verifyHybridEnvelopeVersion2(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  checkClaims: ClaimsCheck,
+): HybridVerifyResult;
+export function verifyHybridEnvelopeVersion2(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentTypeOrCheck: string | ClaimsCheck,
+  checkClaims?: ClaimsCheck,
+): HybridVerifyResult {
+  const outcome = verifyHybridShared(evidence, policy, role, expectedContentTypeOrCheck, checkClaims, 2);
   return outcome.pair !== null ? { ok: true } : outcome.result;
 }
 
@@ -290,6 +319,29 @@ export function verifyHybridEnvelopeWithClassic(
     : outcome.result;
 }
 
+/**
+ * The version 2 counterpart of `verifyHybridEnvelopeWithClassic`. Same
+ * inputs, checks, reads and refusals, through the same inner path, with
+ * pair version 2 required by this function rather than by the header. On
+ * success it returns the pair and the classic octets that path verified.
+ * Not a package export.
+ */
+export function verifyHybridEnvelopeWithClassicVersion2(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentType: string,
+  checkClaims: ClaimsCheck,
+): HybridEnvelopeClassicResult {
+  const outcome = verifyHybridShared(evidence, policy, role, expectedContentType, checkClaims, 2);
+  return outcome.pair !== null
+    ? { ok: true, pair: outcome.pair, classicOctets: outcome.classicOctets }
+    : outcome.result;
+}
+
+/** Pair version the caller requires. Version 1 is SHA-384; version 2 is SHA-512. */
+export type PairVersion = 1 | 2;
+
 /** The one path both public functions run. */
 function verifyHybridShared(
   evidence: unknown,
@@ -297,6 +349,7 @@ function verifyHybridShared(
   role: HybridRole,
   expectedContentTypeOrCheck: string | ClaimsCheck,
   checkClaims: ClaimsCheck | undefined,
+  pairVersion: PairVersion = 1,
 ): SharedOutcome {
   const expectedContentType =
     typeof expectedContentTypeOrCheck === "string" ? expectedContentTypeOrCheck : defaultHybridContentType(role);
@@ -305,7 +358,7 @@ function verifyHybridShared(
   const box: { verified: VerifiedHalves | null } = { verified: null };
   let failure: HybridVerifyFailure | null;
   try {
-    failure = verifyHybridInner(evidence, policy, role, expectedContentType, check, box);
+    failure = verifyHybridInner(evidence, policy, role, expectedContentType, check, box, pairVersion);
   } catch {
     return { pair: null, result: fail("pq-signature-bad", "pq-verify") };
   }
@@ -322,6 +375,7 @@ function verifyHybridInner(
   expectedContentType: string,
   checkClaims: (payload: Uint8Array, nested: Record<string, unknown>) => HybridVerifyResult | null,
   box: { verified: VerifiedHalves | null },
+  pairVersion: PairVersion,
 ): HybridVerifyFailure | null {
   if (!(policy instanceof HybridPolicy) || !isPinnedPolicy(policy)) {
     return fail("hybrid-policy-invalid", "policy");
@@ -333,7 +387,7 @@ function verifyHybridInner(
   if (!wrapped.ready) {
     return wrapped.result;
   }
-  const opened = openHalves(wrapped.nested, wrapped.pqHex, expectedContentType);
+  const opened = openHalves(wrapped.nested, wrapped.pqHex, expectedContentType, undefined, pairVersion);
   if (!opened.ok) {
     return opened.result;
   }
@@ -493,7 +547,38 @@ export function verifyPqHalf(
     typeof expectedContentTypeOrCache === "string" ? expectedContentTypeOrCache : defaultHybridContentType(role);
   const resolvedCache = typeof expectedContentTypeOrCache === "string" ? cache : expectedContentTypeOrCache;
   try {
-    return verifyPqHalfInner(evidence, policy, role, expectedContentType, resolvedCache);
+    return verifyPqHalfInner(evidence, policy, role, expectedContentType, resolvedCache, 1);
+  } catch {
+    return { ok: false, code: "pq-signature-bad", detail: "pq-verify" };
+  }
+}
+
+/** Internal version 2 PQ-half check. Not a package export. */
+export function verifyPqHalfVersion2(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  cache?: Map<string, HybridVerifyResult>,
+): PqHalfResult;
+export function verifyPqHalfVersion2(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentType: string,
+  cache?: Map<string, HybridVerifyResult>,
+): PqHalfResult;
+export function verifyPqHalfVersion2(
+  evidence: unknown,
+  policy: HybridPolicy,
+  role: HybridRole,
+  expectedContentTypeOrCache?: string | Map<string, HybridVerifyResult>,
+  cache?: Map<string, HybridVerifyResult>,
+): PqHalfResult {
+  const expectedContentType =
+    typeof expectedContentTypeOrCache === "string" ? expectedContentTypeOrCache : defaultHybridContentType(role);
+  const resolvedCache = typeof expectedContentTypeOrCache === "string" ? cache : expectedContentTypeOrCache;
+  try {
+    return verifyPqHalfInner(evidence, policy, role, expectedContentType, resolvedCache, 2);
   } catch {
     return { ok: false, code: "pq-signature-bad", detail: "pq-verify" };
   }
@@ -505,6 +590,7 @@ function verifyPqHalfInner(
   role: HybridRole,
   expectedContentType: string,
   cache: Map<string, HybridVerifyResult> | undefined,
+  pairVersion: PairVersion = 1,
 ): PqHalfResult {
   if (!(policy instanceof HybridPolicy) || !isPinnedPolicy(policy)) {
     return { ok: false, code: "hybrid-policy-invalid", detail: "policy" };
@@ -525,11 +611,13 @@ function verifyPqHalfInner(
   // shared across policies never hands one policy's verdict to another.
   const key =
     typeof classicHex === "string" && classicHex.length <= HYBRID_HEX_MAX
-      ? `${policyKey(policy)}\u0000${role}\u0000${expectedContentType}\u0000${classicHex}\u0000${wrapped.pqHex}`
+      ? pairVersion === 1
+        ? `${policyKey(policy)}\u0000${role}\u0000${expectedContentType}\u0000${classicHex}\u0000${wrapped.pqHex}`
+        : `${policyKey(policy)}\u0000${role}\u0000${expectedContentType}\u0000${classicHex}\u0000${wrapped.pqHex}\u0000v2`
       : undefined;
   let result = key === undefined ? undefined : trustedCacheGet(cache, key);
   if (result === undefined) {
-    result = pqHalfVerdict(wrapped.nested, wrapped.pqHex, role, expectedContentType, policy, classicHex);
+    result = pqHalfVerdict(wrapped.nested, wrapped.pqHex, role, expectedContentType, policy, classicHex, pairVersion);
     if (key !== undefined) trustedCacheSet(cache, key, result);
   }
   if (!result.ok) return result;
@@ -570,8 +658,9 @@ function pqHalfVerdict(
   expectedContentType: string,
   policy: HybridPolicy,
   classicValue: unknown,
+  pairVersion: PairVersion,
 ): HybridVerifyResult {
-  const opened = openHalves(nested, pqHex, expectedContentType, { value: classicValue });
+  const opened = openHalves(nested, pqHex, expectedContentType, { value: classicValue }, pairVersion);
   if (!opened.ok) {
     return opened.result;
   }
@@ -728,6 +817,7 @@ function openHalves(
   pqHex: string,
   expectedContentType: string,
   classicRead?: { value: unknown },
+  pairVersion: PairVersion = 1,
 ): { ok: true; value: Opened } | { ok: false; result: HybridVerifyFailure } {
   // PQ length is a property of the wrapper string. It is decided before the classic
   // envelope is read, scanned, or decoded.
@@ -770,6 +860,7 @@ function openHalves(
     classicBytes,
     expectedContentType,
     "record",
+    pairVersion,
   );
   if (profile !== null) {
     return { ok: false, result: fail("pq-suite-mismatch", profile) };
@@ -824,6 +915,7 @@ function profileProblem(
   classicBytes: Uint8Array,
   expectedContentType: string,
   classicLabels: "record" | "kbt",
+  pairVersion: PairVersion = 1,
 ): string | null {
   const classicProblem = classicLabels === "kbt" ? kbtLabelProblem(classicHeader) : labelProblem(classicHeader, false);
   const labels = classicProblem ?? labelProblem(pqHeader, true);
@@ -849,8 +941,12 @@ function profileProblem(
   if (!bytesEqual(classicPayload, pqPayload)) {
     return "payload";
   }
+  const pair = mapGet(pqHeader, PAIR);
+  if (pairVersion === 2) {
+    return pairProblemVersion2(pair, classicBytes);
+  }
   const digest = createHash("sha384").update(classicBytes).digest();
-  return pairProblem(mapGet(pqHeader, PAIR), digest);
+  return pairProblem(pair, digest);
 }
 
 function labelProblem(header: CborMap, pq: boolean): string | null {
@@ -923,13 +1019,31 @@ function kbtLabelProblem(header: CborMap): string | null {
  */
 export function verifyHolderPqHalf(kbt: Uint8Array, holderPqCoseHex: unknown, holderKey: KeyObject): HybridVerifyResult {
   try {
-    return verifyHolderPqHalfInner(kbt, holderPqCoseHex, holderKey);
+    return verifyHolderPqHalfInner(kbt, holderPqCoseHex, holderKey, 1);
   } catch {
     return fail("pq-signature-bad", "pq-verify");
   }
 }
 
-function verifyHolderPqHalfInner(kbt: Uint8Array, holderPqCoseHex: unknown, holderKey: KeyObject): HybridVerifyResult {
+/** Internal version 2 holder PQ-half check. Not a package export. */
+export function verifyHolderPqHalfVersion2(
+  kbt: Uint8Array,
+  holderPqCoseHex: unknown,
+  holderKey: KeyObject,
+): HybridVerifyResult {
+  try {
+    return verifyHolderPqHalfInner(kbt, holderPqCoseHex, holderKey, 2);
+  } catch {
+    return fail("pq-signature-bad", "pq-verify");
+  }
+}
+
+function verifyHolderPqHalfInner(
+  kbt: Uint8Array,
+  holderPqCoseHex: unknown,
+  holderKey: KeyObject,
+  pairVersion: PairVersion = 1,
+): HybridVerifyResult {
   if (holderPqCoseHex === undefined || holderPqCoseHex === "") {
     return fail("pq-signature-missing", "pq-absent");
   }
@@ -957,7 +1071,16 @@ function verifyHolderPqHalfInner(kbt: Uint8Array, holderPqCoseHex: unknown, hold
   if (!pq.ok) {
     return fail("pq-signature-bad", pq.detail);
   }
-  const profile = profileProblem(classic.header, pq.header, classic.msg.payload, pq.msg.payload, kbt, CTY_KBT, "kbt");
+  const profile = profileProblem(
+    classic.header,
+    pq.header,
+    classic.msg.payload,
+    pq.msg.payload,
+    kbt,
+    CTY_KBT,
+    "kbt",
+    pairVersion,
+  );
   if (profile !== null) {
     return fail("pq-suite-mismatch", profile);
   }
@@ -997,6 +1120,44 @@ export function pairProblem(value: CborVal | undefined, digest: Uint8Array): str
 }
 
 /**
+ * Version 2 pair check. The required version comes from the caller, never
+ * from the header. One result per value, in this order: shape and algorithms
+ * and a first item other than 1 or 2 are `pair-value`; first item 1 with a
+ * 48-octet digest is `pair-version`; first item 1 with any other length is
+ * `pair-value`; first item 2 with a digest that is not 64 octets is
+ * `pair-value`; first item 2, 64 octets, not the SHA-512 of `classicBytes`
+ * is `pair-digest`.
+ */
+export function pairProblemVersion2(value: CborVal | undefined, classicBytes: Uint8Array): string | null {
+  if (!Array.isArray(value) || value.length !== 3) {
+    return "pair-value";
+  }
+  const algs = value[1];
+  if (!Array.isArray(algs) || algs.length !== 2 || algs[0] !== COSE_ALG_ED25519 || algs[1] !== COSE_ALG_ML_DSA_87) {
+    return "pair-value";
+  }
+  const version = value[0];
+  if (version !== 1 && version !== 2) {
+    return "pair-value";
+  }
+  const got = value[2];
+  if (!(got instanceof Uint8Array)) {
+    return "pair-value";
+  }
+  if (version === 1) {
+    return got.length === 48 ? "pair-version" : "pair-value";
+  }
+  if (got.length !== 64) {
+    return "pair-value";
+  }
+  const digest = createHash("sha512").update(classicBytes).digest();
+  if (!bytesEqual(got, digest)) {
+    return "pair-digest";
+  }
+  return null;
+}
+
+/**
  * PQ COSE_Sign1 over the payload of an existing classic COSE_Sign1. The pair
  * digest is SHA-384 of those classic bytes, signature included. The classic
  * header is not rewritten, and the result is returned only after it verifies
@@ -1023,6 +1184,30 @@ export function signPqCoseSign1(
 }
 
 /**
+ * Internal version 2 signer: SHA-512 of the entire classic COSE_Sign1, pair
+ * `[2, [-19, -50], digest]`. Not a package export.
+ */
+export function signPqCoseSign1Version2(
+  classicCoseBytes: Uint8Array,
+  pqSigner: PqSigner,
+  expectedContentType: string,
+): Uint8Array {
+  if (pqSigner.alg !== -50) {
+    throw new Error("cose-key-type");
+  }
+  const parsed = parsePublicSpki(pqSigner.publicKeyPem, "ml-dsa-87");
+  if (!parsed.ok) {
+    throw new Error("cose-key-type");
+  }
+  if (!ensureSignProbe()) {
+    throw new Error("pq-unsupported-runtime");
+  }
+  const payload = Uint8Array.from(classicPayload(classicCoseBytes, expectedContentType));
+  const digest = createHash("sha512").update(classicCoseBytes).digest();
+  return signPqHalfWithVersion(payload, digest, parsed.der, pqSigner, expectedContentType, 2);
+}
+
+/**
  * The PQ COSE_Sign1 both signing variants lay out: alg -50, the content type,
  * kid, and the `cedulon-pair` header holding `digest`, over `payload`. It is
  * returned only after it verifies under `pqDer`, the signer's declared key.
@@ -1034,13 +1219,25 @@ export function signPqHalf(
   pqSigner: PqSigner,
   expectedContentType: string,
 ): Uint8Array {
+  return signPqHalfWithVersion(payload, digest, pqDer, pqSigner, expectedContentType, 1);
+}
+
+/** Internal PQ half writer. `pairVersion` is the caller's, never read from a header. */
+export function signPqHalfWithVersion(
+  payload: Uint8Array,
+  digest: Uint8Array,
+  pqDer: Buffer,
+  pqSigner: PqSigner,
+  expectedContentType: string,
+  pairVersion: PairVersion,
+): Uint8Array {
   const header = Uint8Array.from(
     encodeCbor(
       cborMap([
         [COSE_HDR_ALG, COSE_ALG_ML_DSA_87],
         [COSE_HDR_CONTENT_TYPE, expectedContentType],
         [COSE_HDR_KID, kidFromDer(pqDer)],
-        [PAIR, [1, [COSE_ALG_ED25519, COSE_ALG_ML_DSA_87], new Uint8Array(digest)]],
+        [PAIR, [pairVersion, [COSE_ALG_ED25519, COSE_ALG_ML_DSA_87], new Uint8Array(digest)]],
       ]),
     ),
   );

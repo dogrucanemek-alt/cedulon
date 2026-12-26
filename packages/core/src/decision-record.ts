@@ -378,7 +378,7 @@ function isPlainRecord(value: unknown): value is object {
  * object, a wrapper without `hybrid`, and a `receipt` that is not an object go
  * to the shared path as they are, which names them.
  */
-function plainDecisionEvidence(evidence: unknown): { plain: true; value: unknown } | { plain: false } {
+export function plainDecisionEvidence(evidence: unknown): { plain: true; value: unknown } | { plain: false } {
   if (!isPlainRecord(evidence)) return { plain: true, value: evidence };
   const top = ownDataMembers(evidence);
   if (top === null) return { plain: false };

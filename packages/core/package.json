@@ -30,6 +30,12 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./decision-record-sha512": {
+      "cedulon-internal": {
+        "types": "./dist/decision-record-sha512.d.ts",
+        "import": "./dist/decision-record-sha512.js"
+      }
     }
   },
   "files": [
