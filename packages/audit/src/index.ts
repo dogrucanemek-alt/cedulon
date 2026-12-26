@@ -142,6 +142,7 @@ import {
 } from "./windows.ts";
 import { coveredSlots } from "./coverage.ts";
 import {
+  HYBRID_RECORD_MEMBERS_SHA512,
   inclusionBodiesForWindow,
   orderRunFindings,
   prepareHybridLayer,
@@ -159,6 +160,7 @@ import {
   type HybridWindowsLayer,
   type HybridWindowsPrecheck,
 } from "./hybrid-audit.ts";
+import { runHybridSha512FromRead } from "./hybrid-audit-sha512.ts";
 
 export { DEFAULT_CLOCK_SKEW_MS };
 export {
@@ -186,6 +188,7 @@ export {
   type HybridWindowInput,
   type HybridWindowsInput,
 } from "./hybrid-audit.ts";
+export type { HybridSha512AuditInput, HybridSha512RecordOptions } from "./hybrid-audit-sha512.ts";
 export {
   verifyDispute,
   verifyDisputeStructured,
@@ -724,6 +727,12 @@ export type AuditReport = {
    * Omitted when every such check ran. Never a list of passes.
    */
   checksNotRun?: ReadonlyArray<CheckNotRun>;
+  /**
+   * Present only on a SHA-512 run that presented `anchorRecords` and passed
+   * every refusal before evidence. `"failed"` when the anchor, an anchor
+   * record, the anchor link or a coverage check failed; otherwise `"passed"`.
+   */
+  anchorCoverage?: "passed" | "failed";
 };
 
 /** Which window edge a carry or a deferred settlement row sits on. */
@@ -3097,22 +3106,17 @@ function withHybridFindings(
  * one to the classic audit pinned to the policy's Ed25519 keys, leaves the
  * refused ones out, and puts its findings in front of the classic report.
  */
-function runHybridAudit(input: unknown, policy: unknown, records?: { value: unknown }): AuditReport {
-  const created = createdHybridPolicy(policy);
-  if (!created.ok) return refusedReport(created.finding);
-  // Only `auditHybrid` passes record pairs. They are read once, after the
-  // policy and before the input.
-  let pairs: HybridRecordPairs | undefined;
-  if (records !== undefined) {
-    const read = readHybridRecordOptions(records.value);
-    if (!read.ok) return refusedReport(read.finding);
-    pairs = read.pairs;
-  }
+function finishHybridAudit(
+  input: unknown,
+  policy: HybridPolicy,
+  pairs: HybridRecordPairs | undefined,
+  withRecords: boolean,
+): AuditReport {
   // `audit(input, policy)` and `auditHybrid` take this one path, the
   // SLH-DSA members under a policy with `checkpointSlh` included.
   const layer = prepareHybridLayer(
     input,
-    created.policy,
+    policy,
     assertAuditBounds,
     pairs,
     undefined,
@@ -3124,8 +3128,14 @@ function runHybridAudit(input: unknown, policy: unknown, records?: { value: unkn
   // stage ran. `audit(input, policy)` keeps the spend words of 0.23.0, also
   // when the classic stage reads a profile through `Object.prototype`.
   const profile =
-    records !== undefined && layer.classic.profile === DECISION_PROFILE ? DECISION_PROFILE : SPEND_PROFILE;
+    withRecords && layer.classic.profile === DECISION_PROFILE ? DECISION_PROFILE : SPEND_PROFILE;
   return withHybridFindings(auditDetailed(layer.classic).report, layer.findings, layer.submittedReceipts, profile);
+}
+
+function runHybridAudit(input: unknown, policy: unknown): AuditReport {
+  const created = createdHybridPolicy(policy);
+  if (!created.ok) return refusedReport(created.finding);
+  return finishHybridAudit(input, created.policy, undefined, false);
 }
 
 /**
@@ -3153,11 +3163,12 @@ export function audit(input: AuditInput | HybridAuditInput, policy?: unknown): A
 }
 
 /**
- * The body of `auditHybrid(input, policy, records)`: the hybrid audit of
- * `audit(input, policy)` with the caller's record pairs as its third argument.
- * `policy` is a `HybridPolicyConfig` only; the classic mode is not one. It is
- * registered with the module that declares the typed `auditHybrid`, which
- * this entry exports.
+ * The body of `auditHybrid(input, policy, records)`: one creation of the
+ * policy and one read of `records`, then today's hybrid audit or the
+ * SHA-512 run when `identity` or `anchorIssuer` holds a value other than
+ * `undefined`. `policy` is a `HybridPolicyConfig` only; the classic mode is
+ * not one. It is registered with the module that declares the typed
+ * `auditHybrid`, which this entry exports.
  */
 function auditRecords(input: unknown, policy: unknown, records: unknown): AuditReport {
   return withIntentionalThrowScope(() => {
@@ -3165,7 +3176,14 @@ function auditRecords(input: unknown, policy: unknown, records: unknown): AuditR
       if (policy === undefined || policy === null || typeof policy !== "object") {
         return refusedReport({ code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" });
       }
-      return runHybridAudit(input, policy, { value: records });
+      const created = createdHybridPolicy(policy);
+      if (!created.ok) return refusedReport(created.finding);
+      const read = readHybridRecordOptions(records, HYBRID_RECORD_MEMBERS_SHA512);
+      if (!read.ok) return refusedReport(read.finding);
+      if (read.identity !== undefined || read.anchorIssuer !== undefined) {
+        return runHybridSha512FromRead(input, created.policy, read);
+      }
+      return finishHybridAudit(input, created.policy, read.pairs, true);
     } catch (err) {
       if (isIntentionalThrow(err)) throw err;
       return safetyNetReport();

@@ -36,6 +36,10 @@
         "types": "./dist/decision-record-sha512.d.ts",
         "import": "./dist/decision-record-sha512.js"
       }
+    },
+    "./sha512": {
+      "types": "./dist/sha512.d.ts",
+      "import": "./dist/sha512.js"
     }
   },
   "files": [

@@ -207,7 +207,7 @@ func usage() {
 
 func generate(args []string) int {
 	fs := flag.NewFlagSet("generate", flag.ExitOnError)
-	set := fs.String("set", "v1", "vector set: v1 or v2")
+	set := fs.String("set", "v1", "vector set: v1, v2 or v3")
 	out := fs.String("out", "interop/pq/v1", "vector directory")
 	probeTS := fs.String("probe-ts", "packages/cose/src/pq-probe-vector.ts", "compiled probe constants (v1 only)")
 	if err := fs.Parse(args); err != nil {
@@ -231,8 +231,22 @@ func generate(args []string) int {
 		}
 		fmt.Printf("wrote %s\n", dir)
 		return 0
+	case "v3":
+		if given["probe-ts"] {
+			fmt.Fprintf(os.Stderr, "pq-interop: generate: -probe-ts applies to -set v1 only\n")
+			return 2
+		}
+		dir := *out
+		if !given["out"] {
+			dir = "interop/pq/v3"
+		}
+		if err := generateV3(dir); err != nil {
+			return fail(err)
+		}
+		fmt.Printf("wrote %s\n", dir)
+		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "pq-interop: generate: unknown -set %q (v1 or v2)\n", *set)
+		fmt.Fprintf(os.Stderr, "pq-interop: generate: unknown -set %q (v1, v2 or v3)\n", *set)
 		return 2
 	}
 	edPriv := ed25519.NewKeyFromSeed(seed(seedEd))
@@ -567,11 +581,11 @@ func writeChecksums(dir string) error {
 
 func verifyCmd(args []string) int {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
-	receipt := fs.String("receipt", "", "hybrid receipt JSON")
-	pins := fs.String("pins", "", "pinned public keys JSON")
+	receipt := fs.String("receipt", "", "hybrid receipt JSON, or v2/v3 vector file with -record")
+	pins := fs.String("pins", "", "pinned public keys JSON, or v2/v3 pins directory with -record")
 	role := fs.String("role", "receipt", "receipt or checkpoint")
 	vector := fs.Bool("vector", false, "file is the vector format; its evidence member is the hybrid wrapper")
-	record := fs.String("record", "receipt", "receipt (the v1 file and pins), or a v2 record: erasure-record, disclosure-record (a v2 vector file and the v2 pins directory)")
+	record := fs.String("record", "receipt", "receipt (the v1 file and pins), a v2 record (v2 vector file and v2 pins directory), or a v3 record: decision-record-classic, decision-record-sha512, checkpoint-sha512 (v3 vector file and v3 pins directory)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -582,6 +596,14 @@ func verifyCmd(args []string) int {
 	}
 	if *receipt == "" || *pins == "" {
 		usage()
+		return 2
+	}
+	if v3AuditFileAt(*receipt) {
+		if _, _, err := roleNames(*role); err != nil {
+			fmt.Fprintf(os.Stderr, "pq-interop: %s\n", err.Error())
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "pq-interop: verify: %s\n", v3AuditFileMessage)
 		return 2
 	}
 	if err := verifyFiles(*receipt, *pins, *role, *vector); err != nil {

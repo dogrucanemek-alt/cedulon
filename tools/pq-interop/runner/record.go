@@ -42,6 +42,11 @@ type recordRow struct {
 	optional []string
 	// role is the pair role the reference reads; "" is the receipt role.
 	role string
+	// v3 selects the v3 signer list and v3 stdout format (including detail
+	// where hasDetail is true). Existing v2 kinds leave both false so their
+	// stdout and stderr do not change by an octet.
+	v3        bool
+	hasDetail bool
 }
 
 var recordRows = map[string]recordRow{
@@ -106,6 +111,27 @@ var recordRows = map[string]recordRow{
 		caller:   map[string]string{"policy": "slh-policy"},
 		role:     "checkpoint",
 	},
+	"decision-record-classic": {
+		verify:   "verifyDecisionRecord",
+		evidence: []string{"record"},
+		caller:   map[string]string{"issuer": "signer", "sha512": "value"},
+		v3:       true,
+	},
+	"decision-record-sha512": {
+		verify:    "verifyHybridDecisionRecordSha512",
+		evidence:  []string{"record"},
+		caller:    map[string]string{"policy": "policy"},
+		v3:        true,
+		hasDetail: true,
+	},
+	"checkpoint-sha512": {
+		verify:    "verifyHybridCheckpointSha512",
+		evidence:  []string{"checkpoint"},
+		caller:    map[string]string{"policy": "policy"},
+		role:      "checkpoint",
+		v3:        true,
+		hasDetail: true,
+	},
 }
 
 // hybridRootNames are the members of a dispute opening's hybrid roots, in
@@ -141,7 +167,7 @@ func unusable(format string, args ...any) error { return usageError{msg: fmt.Spr
 func verifyRecordCmd(record, filePath, pinsDir, role string, roleGiven, vector bool) int {
 	row, ok := recordRows[record]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "pq-interop: verify: unknown -record %q (receipt, erasure-record, disclosure-record, dispute-opening, recipient-retention, rail-extract, effect-extract, manifest, decision-record, inclusion, countersign, blinded-holder, checkpoint-slh)\n", record)
+		fmt.Fprintf(os.Stderr, "pq-interop: verify: unknown -record %q (receipt, erasure-record, disclosure-record, dispute-opening, recipient-retention, rail-extract, effect-extract, manifest, decision-record, inclusion, countersign, blinded-holder, checkpoint-slh, decision-record-classic, decision-record-sha512, checkpoint-sha512)\n", record)
 		return 2
 	}
 	pairRole := row.role
@@ -152,12 +178,20 @@ func verifyRecordCmd(record, filePath, pinsDir, role string, roleGiven, vector b
 		fmt.Fprintf(os.Stderr, "pq-interop: verify: -record %s uses the %s pair role; -role %s is not allowed\n", record, pairRole, role)
 		return 2
 	}
+	set := "v2"
+	if row.v3 {
+		set = "v3"
+	}
 	if vector {
-		fmt.Fprintf(os.Stderr, "pq-interop: verify: -vector names the v1 format; a -record file is a v2 vector file\n")
+		fmt.Fprintf(os.Stderr, "pq-interop: verify: -vector names the v1 format; a -record file is a %s vector file\n", set)
 		return 2
 	}
 	if filePath == "" || pinsDir == "" {
-		fmt.Fprintf(os.Stderr, "usage: pq-interop verify -record %s -receipt <v2 vector file> -pins <v2 pins directory>\n", record)
+		fmt.Fprintf(os.Stderr, "usage: pq-interop verify -record %s -receipt <%s vector file> -pins <%s pins directory>\n", record, set, set)
+		return 2
+	}
+	if row.v3 && v3AuditFileAt(filePath) {
+		fmt.Fprintf(os.Stderr, "pq-interop: verify: %s\n", v3AuditFileMessage)
 		return 2
 	}
 	ref, err := verifyRecordFile(record, filePath, pinsDir)
@@ -172,6 +206,25 @@ func verifyRecordCmd(record, filePath, pinsDir, role string, roleGiven, vector b
 	if ref == nil {
 		fmt.Println(`{"verdict":"accepted"}`)
 		return 0
+	}
+	if row.v3 {
+		var body map[string]string
+		if row.hasDetail {
+			body = map[string]string{"verdict": "refused", "code": ref.code, "detail": ref.detail}
+		} else {
+			body = map[string]string{"verdict": "refused"}
+		}
+		out, err := json.Marshal(body)
+		if err != nil {
+			return fail(err)
+		}
+		fmt.Println(string(out))
+		if row.hasDetail {
+			fmt.Fprintf(os.Stderr, "pq-interop: %s: %s\n", ref.code, ref.detail)
+		} else {
+			fmt.Fprintf(os.Stderr, "pq-interop: refused: %s\n", ref.detail)
+		}
+		return 1
 	}
 	out, err := json.Marshal(map[string]string{"verdict": "refused", "code": ref.code})
 	if err != nil {
@@ -198,6 +251,10 @@ func verifyRecordFile(record, filePath, pinsDir string) (*refusal, error) {
 		return nil, err
 	}
 	pins := pinReader{dir: pinsDir, read: map[string]*pinPair{}, texts: map[string]pinsJSON{}}
+	if row.v3 {
+		pins.signers = v3Signers
+		pins.setName = "v3"
+	}
 	cty, _ := contentTypeOf(record)
 	switch record {
 	case "erasure-record":
@@ -277,6 +334,31 @@ func verifyRecordFile(record, filePath, pinsDir string) (*refusal, error) {
 			return nil, errSlhUnchecked
 		}
 		return ref, nil
+	case "decision-record-classic":
+		issuerPem, err := pins.signerEdPem(caller, "issuer")
+		if err != nil {
+			return nil, err
+		}
+		shaVal, _ := caller.get("sha512")
+		if shaVal.kind != jsStr {
+			return nil, unusable("input.caller.sha512: not a string")
+		}
+		rec, ok := evidence.get("record")
+		return verifyDecisionClassicVector(rec, ok, issuerPem, shaVal.s), nil
+	case "decision-record-sha512":
+		policy, err := pins.policyV3(caller, "policy")
+		if err != nil {
+			return nil, err
+		}
+		rec, ok := evidence.get("record")
+		return verifyHybridDecisionSha512Vector(rec, ok, policy, cty), nil
+	case "checkpoint-sha512":
+		policy, err := pins.policyV3(caller, "policy")
+		if err != nil {
+			return nil, err
+		}
+		cp, ok := evidence.get("checkpoint")
+		return verifyHybridCheckpointSha512Vector(cp, ok, policy, cty), nil
 	}
 	return nil, unusable("unknown record %q", record)
 }
@@ -399,16 +481,26 @@ func contains(list []string, s string) bool {
 
 // pinReader reads each named pin file of the -pins directory once.
 type pinReader struct {
-	dir   string
-	read  map[string]*pinPair
-	texts map[string]pinsJSON
+	dir     string
+	read    map[string]*pinPair
+	texts   map[string]pinsJSON
+	signers []string
+	setName string
 	// slh holds the SLH-DSA pin files read; it is made on first use.
 	slh map[string]*slhKey
 }
 
+func (r *pinReader) allowedSigners() ([]string, string) {
+	if len(r.signers) > 0 {
+		return r.signers, r.setName
+	}
+	return v2Signers, "v2"
+}
+
 func (r *pinReader) text(name, at string) (pinsJSON, error) {
-	if !contains(v2Signers, name) {
-		return pinsJSON{}, unusable("%s: %q is not a v2 signer", at, name)
+	allowed, setName := r.allowedSigners()
+	if !contains(allowed, name) {
+		return pinsJSON{}, unusable("%s: %q is not a %s signer", at, name, setName)
 	}
 	if p, ok := r.texts[name]; ok {
 		return p, nil
@@ -473,12 +565,59 @@ func (r *pinReader) names(v jsVal, at string, min int) ([]string, error) {
 	if v.kind != jsArr || len(v.arr) < min {
 		return nil, unusable("%s: a list of signer names", at)
 	}
+	allowed, setName := r.allowedSigners()
 	out := make([]string, len(v.arr))
 	for i, item := range v.arr {
-		if item.kind != jsStr || !contains(v2Signers, item.s) {
-			return nil, unusable("%s[%d]: not a v2 signer", at, i)
+		if item.kind != jsStr || !contains(allowed, item.s) {
+			return nil, unusable("%s[%d]: not a %s signer", at, i, setName)
 		}
 		out[i] = item.s
+	}
+	return out, nil
+}
+
+func (r *pinReader) signerEdPem(obj *jsonObject, member string) (string, error) {
+	at := "input.caller." + member
+	v, _ := obj.get(member)
+	if v.kind != jsStr {
+		return "", unusable("%s: not a string", at)
+	}
+	text, err := r.text(v.s, at)
+	if err != nil {
+		return "", err
+	}
+	return text.Ed25519SpkiPem, nil
+}
+
+// policyV3 enforces createHybridPolicy's issuerId and pin-count rules
+// (packages/cose/src/pq-policy.ts) for v3 SHA-512 hybrid kinds only; existing
+// v2 kinds keep pins.policy unchanged.
+// createHybridPolicy also refuses two different keys of one algorithm sharing
+// a kid; the four distinct v3 pin files cannot produce that collision.
+func (r *pinReader) policyV3(caller *jsonObject, member string) ([]*pinPair, error) {
+	at := "input.caller." + member
+	v, _ := caller.get(member)
+	ref, err := exactMembers(v, at, []string{"issuerId", "pins"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := ref.get("issuerId")
+	if id.kind != jsStr || !validIssuerID(id.s) {
+		return nil, unusable("%s.issuerId: invalid issuerId", at)
+	}
+	pinsVal, _ := ref.get("pins")
+	names, err := r.names(pinsVal, at+".pins", 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(names) > hybridPairMax {
+		return nil, unusable("%s.pins: at most %d pins", at, hybridPairMax)
+	}
+	out := make([]*pinPair, len(names))
+	for i, name := range names {
+		if out[i], err = r.pair(name, at); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

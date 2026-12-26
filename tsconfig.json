@@ -14,11 +14,15 @@
     "baseUrl": ".",
     "paths": {
       "@cedulon/core/decision-record-sha512": ["packages/core/src/decision-record-sha512.ts"],
+      "@cedulon/core/sha512": ["packages/core/src/sha512.ts"],
       "@cedulon/cose/decision-record-sha512": ["packages/cose/src/decision-record-sha512.ts"],
       "@cedulon/cose/checkpoint-sha512": ["packages/cose/src/checkpoint-sha512.ts"],
       "@cedulon/cose/canonical-local": ["packages/cose/src/canonical-local.ts"],
+      "@cedulon/cose/sha512": ["packages/cose/src/sha512.ts"],
       "@cedulon/checkpoint/checkpoint-sha512": ["packages/checkpoint/src/checkpoint-sha512.ts"],
+      "@cedulon/checkpoint/sha512": ["packages/checkpoint/src/sha512.ts"],
       "@cedulon/effect-extract/effect-sha512": ["packages/effect-extract/src/effect-sha512.ts"],
+      "@cedulon/effect-extract/sha512": ["packages/effect-extract/src/sha512.ts"],
       "@cedulon/audit/hybrid-audit-sha512": ["packages/audit/src/hybrid-audit-sha512.ts"],
       "@cedulon/*": ["packages/*/src/index.ts"]
     }

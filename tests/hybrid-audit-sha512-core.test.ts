@@ -1,11 +1,12 @@
 /**
  * The SHA-512 audit core: sound ranges, starts, segments, checkpoints,
  * attestation, extracts, retention, and the stored H5a reports of `audit`
- * and `auditHybrid`. The public package root still refuses `identity`.
+ * and `auditHybrid`. Public `auditHybrid` runs the same SHA-512 body when
+ * `records.identity` or `records.anchorIssuer` holds a value.
  *
  * Cases that need the new run are red on the H5b base because
- * `auditHybridSha512` is not there. The H5a equality cases, the empty
- * extract pin, and the public refusal of `identity` are pins.
+ * `auditHybridSha512` is not there. The H5a equality cases and the empty
+ * extract pin are pins.
  *
  * Verifier calls are counted by a load hook on the built packages, so the
  * hook is registered before any package loads.

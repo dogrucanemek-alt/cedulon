@@ -1,0 +1,95 @@
+{
+  "expected": {
+    "findings": [
+      {
+        "code": "window-coverage",
+        "detail": "decision record nonce=cedulon-pq-v3-c-last-nonce ts=1767225601000 is in no checkpoint window",
+        "id": "cedulon-pq-v3-c-last-nonce"
+      }
+    ],
+    "guarantee": "conditional",
+    "ok": false,
+    "warnings": [
+      {
+        "code": "unauthenticated-extract",
+        "detail": "no effect extract was supplied; the rows arrived unsigned, so the completeness guarantee is conditional",
+        "id": "extract"
+      }
+    ]
+  },
+  "input": {
+    "input": {
+      "checkpoints": [
+        {
+          "claims": {
+            "chainHeadHash": "8757e216021dc42a31405b86cedf4a819c82283456b336713c9aefb87c3f3745",
+            "endMs": 1767225601000,
+            "epoch": 0,
+            "prevCheckpointHash": null,
+            "receiptCount": 1,
+            "startMs": 1767225600000,
+            "totals": {
+              "allow": "0",
+              "defer": "0",
+              "deny": "1"
+            }
+          },
+          "coseHex": "845833a301320378236170706c69636174696f6e2f636564756c6f6e2d636865636b706f696e742b63626f720448206bbfc56b181035a05893a73a000111d4003a000111d51b0000019b76daa8003a000111d61b0000019b76daabe83a000111d7013a000111d87840383735376532313630323164633432613331343035623836636564663461383139633832323833343536623333363731336339616566623837633366333734353a000111d9a36464656e79613165616c6c6f77613065646566657261303a000111daf65840568c0979c0ca9eccc0c139ec2a309130833aae8c4e8b1f419fc445e1cfb8723e95745d48f43fbf2d4d185cecd892aec1c0e67840ce254fbdba58d5860ad84f04",
+          "encoding": "cose",
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALH2lGSlidkKBmQ2v4VEK6ELq1DOM+4ZuY+v0kEiBE+Q=\n-----END PUBLIC KEY-----\n"
+        }
+      ],
+      "issuerTrust": {
+        "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALH2lGSlidkKBmQ2v4VEK6ELq1DOM+4ZuY+v0kEiBE+Q=\n-----END PUBLIC KEY-----\n"
+      },
+      "profile": {
+        "$ref": "DECISION_PROFILE"
+      },
+      "receipts": [
+        {
+          "claims": {
+            "decider": "206bbfc56b181035cc66e1ff7f3402f5fe5b40576843b4b4dccf1714d3f3d7d6",
+            "decision": "deny",
+            "effectClass": null,
+            "effectHash": null,
+            "inputsHash": null,
+            "nonce": "cedulon-pq-v3-c-0-nonce",
+            "policyHash": "f84a71a71eecd25626a6bbe4bade2d617d59f78fa027a0b0846c03dae075ba9e",
+            "prevRecordHash": null,
+            "reasonCode": "policy-deny",
+            "ref": null,
+            "requestHash": "5010061158d3a8d7de3d0e71d134208a65ec977d3e1dd75ce00f27e944e53888",
+            "subject": "cedulon-pq-v3 classic subject 0",
+            "timestampMs": 1767225600000
+          },
+          "coseHex": "845838a301320378286170706c69636174696f6e2f636564756c6f6e2d6465636973696f6e2d7265636f72642b63626f720448206bbfc56b181035a0590160ad3a000113647840323036626266633536623138313033356363363665316666376633343032663566653562343035373638343362346234646363663137313464336633643764363a00011365781f636564756c6f6e2d70712d763320636c6173736963207375626a65637420303a000113667840353031303036313135386433613864376465336430653731643133343230386136356563393737643365316464373563653030663237653934346535333838383a000113677840663834613731613731656563643235363236613662626534626164653264363137643539663738666130323761306230383436633033646165303735626139653a00011368f63a000113696464656e793a0001136a6b706f6c6963792d64656e793a0001136bf63a0001136cf63a0001136d1b0000019b76daa8003a0001136e77636564756c6f6e2d70712d76332d632d302d6e6f6e63653a0001136ff63a00011370f65840b224976d5b6f8ed63abce58c20912ef44dba7188c44c2d9cf5ec92e302ee2b8adb10aa3523ea0889311dca9550ba82658e37ad866e2c0c7bcc3a2092ed228d0f",
+          "encoding": "cose",
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALH2lGSlidkKBmQ2v4VEK6ELq1DOM+4ZuY+v0kEiBE+Q=\n-----END PUBLIC KEY-----\n"
+        },
+        {
+          "claims": {
+            "decider": "206bbfc56b181035cc66e1ff7f3402f5fe5b40576843b4b4dccf1714d3f3d7d6",
+            "decision": "deny",
+            "effectClass": null,
+            "effectHash": null,
+            "inputsHash": null,
+            "nonce": "cedulon-pq-v3-c-last-nonce",
+            "policyHash": "083de9a732c5a516c6c660755ec27bacddb438dcacee579eeee6c9b1b5ef9392",
+            "prevRecordHash": "8757e216021dc42a31405b86cedf4a819c82283456b336713c9aefb87c3f3745",
+            "reasonCode": "policy-deny",
+            "ref": null,
+            "requestHash": "e4a6171b8d88fe0bd68b00756935c9c8b22681a27072a93659cdd2d643a678d1",
+            "subject": "cedulon-pq-v3 classic subject 1",
+            "timestampMs": 1767225601000
+          },
+          "coseHex": "845838a301320378286170706c69636174696f6e2f636564756c6f6e2d6465636973696f6e2d7265636f72642b63626f720448206bbfc56b181035a05901a5ad3a000113647840323036626266633536623138313033356363363665316666376633343032663566653562343035373638343362346234646363663137313464336633643764363a00011365781f636564756c6f6e2d70712d763320636c6173736963207375626a65637420313a000113667840653461363137316238643838666530626436386230303735363933356339633862323236383161323730373261393336353963646432643634336136373864313a000113677840303833646539613733326335613531366336633636303735356563323762616364646234333864636163656535373965656565366339623162356566393339323a00011368f63a000113696464656e793a0001136a6b706f6c6963792d64656e793a0001136bf63a0001136cf63a0001136d1b0000019b76daabe83a0001136e781a636564756c6f6e2d70712d76332d632d6c6173742d6e6f6e63653a0001136f7840383735376532313630323164633432613331343035623836636564663461383139633832323833343536623333363731336339616566623837633366333734353a00011370f65840300bdee1d4143b6eae0005980dcd70f4c180aeacb588af413c21664831e09c151aee90e2614ddec63c03c7b734e8ff2cb481955f6af09ba1e8cec51023193106",
+          "encoding": "cose",
+          "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEALH2lGSlidkKBmQ2v4VEK6ELq1DOM+4ZuY+v0kEiBE+Q=\n-----END PUBLIC KEY-----\n"
+        }
+      ],
+      "settlements": []
+    }
+  },
+  "record": "range-audit-classic",
+  "verify": "audit"
+}
