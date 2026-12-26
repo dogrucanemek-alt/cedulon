@@ -194,11 +194,32 @@ export function decodeCbor(bytes: Uint8Array): CborVal {
  * array uses it, for its 29,792-octet signature.
  */
 export function decodeCborWithStringBound(bytes: Uint8Array, maxString: number): CborVal {
+  return decodeCborItem(bytes, maxString);
+}
+
+/**
+ * Decode a SHA-512 checkpoint payload. A repeated key inside the map at
+ * label -70113 is `checkpoint-transition-invalid`. Every other refusal
+ * keeps the name `decodeCbor` throws. Not exported from the package root.
+ */
+export function decodeCborSha512CheckpointPayload(bytes: Uint8Array): CborVal {
+  return decodeCborItem(bytes, CBOR_MAX_STRING, {
+    classifyTransitionDuplicate: true,
+    insideTransition: false,
+  });
+}
+
+type DecodeWalk = {
+  classifyTransitionDuplicate: boolean;
+  insideTransition: boolean;
+};
+
+function decodeCborItem(bytes: Uint8Array, maxString: number, walk?: DecodeWalk): CborVal {
   if (bytes.length > CBOR_MAX_BYTES) {
     throw new Error("cbor-too-large");
   }
   const r: Reader = { bytes: Buffer.from(bytes), offset: 0, maxString };
-  const value = readVal(r, 0);
+  const value = readVal(r, 0, walk);
   if (r.offset !== r.bytes.length) {
     throw new Error("cbor-trailing");
   }
@@ -218,7 +239,7 @@ export function decodeCborWithStringBound(bytes: Uint8Array, maxString: number):
   return value;
 }
 
-function readVal(r: Reader, depth: number): CborVal {
+function readVal(r: Reader, depth: number, walk?: DecodeWalk): CborVal {
   if (depth > CBOR_MAX_DEPTH) {
     throw new Error("cbor-too-deep");
   }
@@ -280,8 +301,12 @@ function readVal(r: Reader, depth: number): CborVal {
       throw new Error("cbor-eof");
     }
     const arr: CborVal[] = [];
+    const childWalk =
+      walk === undefined
+        ? undefined
+        : { classifyTransitionDuplicate: walk.classifyTransitionDuplicate, insideTransition: walk.insideTransition };
     for (let i = 0; i < n; i += 1) {
-      arr.push(readVal(r, depth + 1));
+      arr.push(readVal(r, depth + 1, childWalk));
     }
     return arr;
   }
@@ -293,12 +318,25 @@ function readVal(r: Reader, depth: number): CborVal {
   }
   const entries: Array<[CborVal, CborVal]> = [];
   const seen = new Set<string>();
+  const payloadMap = walk?.classifyTransitionDuplicate === true && depth === 0;
+  const thisIsTransition = walk?.insideTransition === true;
   for (let i = 0; i < n; i += 1) {
-    const key = readVal(r, depth + 1);
-    const val = readVal(r, depth + 1);
+    const keyWalk =
+      walk === undefined
+        ? undefined
+        : { classifyTransitionDuplicate: walk.classifyTransitionDuplicate, insideTransition: walk.insideTransition };
+    const key = readVal(r, depth + 1, keyWalk);
+    const valueWalk =
+      walk === undefined
+        ? undefined
+        : {
+            classifyTransitionDuplicate: walk.classifyTransitionDuplicate,
+            insideTransition: walk.insideTransition || (payloadMap && key === -70113),
+          };
+    const val = readVal(r, depth + 1, valueWalk);
     const id = Buffer.from(encodeCbor(key)).toString("hex");
     if (seen.has(id)) {
-      throw new Error("cbor-duplicate-key");
+      throw new Error(thisIsTransition ? "checkpoint-transition-invalid" : "cbor-duplicate-key");
     }
     seen.add(id);
     entries.push([key, val]);

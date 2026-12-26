@@ -9,9 +9,16 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
+    "customConditions": ["development", "cedulon-internal"],
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
+      "@cedulon/core/decision-record-sha512": ["packages/core/src/decision-record-sha512.ts"],
+      "@cedulon/cose/decision-record-sha512": ["packages/cose/src/decision-record-sha512.ts"],
+      "@cedulon/cose/checkpoint-sha512": ["packages/cose/src/checkpoint-sha512.ts"],
+      "@cedulon/cose/canonical-local": ["packages/cose/src/canonical-local.ts"],
+      "@cedulon/checkpoint/checkpoint-sha512": ["packages/checkpoint/src/checkpoint-sha512.ts"],
+      "@cedulon/effect-extract/effect-sha512": ["packages/effect-extract/src/effect-sha512.ts"],
       "@cedulon/*": ["packages/*/src/index.ts"]
     }
   },

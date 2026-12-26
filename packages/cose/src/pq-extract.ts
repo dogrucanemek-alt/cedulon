@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mapGet, type CborMap } from "./cbor.ts";
+import { CBOR_MAX_STRING, mapGet, type CborMap } from "./cbor.ts";
 import {
   COSE_HDR_ALG,
   COSE_HDR_CONTENT_TYPE,
@@ -17,10 +17,13 @@ import {
   fail,
   openCose,
   pairProblem,
+  pairProblemVersion2,
   readHex,
   signPqHalf,
+  signPqHalfWithVersion,
   type HybridVerifyFailure,
   type HybridVerifyResult,
+  type PairVersion,
 } from "./pq-cose.ts";
 import {
   ED25519_SIG_LEN,
@@ -92,6 +95,38 @@ export function signPqExtractSign1(
 }
 
 /**
+ * Internal version 2 extract PQ half. The payload length is checked alone
+ * (`payload.length > CBOR_MAX_STRING`); the RFC 8785 octets are not CBOR, so
+ * they are not decoded. The pair digest is SHA-512 of `anchoredOctets`.
+ * Not a package export.
+ */
+export function signPqExtractSign1Version2(
+  payload: Uint8Array,
+  anchoredOctets: Uint8Array,
+  pqSigner: PqSigner,
+  expectedContentType: string,
+): Uint8Array {
+  if (payload.length > CBOR_MAX_STRING) {
+    throw new Error("cbor-too-large");
+  }
+  if (!EXTRACT_CONTENT_TYPES.has(expectedContentType)) {
+    throw new Error("pq-suite-mismatch");
+  }
+  if (pqSigner.alg !== -50) {
+    throw new Error("cose-key-type");
+  }
+  const parsed = parsePublicSpki(pqSigner.publicKeyPem, "ml-dsa-87");
+  if (!parsed.ok) {
+    throw new Error("cose-key-type");
+  }
+  if (!ensureSignProbe()) {
+    throw new Error("pq-unsupported-runtime");
+  }
+  const digest = createHash("sha512").update(anchoredOctets).digest();
+  return signPqHalfWithVersion(Uint8Array.from(payload), digest, parsed.der, pqSigner, expectedContentType, 2);
+}
+
+/**
  * Both halves of a hybrid extract under the caller's policy, `receipt` role.
  * One own-data snapshot of the four members is taken; nothing is read from
  * the extract after it. A classic extract (no `pqCoseHex`) and a hybrid one
@@ -108,7 +143,24 @@ export function verifyHybridExtractEnvelope(
   readClassic: (members: HybridExtractMembers) => HybridExtractClassic,
 ): HybridVerifyResult {
   try {
-    return verifyExtractInner(extract, policy, expectedContentType, readClassic);
+    return verifyExtractInner(extract, policy, expectedContentType, readClassic, 1);
+  } catch {
+    return fail("pq-signature-bad", "pq-verify");
+  }
+}
+
+/**
+ * Internal version 2 extract envelope check. The required pair version is 2,
+ * taken from this function, not from the header. Not a package export.
+ */
+export function verifyHybridExtractEnvelopeVersion2(
+  extract: unknown,
+  policy: HybridPolicy,
+  expectedContentType: string,
+  readClassic: (members: HybridExtractMembers) => HybridExtractClassic,
+): HybridVerifyResult {
+  try {
+    return verifyExtractInner(extract, policy, expectedContentType, readClassic, 2);
   } catch {
     return fail("pq-signature-bad", "pq-verify");
   }
@@ -126,6 +178,7 @@ function verifyExtractInner(
   policy: HybridPolicy,
   expectedContentType: string,
   readClassic: (members: HybridExtractMembers) => HybridExtractClassic,
+  pairVersion: PairVersion,
 ): HybridVerifyResult {
   if (!(policy instanceof HybridPolicy) || !isPinnedPolicy(policy)) {
     return fail("hybrid-policy-invalid", "policy");
@@ -181,7 +234,7 @@ function verifyExtractInner(
   if (!pq.ok) {
     return fail("pq-signature-bad", pq.detail);
   }
-  const profile = extractProfileProblem(pq.header, pq.msg.payload, classic, expectedContentType);
+  const profile = extractProfileProblem(pq.header, pq.msg.payload, classic, expectedContentType, pairVersion);
   if (profile !== null) {
     return fail("pq-suite-mismatch", profile);
   }
@@ -321,6 +374,7 @@ function extractProfileProblem(
   pqPayload: Uint8Array,
   classic: { payload: Uint8Array; anchoredOctets: Uint8Array },
   expectedContentType: string,
+  pairVersion: PairVersion,
 ): string | null {
   let sawPair = false;
   for (const [key] of header.$map) {
@@ -343,6 +397,10 @@ function extractProfileProblem(
   if (!bytesEqual(pqPayload, classic.payload)) {
     return "payload";
   }
+  const pair = mapGet(header, PAIR);
+  if (pairVersion === 2) {
+    return pairProblemVersion2(pair, classic.anchoredOctets);
+  }
   const digest = createHash("sha384").update(classic.anchoredOctets).digest();
-  return pairProblem(mapGet(header, PAIR), digest);
+  return pairProblem(pair, digest);
 }
