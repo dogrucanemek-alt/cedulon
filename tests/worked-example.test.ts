@@ -26,6 +26,7 @@ import {
   WINDOW_END_MS,
   WINDOW_START_MS,
 } from "../examples/worked-10try/run.ts";
+import { requirePositiveRuntime } from "./pq-fixtures.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const exampleDir = join(root, "examples", "worked-10try");
@@ -228,6 +229,7 @@ describe("Appendix C worked example can be re-run from published seeds", () => {
     assert.match(readme, /OpenTimestamps calendar/);
     assert.match(readme, /hedged/);
     if (example.pq.skipped || example.issuerMlDsa87 === null) {
+      assert.equal(requirePositiveRuntime(), false);
       assert.match(readme, /PQ part skipped for this runtime/);
       return;
     }

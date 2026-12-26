@@ -418,10 +418,14 @@ describe("pre-release and post-release split", () => {
     assert.ok(count >= 3, "expected at least three live-latest checks inside published-as claims");
   });
 
-  it("runs blinded receipts and dispute disclosure inside test:pq", () => {
+  it("runs every test file that needs ML-DSA inside test:pq", () => {
+    // On Node 22 their positive cases return early, and no other pull request job runs them.
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts: Record<string, string> };
-    const script = pkg.scripts["test:pq"] ?? "";
-    assert.equal(script.includes("tests/blinded-receipt.test.ts"), true);
-    assert.equal(script.includes("tests/dispute-disclosure.test.ts"), true);
+    const listed = new Set((pkg.scripts["test:pq"] ?? "").split(" "));
+    const needs = readdirSync(join(root, "tests"))
+      .filter((name) => name.endsWith(".test.ts") && /requirePositiveRuntime\(\)/.test(readFileSync(join(root, "tests", name), "utf8")))
+      .map((name) => `tests/${name}`);
+    assert.ok(needs.includes("tests/blinded-receipt.test.ts"));
+    assert.deepEqual(needs.filter((file) => !listed.has(file)), []);
   });
 });
