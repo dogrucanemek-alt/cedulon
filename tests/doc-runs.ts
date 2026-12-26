@@ -2,10 +2,11 @@ import { runBounded } from "../scripts/bounded-run.ts";
 import { npmCli } from "./helpers/npm-cli.ts";
 
 /**
- * Bound on one documented command. Measured on Windows at 2.4 s for
- * `npx tsc --noEmit` and under 0.5 s for each `npm run` script.
+ * Bound on one documented command. Measured for `npx tsc --noEmit`: 2.4 s on
+ * Windows, and 14 to 26 s on GitHub's macOS runners, where it went past 30 s
+ * once the SHA-512 sources were there. Each `npm run` script took under 0.5 s.
  */
-export const DOCUMENTED_COMMAND_TIMEOUT_MS = 30_000;
+export const DOCUMENTED_COMMAND_TIMEOUT_MS = 120_000;
 const DOCUMENTED_OUTPUT_BYTES = 1024 * 1024;
 
 /** A fenced ```bash block immediately followed by a fenced block with no language. */
