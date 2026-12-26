@@ -29,6 +29,12 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./hybrid-audit-sha512": {
+      "cedulon-internal": {
+        "types": "./dist/hybrid-audit-sha512.d.ts",
+        "import": "./dist/hybrid-audit-sha512.js"
+      }
     }
   },
   "files": [

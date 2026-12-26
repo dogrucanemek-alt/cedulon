@@ -9,6 +9,7 @@ import {
   createHybridPolicy,
   policyHasCheckpointSlh,
   verifyCheckpointSlh,
+  type HybridEnvelopeClassicResult,
   type HybridPolicy,
   type HybridVerifyResult,
   type PqSigner,
@@ -190,7 +191,7 @@ export function verifyHybridCheckpointSha512(
   policy: HybridPolicy,
   slh?: unknown,
 ): HybridVerifyResult {
-  const verified = verifyHalvesSha512(evidence, policy);
+  const verified = verifyHybridCheckpointSha512WithClassic(evidence, policy);
   if (!verified.ok) {
     return verified;
   }
@@ -198,6 +199,18 @@ export function verifyHybridCheckpointSha512(
     return { ok: true };
   }
   return verifyCheckpointSlh(verified.classicOctets, slh, policy);
+}
+
+/**
+ * The version 2 checkpoint halves under the checkpoint pairs of `policy`.
+ * On success it returns the pair that verified and the classic octets that
+ * path read. The SLH-DSA check stays on `verifyHybridCheckpointSha512`.
+ */
+export function verifyHybridCheckpointSha512WithClassic(
+  evidence: unknown,
+  policy: HybridPolicy,
+): HybridEnvelopeClassicResult {
+  return verifyHalvesSha512(evidence, policy);
 }
 
 /**

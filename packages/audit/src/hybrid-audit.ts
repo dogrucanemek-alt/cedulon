@@ -294,6 +294,8 @@ function malformed(id: string, detail: string): { ok: false; finding: Malformed 
 const RECORD_PAIR_MEMBERS = ["rail", "effect", "manifest", "witness", "payee"] as const;
 const RECORD_FLAG_MEMBERS = ["holder", "strict"] as const;
 const RECORD_MEMBERS: ReadonlySet<string> = new Set([...RECORD_PAIR_MEMBERS, ...RECORD_FLAG_MEMBERS]);
+/** The seven members of today, plus `identity` and `anchorIssuer`. */
+export const HYBRID_RECORD_MEMBERS_SHA512: ReadonlySet<string> = new Set([...RECORD_MEMBERS, "identity", "anchorIssuer"]);
 
 /**
  * A `HybridPolicy` that `createHybridPolicy` built. The pinned set is asked
@@ -315,7 +317,10 @@ function isBuiltPolicy(value: unknown): value is HybridPolicy {
  */
 export function readHybridRecordOptions(
   records: unknown,
-): { ok: true; pairs: HybridRecordPairs } | { ok: false; finding: Malformed } {
+  members: ReadonlySet<string> = RECORD_MEMBERS,
+):
+  | { ok: true; pairs: HybridRecordPairs; identity: unknown; anchorIssuer: unknown }
+  | { ok: false; finding: Malformed } {
   if (records === null || typeof records !== "object" || types.isProxy(records)) {
     return malformed("records", "hybrid-policy-invalid");
   }
@@ -323,7 +328,7 @@ export function readHybridRecordOptions(
   if (proto !== Object.prototype && proto !== null) return malformed("records", "hybrid-policy-invalid");
   const read = new Map<string, unknown>();
   for (const key of Reflect.ownKeys(records)) {
-    if (typeof key !== "string" || !RECORD_MEMBERS.has(key)) return malformed("records", "hybrid-policy-invalid");
+    if (typeof key !== "string" || !members.has(key)) return malformed("records", "hybrid-policy-invalid");
     const desc = Object.getOwnPropertyDescriptor(records, key);
     if (desc === undefined || !("value" in desc) || desc.enumerable !== true) {
       return malformed("records", "hybrid-policy-invalid");
@@ -348,7 +353,12 @@ export function readHybridRecordOptions(
     holder: strict || read.get("holder") === true,
     strict,
   });
-  return { ok: true, pairs };
+  return {
+    ok: true,
+    pairs,
+    identity: members.has("identity") ? read.get("identity") : undefined,
+    anchorIssuer: members.has("anchorIssuer") ? read.get("anchorIssuer") : undefined,
+  };
 }
 
 /**
@@ -777,7 +787,7 @@ function isWrapperShape(body: Record<string, unknown>): boolean {
  * Sum the issuer hex envelopes, classic and PQ, and stop before any decode
  * once the budget is crossed. Witness COSE is not an issuer envelope.
  */
-function chargeHexBudget(objects: unknown[], recordHex: unknown[], hex: { charged: number }): void {
+export function chargeHexBudget(objects: unknown[], recordHex: unknown[], hex: { charged: number }): void {
   const add = (value: unknown): void => {
     if (typeof value !== "string") return;
     hex.charged += value.length;
@@ -794,6 +804,31 @@ function chargeHexBudget(objects: unknown[], recordHex: unknown[], hex: { charge
   }
   for (const value of recordHex) add(value);
 }
+
+/** The pre-evidence state both hybrid paths share, after today's refusals. */
+export type HybridLayerPreEvidence = {
+  ok: true;
+  decision: boolean;
+  source: Record<string, unknown>;
+  classic: Record<string, unknown>;
+  receipts: unknown[];
+  checkpoints: unknown[];
+  inclusions: unknown[] | "absent" | "not-array";
+  receiptItems: unknown[];
+  checkpointItems: unknown[];
+  inclusionItems: unknown[];
+  inclusionBodies: unknown[];
+  anchor: unknown;
+  slh: boolean;
+  slhItems: unknown[];
+  anchorSlh: unknown;
+  extractKind: ExtractKind;
+  records: HybridRecordPairs | undefined;
+  run: HybridRun;
+  policy: HybridPolicy;
+  empty: boolean;
+  presentedRecords: unknown;
+};
 
 /**
  * The thin hybrid layer. It reads the caller's input once, applies the classic
@@ -864,9 +899,34 @@ export function prepareHybridLayer(
   carriedAnchor?: Record<string, unknown>,
   checkpointSlhBound?: (count: number) => void,
 ): HybridLayer {
+  const pre = prepareHybridLayerPreEvidence(input, policy, assertBounds, records, run, checkpointSlhBound);
+  if (!pre.ok) return pre;
+  return finishHybridLayer(pre, carriedAnchor);
+}
+
+/**
+ * Today's refusals before evidence, in today's order. `extraBeforeWalk` runs
+ * in the same place as the SLH-DSA list bound, before the plain-data walk.
+ */
+export function prepareHybridLayerPreEvidence(
+  input: unknown,
+  policy: HybridPolicy,
+  assertBounds: (input: AuditInput) => void,
+  records?: HybridRecordPairs,
+  run: HybridRun = createHybridRun(),
+  checkpointSlhBound?: (count: number) => void,
+  extraBeforeWalk?: () => void,
+): HybridLayerPreEvidence | { ok: false; finding: Malformed } {
   const slh = policyHasCheckpointSlh(policy);
   if (slh && checkpointSlhBound === undefined) throw new Error("prepareHybridLayer: no bound for checkpointSlh");
-  const checked = checkLayerInput(input, records, slh ? () => boundInputSlhList(input, checkpointSlhBound!) : undefined);
+  const beforeWalk =
+    slh || extraBeforeWalk !== undefined
+      ? () => {
+          if (slh) boundInputSlhList(input, checkpointSlhBound!);
+          extraBeforeWalk?.();
+        }
+      : undefined;
+  const checked = checkLayerInput(input, records, beforeWalk);
   if (!checked.ok) return checked;
   const { decision } = checked;
   const source = checked.input;
@@ -953,6 +1013,33 @@ export function prepareHybridLayer(
     if (refuseEmpty) return malformed("input", "hybrid-evidence-empty");
   }
 
+  return {
+    ok: true,
+    decision,
+    source,
+    classic,
+    receipts,
+    checkpoints,
+    inclusions,
+    receiptItems,
+    checkpointItems,
+    inclusionItems,
+    inclusionBodies,
+    anchor,
+    slh,
+    slhItems,
+    anchorSlh,
+    extractKind,
+    records,
+    run,
+    policy,
+    empty,
+    presentedRecords,
+  };
+}
+
+function finishHybridLayer(pre: HybridLayerPreEvidence, carriedAnchor?: Record<string, unknown>): HybridLayer {
+  const { decision, source, classic, inclusions, receiptItems, checkpointItems, inclusionItems, inclusionBodies, anchor, slh, slhItems, anchorSlh, extractKind, records, run, policy, empty } = pre;
   // Under `records.holder` (or `strict`), the audience is the copy's own
   // `presentationAudience`, read once here: the classic audit receives the
   // same value from the same copy.
@@ -1019,13 +1106,18 @@ export function prepareHybridLayer(
   };
 }
 
+/** Today's hybrid layer from a pre-evidence state, for a run that is not SHA-512. */
+export function finishHybridLayerToday(pre: HybridLayerPreEvidence): HybridLayer {
+  return finishHybridLayer(pre);
+}
+
 /**
  * The input checks that one layer call and one run over windows share, in
  * A4's order, up to the evidence lists: `records` carried by the input, the
  * decision profile set aside, the plain-data walk over the whole input, then
  * `issuerTrust` and `profile`. One walk over a run counts every window.
- * `beforeWalk`, given only under a policy with `checkpointSlh`, runs right
- * before the walk.
+ * `beforeWalk` runs right before the walk. It bounds `checkpointSlh` under a
+ * policy with that member, and `anchorRecords` in the SHA-512 stage.
  */
 function checkLayerInput(
   input: unknown,
@@ -1041,7 +1133,8 @@ function checkLayerInput(
   // and any value on `audit(input, policy)`, keeps the 0.23.0 order below.
   const decision = records !== undefined && setsDecisionProfile(input);
   // Under a policy with `checkpointSlh`, its lists are bounded before the walk
-  // inspects any element. Without it this is not called.
+  // inspects any element, and so is `anchorRecords` in the SHA-512 stage.
+  // Without either this is not given.
   if (beforeWalk !== undefined) beforeWalk();
   // Data first: after this check nothing the audit reads can run caller code.
   if (!isPlainData(input, decision ? "profile" : undefined)) return malformed("input", "not-data");
@@ -1116,7 +1209,7 @@ function presentCopyErasureRecords(classic: Record<string, unknown>): unknown {
  * decoded again only to be compared. The digest only finds the candidates in
  * one lookup instead of a scan; equal octets decide.
  */
-type Verdicts = {
+export type Verdicts = {
   readonly policy: HybridPolicy;
   readonly records: HybridRecordPairs | undefined;
   readonly run: HybridRun;
@@ -1134,7 +1227,7 @@ type Verdicts = {
   readonly accepted: Map<string, string[]>;
 };
 
-function startVerdicts(
+export function startVerdicts(
   policy: HybridPolicy,
   records: HybridRecordPairs | undefined,
   run: HybridRun,
@@ -1287,7 +1380,7 @@ function judgeReceipts(v: Verdicts, receiptItems: unknown[], findings: HybridFin
 }
 
 /** An accepted checkpoint as the SLH-DSA step sees it: its index in the presented list and its verified classic octets. */
-type AcceptedCheckpoint = { readonly index: number; readonly classicCoseBytes: Uint8Array };
+export type AcceptedCheckpoint = { readonly index: number; readonly classicCoseBytes: Uint8Array };
 
 /**
  * The PQ half of each checkpoint. `accepted`, given only under a policy with
@@ -1362,7 +1455,7 @@ type SlhJudged = {
  * checkpoint here is one the PQ layer accepted; the classic walk still decides
  * it, so an accepted object never makes a checkpoint final on its own.
  */
-function judgeSlhObjects(
+export function judgeSlhObjects(
   v: Verdicts,
   objects: readonly unknown[],
   accepted: readonly AcceptedCheckpoint[],
@@ -1449,10 +1542,10 @@ function keptOnly<T>(list: readonly T[], keep: readonly boolean[]): T[] {
 }
 
 /** The ids of the SLH-DSA findings on an input's or a window's own lists. */
-const SLH_IDS = { object: (j: number) => `checkpointSlh[${j}]`, checkpoint: (index: number) => `checkpoints[${index}]` };
+export const SLH_IDS = { object: (j: number) => `checkpointSlh[${j}]`, checkpoint: (index: number) => `checkpoints[${index}]` };
 
 /** The ids of the SLH-DSA findings on the anchor and its object. */
-const ANCHOR_SLH_IDS = { object: () => "anchorCheckpointSlh", checkpoint: () => "anchor" };
+export const ANCHOR_SLH_IDS = { object: () => "anchorCheckpointSlh", checkpoint: () => "anchor" };
 
 /**
  * The anchor's object, as a list of one judged against the anchor alone, when
@@ -1461,7 +1554,7 @@ const ANCHOR_SLH_IDS = { object: () => "anchorCheckpointSlh", checkpoint: () => 
  * when its object is accepted, and returns false when the anchor is refused
  * as `slh-absent`.
  */
-function judgeAnchorSlh(
+export function judgeAnchorSlh(
   v: Verdicts,
   anchorSlh: unknown,
   classicCoseBytes: Uint8Array | undefined,
@@ -2061,6 +2154,60 @@ let recordsAudit: RecordsAudit | undefined;
 /** The package entry, which holds the classic audit, registers its records audit here once when it loads. */
 export function registerRecordsAudit(run: RecordsAudit): void {
   if (recordsAudit === undefined) recordsAudit = run;
+}
+
+/** The classic audit core, reached with one identity argument. Registered by the package entry. */
+export type Sha512CoreFns = {
+  defaultIdentity: object;
+  /** Throws when the walk throws. Called inside the caller's throw scope. */
+  runCore: (input: AuditInput, identity: object) => AuditReport;
+  sameTotals: (a: Record<string, string>, b: Record<string, string>) => boolean;
+  refusedReport: (finding: { code: string; id: string; detail: string }) => AuditReport;
+  safetyNetReport: () => AuditReport;
+  reportGuarantee: (
+    warnings: Array<{ code: string; id: string; detail: string; severity?: "fail" | "warn" }>,
+    hard: Array<{ code: string; id: string; detail: string; severity?: "fail" | "warn" }>,
+  ) => AuditReport["guarantee"];
+  withHybridFindings: (
+    report: AuditReport,
+    pq: HybridFinding[],
+    submittedReceipts: number,
+    profile: { words: { row: string; record: string }; codes: { rowWithoutRecord: string } },
+  ) => AuditReport;
+  helpers: {
+    recordPrevHash: (record: unknown, pop: unknown, identity: object) => string | null;
+    recordDigest: (record: unknown, pop: unknown, identity: object) => string | null;
+    recordAttestedByPins: (r: unknown, pins: readonly string[], pop: unknown, identity: object) => boolean;
+    chainSegmentStart: (
+      cp: unknown,
+      checkpoints: readonly unknown[],
+      expectedRootPrev: string | null,
+      expectedFirstPrevCheckpoint: string | null,
+      identity: object,
+    ) => string | null | undefined;
+    receiptsOnAuthenticatedChain: (
+      receipts: readonly unknown[],
+      cp: unknown,
+      checkpoints: readonly unknown[],
+      expectedRootPrev: string | null,
+      expectedFirstPrevCheckpoint: string | null,
+      pop: unknown,
+      identity: object,
+    ) => { records: unknown[] | null; reason: string | null };
+    checkpointAttestedByPins: (cp: unknown, pins: readonly string[], identity: object) => boolean;
+  };
+};
+
+let sha512Core: Sha512CoreFns | undefined;
+
+/** The package entry registers the core the SHA-512 identity run calls. */
+export function registerSha512Core(fns: Sha512CoreFns): void {
+  if (sha512Core === undefined) sha512Core = fns;
+}
+
+export function sha512CoreFns(): Sha512CoreFns {
+  if (sha512Core === undefined) throw new Error("auditHybridSha512: the audit entry module is not loaded");
+  return sha512Core;
 }
 
 /**

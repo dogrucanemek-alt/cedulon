@@ -19,7 +19,8 @@ import { CTY_DECISION_RECORD, signCoseSign1 } from "./cose.ts";
 import {
   assertHybridPayloadBound,
   signPqCoseSign1Version2,
-  verifyHybridEnvelopeVersion2,
+  verifyHybridEnvelopeWithClassicVersion2,
+  type HybridEnvelopeClassicResult,
   type HybridVerifyResult,
 } from "./pq-cose.ts";
 import type { HybridPolicy } from "./pq-policy.ts";
@@ -248,5 +249,18 @@ export function signHybridDecisionRecordSha512(
  * pair check. Returns a result and does not throw.
  */
 export function verifyHybridDecisionRecordSha512(evidence: unknown, policy: HybridPolicy): HybridVerifyResult {
-  return verifyHybridEnvelopeVersion2(evidence, policy, "receipt", CTY, decisionClaimsOkSha512);
+  const verified = verifyHybridDecisionRecordSha512WithClassic(evidence, policy);
+  return verified.ok ? { ok: true } : verified;
+}
+
+/**
+ * The same inputs, checks, reads and refusals as
+ * `verifyHybridDecisionRecordSha512`, through the same inner path. On success
+ * it returns the pair that verified and the classic octets that path read.
+ */
+export function verifyHybridDecisionRecordSha512WithClassic(
+  evidence: unknown,
+  policy: HybridPolicy,
+): HybridEnvelopeClassicResult {
+  return verifyHybridEnvelopeWithClassicVersion2(evidence, policy, "receipt", CTY, decisionClaimsOkSha512);
 }

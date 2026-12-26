@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import {
   coseDecodeRefusalHex,
-  createHybridPolicy,
   HybridPolicy,
   decodeCoseSign1,
   decodeProtectedHeader,
@@ -111,9 +110,24 @@ import { SPEND_PROFILE, type ProfileWords, type ReconciliationProfile } from "./
 import { DECISION_PROFILE } from "./profiles/decision.ts";
 import {
   isIntentionalThrow,
-  stampIntentionalThrow,
   withIntentionalThrowScope,
 } from "./intentional-throw.ts";
+import {
+  AUDIT_MAX_CHECKPOINTS,
+  AUDIT_MAX_INCLUSIONS,
+  AUDIT_MAX_RECEIPTS,
+  AUDIT_MAX_SETTLEMENTS,
+  AUDIT_MAX_WINDOWS,
+  assertAuditBounds,
+  assertCheckpointSlhBound,
+  assertTimeAnchorBound,
+  createdHybridPolicy,
+  extractRows,
+  populationOf,
+  throwAuditTooLarge,
+  timeAnchorCount,
+  type Population,
+} from "./bounds.ts";
 import {
   countedFindingTotal,
   findingsCountedOnce,
@@ -134,6 +148,7 @@ import {
   prepareHybridWindowsLayer,
   readHybridRecordOptions,
   registerRecordsAudit,
+  registerSha512Core,
   registerWindowsPrecheck,
   type HybridAuditInput,
   type HybridFinding,
@@ -552,9 +567,13 @@ function checkpointObserver(cp: SignedCheckpoint): ((claims: CheckpointClaims) =
   };
 }
 
-function checkpointAttestedByPins(cp: SignedCheckpoint, pins: readonly string[]): boolean {
+function checkpointAttestedByPins(
+  cp: SignedCheckpoint,
+  pins: readonly string[],
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): boolean {
   const observe = checkpointObserver(cp);
-  return pins.some((pem) => toSpkiDer(pem) !== null && verifyCheckpointUnderPin(cp, pem, observe));
+  return pins.some((pem) => toSpkiDer(pem) !== null && identity.verifyCheckpointUnderPin(cp, pem, observe));
 }
 
 function kidMatchesPin(coseHex: string, pinPem: string): boolean {
@@ -745,21 +764,6 @@ function isSettled(r: SignedReceipt): boolean {
   return r.claims.outcome === "settled";
 }
 
-/**
- * Which population a presented record or extract belongs to is the profile's
- * call, never the body's. A rail may add members to an extract (`effects`
- * included), and a body shape must not re-route a spend audit; under the
- * decision profile every presented document is read as a decision document,
- * so a rail extract there is the wrong document and is refused as such.
- */
-type Population = "spend" | "decision";
-
-function populationOf(
-  profile: ReconciliationProfile<PresentedRecord, PresentedRow> | undefined,
-): Population {
-  return profile !== undefined && profile.id === "decision" ? "decision" : "spend";
-}
-
 function isDecisionRecord(r: PresentedRecord, pop: Population): r is SignedDecisionRecord {
   return pop === "decision";
 }
@@ -777,13 +781,6 @@ function isEffectExtract(x: PresentedExtract, pop: Population): x is SignedEffec
   return pop === "decision";
 }
 
-function extractRows(x: PresentedExtract, pop: Population): PresentedRow[] {
-  // A rail body presented to the decision profile carries no `effects`, and
-  // an effect body presented to the spend profile carries no `settlements`;
-  // an empty row set lets the refusal below name it instead of a crash.
-  return isEffectExtract(x, pop) ? (x.body.effects ?? []) : (x.body.settlements ?? []);
-}
-
 function extractAccountId(x: PresentedExtract, pop: Population): string {
   return isEffectExtract(x, pop) ? x.body.deciderId : x.body.accountId;
 }
@@ -792,11 +789,16 @@ function extractRailId(x: PresentedExtract, pop: Population): string {
   return isEffectExtract(x, pop) ? x.body.channelId : x.body.railId;
 }
 
-function verifyPresentedExtract(x: PresentedExtract, pop: Population, pin?: string): boolean {
+function verifyPresentedExtract(
+  x: PresentedExtract,
+  pop: Population,
+  pin?: string,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): boolean {
   return isEffectExtract(x, pop)
     ? pin
-      ? verifyEffectExtract(x, pin)
-      : verifyEffectExtract(x)
+      ? identity.verifyEffectExtract(x, pin)
+      : identity.verifyEffectExtract(x)
     : pin
       ? verifyRailExtract(x, pin)
       : verifyRailExtract(x);
@@ -811,18 +813,24 @@ function extractVerifiesAgainstPin(
   x: PresentedExtract,
   pop: Population,
   pin?: string | readonly string[],
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
 ): boolean {
   if (pin === undefined) {
-    return verifyPresentedExtract(x, pop);
+    return verifyPresentedExtract(x, pop, undefined, identity);
   }
   return pinPemsOf(pin)
     .filter((pem) => toSpkiDer(pem) !== null)
-    .some((pem) => verifyPresentedExtract(x, pop, pem));
+    .some((pem) => verifyPresentedExtract(x, pop, pem, identity));
 }
 
-function recordAttestedByPins(r: PresentedRecord, pins: readonly string[], pop: Population): boolean {
+function recordAttestedByPins(
+  r: PresentedRecord,
+  pins: readonly string[],
+  pop: Population,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): boolean {
   if (isDecisionRecord(r, pop)) {
-    return pins.some((pem) => toSpkiDer(pem) !== null && verifyDecisionRecord(r, pem));
+    return pins.some((pem) => toSpkiDer(pem) !== null && identity.verifyDecisionRecord(r, pem));
   }
   return receiptAttestedByPins(r, pins);
 }
@@ -831,13 +839,22 @@ export function inCheckpointWindow(timestampMs: number, cp: SignedCheckpoint): b
   return timestampMs >= cp.claims.startMs && timestampMs < cp.claims.endMs;
 }
 
-function recordPrevHash(record: PresentedRecord, pop: Population): string | null {
+function recordPrevHash(
+  record: PresentedRecord,
+  pop: Population,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): string | null {
+  void identity;
   return isDecisionRecord(record, pop) ? record.claims.prevRecordHash : record.claims.prevReceiptHash;
 }
 
-function recordDigest(record: PresentedRecord, pop: Population): string | null {
+function recordDigest(
+  record: PresentedRecord,
+  pop: Population,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): string | null {
   try {
-    return isDecisionRecord(record, pop) ? decisionRecordHash(record) : receiptHash(record);
+    return isDecisionRecord(record, pop) ? identity.decisionRecordHash(record) : identity.receiptHash(record);
   } catch {
     return null;
   }
@@ -853,13 +870,14 @@ function chainSegmentStart(
   checkpoints: readonly SignedCheckpoint[],
   expectedRootPrev: string | null,
   expectedFirstPrevCheckpoint: string | null,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
 ): string | null | undefined {
   const prevHash = cp.claims.prevCheckpointHash;
   if (prevHash === null || prevHash === expectedFirstPrevCheckpoint) return expectedRootPrev;
   for (const other of checkpoints) {
     if (other === cp) continue;
     try {
-      if (checkpointHash(other) === prevHash) return other.claims.chainHeadHash;
+      if (identity.checkpointHash(other) === prevHash) return other.claims.chainHeadHash;
     } catch {
       continue;
     }
@@ -885,13 +903,14 @@ function receiptsOnAuthenticatedChain(
   expectedRootPrev: string | null,
   expectedFirstPrevCheckpoint: string | null,
   pop: Population,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
 ): ChainSegment {
   if (cp.claims.chainHeadHash === null) return { records: [], reason: null };
-  const start = chainSegmentStart(cp, checkpoints, expectedRootPrev, expectedFirstPrevCheckpoint);
+  const start = identity.chainSegmentStart(cp, checkpoints, expectedRootPrev, expectedFirstPrevCheckpoint);
   if (start === undefined) return { records: null, reason: CHAIN_PREV_MISSING };
   const byPrev = new Map<string | null, number[]>();
   receipts.forEach((record, index) => {
-    const prev = recordPrevHash(record, pop);
+    const prev = identity.recordPrevHash(record, pop);
     const list = byPrev.get(prev);
     if (list) list.push(index);
     else byPrev.set(prev, [index]);
@@ -908,7 +927,7 @@ function receiptsOnAuthenticatedChain(
     if (unseen.length !== 1) return { records: null, reason: CHAIN_FORK };
     const index = unseen[0]!;
     const record = receipts[index]!;
-    const digest = recordDigest(record, pop);
+    const digest = identity.recordDigest(record, pop);
     if (digest === null) return { records: null, reason: CHAIN_UNNAMED };
     seen.add(index);
     segment.push(record);
@@ -917,6 +936,128 @@ function receiptsOnAuthenticatedChain(
   }
   return { records: null, reason: CHAIN_UNNAMED };
 }
+
+/**
+ * Internal hash, verify, chain and grammar operations of one audit identity.
+ * The default object is SHA-256. Callers of the package cannot choose another
+ * object in this revision: the three walk functions take it only as an
+ * internal argument, and the package root does not export the type or the
+ * default.
+ */
+type AuditIdentity = {
+  hashClaimRefusal: typeof hashClaimRefusal;
+  malformedHashDetail: (field: string, value: unknown) => string;
+  recordPrevHash: (record: PresentedRecord, pop: Population) => string | null;
+  recordDigest: (record: PresentedRecord, pop: Population) => string | null;
+  recordAttestedByPins: (r: PresentedRecord, pins: readonly string[], pop: Population) => boolean;
+  chainSegmentStart: (
+    cp: SignedCheckpoint,
+    checkpoints: readonly SignedCheckpoint[],
+    expectedRootPrev: string | null,
+    expectedFirstPrevCheckpoint: string | null,
+  ) => string | null | undefined;
+  receiptsOnAuthenticatedChain: (
+    receipts: readonly PresentedRecord[],
+    cp: SignedCheckpoint,
+    checkpoints: readonly SignedCheckpoint[],
+    expectedRootPrev: string | null,
+    expectedFirstPrevCheckpoint: string | null,
+    pop: Population,
+  ) => ChainSegment;
+  checkpointHash: (cp: SignedCheckpoint) => string;
+  receiptHash: (receipt: SignedReceipt) => string;
+  decisionRecordHash: (record: SignedDecisionRecord) => string;
+  verifyCheckpoint: (cp: SignedCheckpoint) => boolean;
+  verifyCheckpointUnderPin: (
+    cp: SignedCheckpoint,
+    pin: string,
+    observe?: (claims: CheckpointClaims) => void,
+  ) => boolean;
+  checkpointAttestedByPins: (cp: SignedCheckpoint, pins: readonly string[]) => boolean;
+  verifyDecisionRecord: (record: SignedDecisionRecord, pin?: string) => boolean;
+  findCheckpointChainBreak: typeof findCheckpointChainBreak;
+  findEquivocation: typeof findEquivocation;
+  findReceiptChainBreak: typeof findReceiptChainBreak;
+  findDecisionRecordChainBreak: typeof findDecisionRecordChainBreak;
+  orderByIssuerChain: typeof orderByIssuerChain;
+  pinnedKeys: (pin: string | readonly string[]) => { usable: Buffer[]; unreadable: number };
+  pinPemsOf: (pin: string | readonly string[]) => string[];
+  toSpkiDer: (pem: string) => Buffer | null;
+  carriedMatches: (carried: unknown, pinPem: string) => boolean;
+  receiptBelongsToPin: (r: SignedReceipt, pins: readonly string[]) => boolean;
+  verifyReceiptUnderPin: typeof verifyReceiptUnderPin;
+  checkpointChainHeadHash: (cp: SignedCheckpoint) => string | null;
+  /**
+   * True when every record and checkpoint the core gets was verified before it,
+   * so there is no issuer pin to read: attestation is membership. False reads
+   * `issuerTrust` at each place, as often and in the order it always was.
+   */
+  readonly attestsByMembership: boolean;
+  verifyingRecordPems: (r: PresentedRecord, pins: readonly string[], pop: Population) => string[];
+  verifyingCheckpointPems: (cp: SignedCheckpoint, pins: readonly string[]) => string[];
+  initialExpectedRootPrev: () => string | null;
+  expectedRootPrevFromAnchor: (anchor: SignedCheckpoint) => string | null;
+  verifyEffectExtract: (extract: SignedEffectExtract, pin?: string) => boolean;
+  effectExtractEncodeRefusal: (extract: SignedEffectExtract) => string | null;
+  /**
+   * Called when the core produces `window-coverage` with id `anchor` from the
+   * anchor link check. An own `undefined` on the SHA-256 identity, so that run
+   * reads no inherited member.
+   */
+  noteAnchorLinkFailure: (() => void) | undefined;
+};
+
+const SHA256_AUDIT_IDENTITY: AuditIdentity = {
+  noteAnchorLinkFailure: undefined,
+  hashClaimRefusal,
+  malformedHashDetail: (field, value) =>
+    `${field} ${JSON.stringify(value)} is not 64-character lowercase hex SHA-256`,
+  recordPrevHash: (record, pop) => recordPrevHash(record, pop, SHA256_AUDIT_IDENTITY),
+  recordDigest: (record, pop) => recordDigest(record, pop, SHA256_AUDIT_IDENTITY),
+  recordAttestedByPins: (r, pins, pop) => recordAttestedByPins(r, pins, pop, SHA256_AUDIT_IDENTITY),
+  chainSegmentStart: (cp, checkpoints, expectedRootPrev, expectedFirstPrevCheckpoint) =>
+    chainSegmentStart(cp, checkpoints, expectedRootPrev, expectedFirstPrevCheckpoint, SHA256_AUDIT_IDENTITY),
+  receiptsOnAuthenticatedChain: (receipts, cp, checkpoints, expectedRootPrev, expectedFirstPrevCheckpoint, pop) =>
+    receiptsOnAuthenticatedChain(
+      receipts,
+      cp,
+      checkpoints,
+      expectedRootPrev,
+      expectedFirstPrevCheckpoint,
+      pop,
+      SHA256_AUDIT_IDENTITY,
+    ),
+  checkpointHash,
+  receiptHash,
+  decisionRecordHash,
+  verifyCheckpoint: (cp) => verifyCheckpoint(cp),
+  verifyCheckpointUnderPin,
+  checkpointAttestedByPins: (cp, pins) => checkpointAttestedByPins(cp, pins, SHA256_AUDIT_IDENTITY),
+  verifyDecisionRecord,
+  findCheckpointChainBreak,
+  findEquivocation,
+  findReceiptChainBreak,
+  findDecisionRecordChainBreak,
+  orderByIssuerChain,
+  pinnedKeys,
+  pinPemsOf,
+  toSpkiDer,
+  carriedMatches,
+  receiptBelongsToPin,
+  verifyReceiptUnderPin,
+  checkpointChainHeadHash: (cp) => cp.claims.chainHeadHash,
+  attestsByMembership: false,
+  verifyingRecordPems: (r, pins, pop) =>
+    pins.filter((pem) =>
+      isDecisionRecord(r, pop) ? verifyDecisionRecord(r, pem) : verifyReceiptUnderPin(r, pem, receiptObserver(r)),
+    ),
+  verifyingCheckpointPems: (cp, pins) =>
+    pins.filter((pem) => verifyCheckpointUnderPin(cp, pem, checkpointObserver(cp))),
+  initialExpectedRootPrev: () => null,
+  expectedRootPrevFromAnchor: (anchor) => anchor.claims.chainHeadHash,
+  verifyEffectExtract,
+  effectExtractEncodeRefusal,
+};
 
 export function receiptsInWindow<T extends { claims: { timestampMs: number } }>(
   receipts: T[],
@@ -1912,6 +2053,28 @@ export function findWindowCoverage(
   withholdReceiptTimes = false,
   hiddenReceipts: ReadonlySet<PresentedRecord> = new Set(),
 ): Finding[] {
+  return findWindowCoverageForIdentity(
+    receipts,
+    checkpoints,
+    pop,
+    words,
+    expectedRootPrev,
+    withholdReceiptTimes,
+    hiddenReceipts,
+    SHA256_AUDIT_IDENTITY,
+  );
+}
+
+function findWindowCoverageForIdentity(
+  receipts: PresentedRecord[],
+  checkpoints: SignedCheckpoint[],
+  pop: Population,
+  words: ProfileWords,
+  expectedRootPrev: string | null,
+  withholdReceiptTimes: boolean,
+  hiddenReceipts: ReadonlySet<PresentedRecord>,
+  identity: AuditIdentity,
+): Finding[] {
   const findings: Finding[] = [];
   const ordered = [...checkpoints].sort((a, b) => a.claims.epoch - b.claims.epoch);
   for (let i = 1; i < ordered.length; i += 1) {
@@ -1937,7 +2100,7 @@ export function findWindowCoverage(
 
   const chained =
     pop === "spend"
-      ? orderByIssuerChain(receipts as SignedReceipt[], expectedRootPrev)
+      ? identity.orderByIssuerChain(receipts as SignedReceipt[], expectedRootPrev)
       : { ordered: receipts, leftover: [] as PresentedRecord[] };
   for (const r of [...chained.ordered, ...chained.leftover]) {
     if (hiddenReceipts.has(r)) continue;
@@ -1985,6 +2148,36 @@ export function findCheckpointTotalMismatches(
   withheldCheckpoints: ReadonlySet<SignedCheckpoint> = new Set(),
   segmentSkips?: CheckNotRun[],
 ): Finding[] {
+  return findCheckpointTotalMismatchesForIdentity(
+    receipts,
+    checkpoints,
+    totalsFn,
+    pop,
+    words,
+    expectedRootPrev,
+    expectedFirstPrevCheckpoint,
+    verify,
+    withholdReceiptTimes,
+    withheldCheckpoints,
+    segmentSkips,
+    SHA256_AUDIT_IDENTITY,
+  );
+}
+
+function findCheckpointTotalMismatchesForIdentity(
+  receipts: PresentedRecord[],
+  checkpoints: SignedCheckpoint[],
+  totalsFn: (records: PresentedRecord[]) => Record<string, string>,
+  pop: Population,
+  words: ProfileWords,
+  expectedRootPrev: string | null,
+  expectedFirstPrevCheckpoint: string | null,
+  verify: (cp: SignedCheckpoint) => boolean,
+  withholdReceiptTimes: boolean,
+  withheldCheckpoints: ReadonlySet<SignedCheckpoint>,
+  segmentSkips: CheckNotRun[] | undefined,
+  identity: AuditIdentity,
+): Finding[] {
   const findings: Finding[] = [];
   // Out of scope: verify / totalsFn mutating receipts during the audit.
   let chainedOrdered: SignedReceipt[] | undefined;
@@ -2006,7 +2199,7 @@ export function findCheckpointTotalMismatches(
     let inWindow: PresentedRecord[];
     let inWindowOnChain: PresentedRecord[];
     if (chainMode) {
-      const segment = receiptsOnAuthenticatedChain(
+      const segment = identity.receiptsOnAuthenticatedChain(
         receipts,
         cp,
         checkpoints,
@@ -2017,7 +2210,7 @@ export function findCheckpointTotalMismatches(
       if (segment.records === null) {
         let windowId = `epoch-${cp.claims.epoch}`;
         try {
-          windowId = `epoch-${cp.claims.epoch}:${checkpointHash(cp)}`;
+          windowId = `epoch-${cp.claims.epoch}:${identity.checkpointHash(cp)}`;
         } catch {
           // A checkpoint whose bytes cannot be hashed still names the epoch.
         }
@@ -2034,7 +2227,7 @@ export function findCheckpointTotalMismatches(
       inWindowOnChain =
         pop === "spend"
           ? receiptsInWindow(
-              (chainedOrdered ??= orderByIssuerChain(
+              (chainedOrdered ??= identity.orderByIssuerChain(
                 receipts as SignedReceipt[],
                 expectedRootPrev,
               ).ordered),
@@ -2101,7 +2294,7 @@ export function findCheckpointTotalMismatches(
     if (inWindowOnChain.length > 0) {
       try {
         const head = inWindowOnChain[inWindowOnChain.length - 1];
-        expectedHead = isDecisionRecord(head, pop) ? decisionRecordHash(head) : receiptHash(head);
+        expectedHead = isDecisionRecord(head, pop) ? identity.decisionRecordHash(head) : identity.receiptHash(head);
       } catch (err) {
         const name = err instanceof Error && err.message !== "" ? err.message : "unencodable";
         findings.push({
@@ -2127,7 +2320,7 @@ export function findCheckpointTotalMismatches(
     .map((cp, presentedIndex) => ({ cp, presentedIndex }))
     .filter((row) => coseDecodeRefusalHex(row.cp.coseHex) === null)
     .sort((a, b) => a.cp.claims.epoch - b.cp.claims.epoch);
-  const chain = findCheckpointChainBreak(
+  const chain = identity.findCheckpointChainBreak(
     byEpoch.map((row) => row.cp),
     undefined,
     expectedFirstPrevCheckpoint,
@@ -2148,7 +2341,15 @@ export function findEquivocationFinding(
   checkpoints: SignedCheckpoint[],
   verify: (cp: SignedCheckpoint) => boolean = (cp) => verifyCheckpoint(cp),
 ): Finding | null {
-  const hit = findEquivocation(checkpoints, undefined, verify);
+  return findEquivocationFindingForIdentity(checkpoints, verify, SHA256_AUDIT_IDENTITY);
+}
+
+function findEquivocationFindingForIdentity(
+  checkpoints: SignedCheckpoint[],
+  verify: (cp: SignedCheckpoint) => boolean,
+  identity: AuditIdentity,
+): Finding | null {
+  const hit = identity.findEquivocation(checkpoints, undefined, verify);
   if (!hit) {
     return null;
   }
@@ -2680,25 +2881,13 @@ export type AuditInput = {
   trustedNowMs?: number;
 };
 
-/** Largest honest audit in this suite is 41 receipts (case 86). 100× that. */
-export const AUDIT_MAX_RECEIPTS = 4_096;
-/** Same bound for rail rows. A window that large is a different product. */
-export const AUDIT_MAX_SETTLEMENTS = 4_096;
-/** Epochs in one report. */
-export const AUDIT_MAX_CHECKPOINTS = 256;
-/** Inclusion receipts; case 79 uses 51. */
-export const AUDIT_MAX_INCLUSIONS = 4_096;
-/** The window count of one hybrid run. `auditWindows(input)` has no such bound. */
-export const AUDIT_MAX_WINDOWS = 256;
-
-function throwAuditTooLarge(axis: string, count: number, max: number): never {
-  const err = new Error(`audit-too-large: ${axis} ${count} > ${max}; split the window`) as Error & {
-    code: string;
-  };
-  err.code = "audit-too-large";
-  stampIntentionalThrow(err);
-  throw err;
-}
+export {
+  AUDIT_MAX_CHECKPOINTS,
+  AUDIT_MAX_INCLUSIONS,
+  AUDIT_MAX_RECEIPTS,
+  AUDIT_MAX_SETTLEMENTS,
+  AUDIT_MAX_WINDOWS,
+};
 
 const SAFETY_NET_DETAIL =
   "the audit input or its configuration could not be read; no report could be computed";
@@ -2769,62 +2958,6 @@ function safetyNetWindowsReport(): WindowsReport {
   };
 }
 
-function neighbourExtractRowCount(extract: unknown, pop: Population): number | null {
-  if (extract === null || typeof extract !== "object") return null;
-  const body = (extract as { body?: unknown }).body;
-  if (body === null || typeof body !== "object") return null;
-  const rows = pop === "decision"
-    ? (body as { effects?: unknown }).effects
-    : (body as { settlements?: unknown }).settlements;
-  if (!Array.isArray(rows)) return null;
-  return rows.length;
-}
-
-function assertAuditBounds(input: AuditInput): void {
-  if (input.receipts.length > AUDIT_MAX_RECEIPTS) {
-    throwAuditTooLarge("receipts", input.receipts.length, AUDIT_MAX_RECEIPTS);
-  }
-  if (input.checkpoints.length > AUDIT_MAX_CHECKPOINTS) {
-    throwAuditTooLarge("checkpoints", input.checkpoints.length, AUDIT_MAX_CHECKPOINTS);
-  }
-  const pop = populationOf(input.profile);
-  const boundSettlements = (count: number): void => {
-    if (count > AUDIT_MAX_SETTLEMENTS) {
-      throwAuditTooLarge("settlements", count, AUDIT_MAX_SETTLEMENTS);
-    }
-  };
-  if (input.extract) {
-    boundSettlements(extractRows(input.extract, pop).length);
-  }
-  if (Array.isArray(input.settlements)) {
-    boundSettlements(input.settlements.length);
-  } else if (!input.extract) {
-    boundSettlements((input.settlements ?? []).length);
-  }
-  if (input.nextExtract) {
-    const n = neighbourExtractRowCount(input.nextExtract, pop);
-    if (n !== null) boundSettlements(n);
-  }
-  if (input.previousExtract) {
-    const n = neighbourExtractRowCount(input.previousExtract, pop);
-    if (n !== null) boundSettlements(n);
-  }
-  if ((input.inclusionReceipts?.length ?? 0) > AUDIT_MAX_INCLUSIONS) {
-    throwAuditTooLarge("inclusions", input.inclusionReceipts?.length ?? 0, AUDIT_MAX_INCLUSIONS);
-  }
-  assertTimeAnchorBound(input.timeAnchor);
-}
-
-function timeAnchorCount(raw: AuditInput["timeAnchor"]): number {
-  if (raw === undefined) return 0;
-  return Array.isArray(raw) ? raw.length : 1;
-}
-
-/** Same cap as checkpoints. One anchor over it is `audit-too-large`, not a report. */
-function assertTimeAnchorBound(raw: AuditInput["timeAnchor"]): void {
-  const count = timeAnchorCount(raw);
-  if (count > AUDIT_MAX_CHECKPOINTS) throwAuditTooLarge("timeAnchors", count, AUDIT_MAX_CHECKPOINTS);
-}
 
 /**
  * True only when the caller presented an extract-anchor option.
@@ -2847,35 +2980,39 @@ function pushHashRefusal(
   value: unknown,
   id: string,
   nullable = false,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
 ): void {
-  const code = hashClaimRefusal(field, value, nullable);
+  const code = identity.hashClaimRefusal(field, value, nullable);
   if (code) {
     findings.push({
       code: code as FindingCode,
       id,
-      detail: `${field} ${JSON.stringify(value)} is not 64-character lowercase hex SHA-256`,
+      detail: identity.malformedHashDetail(field, value),
     });
   }
 }
 
-function findMalformedHashClaims(input: AuditInput): Finding[] {
+function findMalformedHashClaims(
+  input: AuditInput,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): Finding[] {
   const findings: Finding[] = [];
   const pop = populationOf(input.profile);
   for (const r of input.receipts) {
-    pushHashRefusal(findings, "policyHash", r.claims.policyHash, r.claims.nonce);
+    pushHashRefusal(findings, "policyHash", r.claims.policyHash, r.claims.nonce, false, identity);
     if (!isDecisionRecord(r, pop)) {
-      pushHashRefusal(findings, "manifestHash", r.claims.manifestHash, r.claims.nonce, true);
-      pushHashRefusal(findings, "prevReceiptHash", r.claims.prevReceiptHash, r.claims.nonce, true);
+      pushHashRefusal(findings, "manifestHash", r.claims.manifestHash, r.claims.nonce, true, identity);
+      pushHashRefusal(findings, "prevReceiptHash", r.claims.prevReceiptHash, r.claims.nonce, true, identity);
     }
   }
   for (const cp of input.checkpoints) {
     const id = `epoch-${cp.claims.epoch}`;
-    pushHashRefusal(findings, "chainHeadHash", cp.claims.chainHeadHash, id, true);
-    pushHashRefusal(findings, "prevCheckpointHash", cp.claims.prevCheckpointHash, id, true);
+    pushHashRefusal(findings, "chainHeadHash", cp.claims.chainHeadHash, id, true, identity);
+    pushHashRefusal(findings, "prevCheckpointHash", cp.claims.prevCheckpointHash, id, true, identity);
   }
   if (input.anchorCheckpoint) {
-    pushHashRefusal(findings, "chainHeadHash", input.anchorCheckpoint.claims.chainHeadHash, "anchor", true);
-    pushHashRefusal(findings, "prevCheckpointHash", input.anchorCheckpoint.claims.prevCheckpointHash, "anchor", true);
+    pushHashRefusal(findings, "chainHeadHash", input.anchorCheckpoint.claims.chainHeadHash, "anchor", true, identity);
+    pushHashRefusal(findings, "prevCheckpointHash", input.anchorCheckpoint.claims.prevCheckpointHash, "anchor", true, identity);
   }
   return findings;
 }
@@ -2952,19 +3089,6 @@ function withHybridFindings(
     summary: reportSummary(findings, profile.words, profile.codes.rowWithoutRecord),
     counts: { ...report.counts, receipts: { ...report.counts.receipts, submitted: submittedReceipts } },
   };
-}
-
-/** `createHybridPolicy` once, each refusal as the finding of a refused report. */
-function createdHybridPolicy(policy: unknown): { ok: true; policy: HybridPolicy } | { ok: false; finding: Finding } {
-  const created = createHybridPolicy(policy as HybridPolicyConfig);
-  if (created.ok) return { ok: true, policy: created.policy };
-  if (created.code === "hybrid-pin-invalid") {
-    return { ok: false, finding: { code: "trust-key-unreadable", id: "issuer", detail: "hybrid-pin-invalid" } };
-  }
-  if (created.code === "pq-unsupported-runtime") {
-    return { ok: false, finding: { code: "pq-unsupported-runtime", id: "runtime", detail: "pq-unsupported-runtime" } };
-  }
-  return { ok: false, finding: { code: "presented-object-malformed", id: "policy", detail: "hybrid-policy-invalid" } };
 }
 
 /**
@@ -3049,14 +3173,46 @@ function auditRecords(input: unknown, policy: unknown, records: unknown): AuditR
   });
 }
 registerRecordsAudit(auditRecords);
-
-/**
- * Under a policy with `checkpointSlh`, one list of SLH-DSA objects holds at
- * most `AUDIT_MAX_CHECKPOINTS` of them, as the checkpoints they sign.
- */
-function assertCheckpointSlhBound(count: number): void {
-  if (count > AUDIT_MAX_CHECKPOINTS) throwAuditTooLarge("checkpointSlh", count, AUDIT_MAX_CHECKPOINTS);
-}
+registerSha512Core({
+  defaultIdentity: SHA256_AUDIT_IDENTITY,
+  // The walk without its own safety net: a throw reaches the caller's, so a
+  // broken run is never taken for the core's report.
+  runCore: (input, identity) => auditDetailedWalk(input, identity as AuditIdentity).report,
+  sameTotals,
+  refusedReport: (finding) => refusedReport(finding as Finding),
+  safetyNetReport: () => safetyNetReport(),
+  reportGuarantee: (warnings, hard) => reportGuarantee(warnings as Finding[], hard as Finding[]),
+  withHybridFindings: (report, pq, submittedReceipts, profile) =>
+    withHybridFindings(report, pq, submittedReceipts, profile as { words: ProfileWords; codes: { rowWithoutRecord: string } }),
+  helpers: {
+    recordPrevHash: (record, pop, identity) =>
+      recordPrevHash(record as PresentedRecord, pop as Population, identity as AuditIdentity),
+    recordDigest: (record, pop, identity) =>
+      recordDigest(record as PresentedRecord, pop as Population, identity as AuditIdentity),
+    recordAttestedByPins: (r, pins, pop, identity) =>
+      recordAttestedByPins(r as PresentedRecord, pins, pop as Population, identity as AuditIdentity),
+    chainSegmentStart: (cp, checkpoints, expectedRootPrev, expectedFirstPrevCheckpoint, identity) =>
+      chainSegmentStart(
+        cp as SignedCheckpoint,
+        checkpoints as SignedCheckpoint[],
+        expectedRootPrev,
+        expectedFirstPrevCheckpoint,
+        identity as AuditIdentity,
+      ),
+    receiptsOnAuthenticatedChain: (receipts, cp, checkpoints, expectedRootPrev, expectedFirstPrevCheckpoint, pop, identity) =>
+      receiptsOnAuthenticatedChain(
+        receipts as PresentedRecord[],
+        cp as SignedCheckpoint,
+        checkpoints as SignedCheckpoint[],
+        expectedRootPrev,
+        expectedFirstPrevCheckpoint,
+        pop as Population,
+        identity as AuditIdentity,
+      ),
+    checkpointAttestedByPins: (cp, pins, identity) =>
+      checkpointAttestedByPins(cp as SignedCheckpoint, pins, identity as AuditIdentity),
+  },
+});
 
 /** The count checks of a hybrid run over windows, each the check `assertAuditBounds` makes for one audit. */
 const HYBRID_WINDOWS_BOUNDS: HybridWindowsBounds = {
@@ -3348,7 +3504,10 @@ function assertPresentedList(value: unknown): void {
   }
 }
 
-function auditDetailedWalk(input: AuditInput): AuditDetailed {
+function auditDetailedWalk(
+  input: AuditInput,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): AuditDetailed {
   const notes = captureNoteFrame();
   const previousWalk = currentWalkIndex();
   const previousBlind = pendingBlind;
@@ -3359,7 +3518,7 @@ function auditDetailedWalk(input: AuditInput): AuditDetailed {
     assertAuditBounds(input);
     assertPresentedList(input.settlements);
     assertPresentedList(input.inclusionReceipts);
-    return auditDetailedBody(input);
+    return auditDetailedBody(input, identity);
   } finally {
     pendingBlind = previousBlind;
     setWalkIndex(previousWalk);
@@ -3367,10 +3526,13 @@ function auditDetailedWalk(input: AuditInput): AuditDetailed {
   }
 }
 
-function auditDetailed(input: AuditInput): AuditDetailed {
+function auditDetailed(
+  input: AuditInput,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): AuditDetailed {
   return withIntentionalThrowScope(() => {
     try {
-      return auditDetailedWalk(input);
+      return auditDetailedWalk(input, identity);
     } catch (err) {
       if (isIntentionalThrow(err)) throw err;
       return safetyNetDetailed();
@@ -3378,7 +3540,7 @@ function auditDetailed(input: AuditInput): AuditDetailed {
   });
 }
 
-function auditDetailedBody(raw: AuditInput): AuditDetailed {
+function auditDetailedBody(raw: AuditInput, identity: AuditIdentity = SHA256_AUDIT_IDENTITY): AuditDetailed {
   const bound = boundErasureRun(raw);
   if (bound) {
     setWalkIndex(freshWalk(bound.scope));
@@ -3392,7 +3554,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       adaptBlindedReceipt(
         receiptUnsignedClaims(receipt),
         raw.presentationAudience,
-        raw.issuerTrust ? pinPemsOf(raw.issuerTrust.publicKeyPem) : undefined,
+        raw.issuerTrust ? identity.pinPemsOf(raw.issuerTrust.publicKeyPem) : undefined,
       ),
     ),
     checkpoints: raw.checkpoints.map(checkpointUnsignedClaims),
@@ -3420,7 +3582,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   const profile = (input.profile ?? SPEND_PROFILE) as ReconciliationProfile<PresentedRecord, PresentedRow>;
   const pop = populationOf(profile);
   const w = profile.words;
-  const findings: Finding[] = [...findMalformedHashClaims(input)];
+  const findings: Finding[] = [...findMalformedHashClaims(input, identity)];
   const warnings: Finding[] = [];
   let carried: EdgeRef[] = [];
   let deferredRows: DeferredRow[] = [];
@@ -3445,7 +3607,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       });
     }
 
-    const signatureVerifies = extractVerifiesAgainstPin(input.extract, pop, input.trust?.publicKeyPem);
+    const signatureVerifies = extractVerifiesAgainstPin(input.extract, pop, input.trust?.publicKeyPem, identity);
 
     // An extract that declares one window and carries rows from outside it has
     // not reported on the period it claims to cover. This holds whether or not
@@ -3471,7 +3633,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     const encodeRefusal = signatureVerifies
       ? null
       : isEffectExtract(input.extract, pop)
-        ? effectExtractEncodeRefusal(input.extract)
+        ? identity.effectExtractEncodeRefusal(input.extract)
         : railExtractEncodeRefusal(input.extract);
     if (encodeRefusal !== null) {
       extractRejected = true;
@@ -3747,7 +3909,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   let issuerPins: string[] = [];
   // True only when a pin was supplied and at least one key in it could be read.
   let issuerPinUsable = false;
-  if (!input.issuerTrust) {
+  if (!identity.attestsByMembership && !input.issuerTrust) {
     // Only worth saying when the audit actually leans on an issued object. An
     // audit with no receipts and no checkpoints rests on the extract alone, and
     // warning about a root it never used would cheapen the warning.
@@ -3761,7 +3923,9 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       });
     }
   } else {
-    const { usable: issuerDers, unreadable } = pinnedKeys(input.issuerTrust.publicKeyPem);
+    const { usable: issuerDers, unreadable } = identity.attestsByMembership
+      ? { usable: ["verified before the core"], unreadable: 0 }
+      : identity.pinnedKeys(input.issuerTrust!.publicKeyPem);
     if (unreadable > 0 || issuerDers.length === 0) {
       // The verifier's own configuration is broken. Calling this a mismatch would
       // blame the receipts for a key we could not read.
@@ -3775,8 +3939,10 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       });
     }
     {
-      issuerPins = pinPemsOf(input.issuerTrust.publicKeyPem).filter((pem) => toSpkiDer(pem) !== null);
-      attestsCheckpoint = (cp) => checkpointAttestedByPins(cp, issuerPins);
+      issuerPins = identity.attestsByMembership
+        ? []
+        : identity.pinPemsOf(input.issuerTrust!.publicKeyPem).filter((pem) => identity.toSpkiDer(pem) !== null);
+      attestsCheckpoint = (cp) => identity.checkpointAttestedByPins(cp, issuerPins);
       issuerPinUsable = issuerDers.length > 0;
       // Naming a mismatch when the pin itself could not be read would blame the
       // receipts for the verifier's own broken setting - and every receipt at
@@ -3786,12 +3952,12 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       // Attestation is pin-under-signature (K2). The carried PEM is not the
       // identity source; a kid match without a pin-valid signature still drops.
       const rejected = namesMismatches
-        ? input.receipts.filter((r) => !recordAttestedByPins(r, issuerPins, pop))
+        ? input.receipts.filter((r) => !identity.recordAttestedByPins(r, issuerPins, pop))
         : [];
       const foreign = rejected.filter((r) =>
         isDecisionRecord(r, pop)
-          ? !issuerPins.some((pem) => carriedMatches(r.publicKeyPem, pem))
-          : !receiptBelongsToPin(r, issuerPins),
+          ? !issuerPins.some((pem) => identity.carriedMatches(r.publicKeyPem, pem))
+          : !identity.receiptBelongsToPin(r, issuerPins),
       );
       const NAMED_LIMIT = 10;
       if (foreign.length > NAMED_LIMIT) {
@@ -3817,8 +3983,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         if (!attestsCheckpoint(cp)) {
           const refusal = coseDecodeRefusalHex(cp.coseHex);
           const grammar = [
-            hashClaimRefusal("chainHeadHash", cp.claims.chainHeadHash, true),
-            hashClaimRefusal("prevCheckpointHash", cp.claims.prevCheckpointHash, true),
+            identity.hashClaimRefusal("chainHeadHash", cp.claims.chainHeadHash, true),
+            identity.hashClaimRefusal("prevCheckpointHash", cp.claims.prevCheckpointHash, true),
           ].filter((name): name is string => name !== null);
           findings.push({
             code: "issuer-key-mismatch",
@@ -3832,13 +3998,10 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
           });
         }
       }
-      attested = input.receipts.filter((r) => recordAttestedByPins(r, issuerPins, pop));
+      attested = input.receipts.filter((r) => identity.recordAttestedByPins(r, issuerPins, pop));
       for (const r of attested) {
-        const observe = isDecisionRecord(r, pop) ? undefined : receiptObserver(r);
-        const verifying = issuerPins.filter((pem) =>
-          isDecisionRecord(r, pop) ? verifyDecisionRecord(r, pem) : verifyReceiptUnderPin(r, pem, observe),
-        );
-        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(r.publicKeyPem, pem))) {
+        const verifying = identity.verifyingRecordPems(r, issuerPins, pop);
+        if (verifying.length > 0 && !verifying.some((pem) => identity.carriedMatches(r.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: r.claims.nonce,
@@ -3848,9 +4011,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         }
       }
       for (const cp of input.checkpoints.filter((c) => attestsCheckpoint!(c))) {
-        const observe = checkpointObserver(cp);
-        const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(cp, pem, observe));
-        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(cp.publicKeyPem, pem))) {
+        const verifying = identity.verifyingCheckpointPems(cp, issuerPins);
+        if (verifying.length > 0 && !verifying.some((pem) => identity.carriedMatches(cp.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: `epoch-${cp.claims.epoch}`,
@@ -3882,14 +4044,14 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       : unpinnedWorkingSet.filter((r) => inProfileEncoding(r, pop));
   // Without an anchor the chain must be presented from its genesis; with one,
   // window N stands on its own and window N-1 is the previous audit's business.
-  let expectedRootPrev: string | null = null;
+  let expectedRootPrev: string | null = identity.initialExpectedRootPrev();
   let expectedFirstPrevCheckpoint: string | null = null;
   if (input.anchorCheckpoint) {
     // A valid anchor answers to the issuer root (MUST-T11-20). With no pin
     // there is no root to answer to: the key the anchor carries verifies any
     // anchor its holder minted, so it is not a fallback, and neither is it
     // for a stated pin that cannot be read.
-    if (input.issuerTrust === undefined) {
+    if (!identity.attestsByMembership && input.issuerTrust === undefined) {
       warnings.push({
         code: "unauthenticated-issuer",
         id: "anchor",
@@ -3909,8 +4071,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         });
       } else if (!attestsCheckpoint(anchor)) {
         const grammar = [
-          hashClaimRefusal("chainHeadHash", anchor.claims.chainHeadHash, true),
-          hashClaimRefusal("prevCheckpointHash", anchor.claims.prevCheckpointHash, true),
+          identity.hashClaimRefusal("chainHeadHash", anchor.claims.chainHeadHash, true),
+          identity.hashClaimRefusal("prevCheckpointHash", anchor.claims.prevCheckpointHash, true),
         ].filter((name): name is string => name !== null);
         findings.push({
           code: "issuer-key-mismatch",
@@ -3924,9 +4086,8 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
         signatureOk = true;
       }
       if (signatureOk) {
-        const observe = checkpointObserver(anchor);
-        const verifying = issuerPins.filter((pem) => verifyCheckpointUnderPin(anchor, pem, observe));
-        if (verifying.length > 0 && !verifying.some((pem) => carriedMatches(anchor.publicKeyPem, pem))) {
+        const verifying = identity.verifyingCheckpointPems(anchor, issuerPins);
+        if (verifying.length > 0 && !verifying.some((pem) => identity.carriedMatches(anchor.publicKeyPem, pem))) {
           warnings.push({
             code: "carried-key-mismatch",
             id: "anchor",
@@ -3935,6 +4096,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
           });
         }
         if (coverageCheckpoints.length === 0) {
+          identity.noteAnchorLinkFailure?.();
           findings.push({
             code: "window-coverage",
             id: "anchor",
@@ -3947,6 +4109,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
           let adjacent = true;
           if (anchor.claims.epoch + 1 !== first.claims.epoch) {
             adjacent = false;
+            identity.noteAnchorLinkFailure?.();
             findings.push({
               code: "window-coverage",
               id: "anchor",
@@ -3955,15 +4118,17 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
           }
           if (anchor.claims.endMs !== first.claims.startMs) {
             adjacent = false;
+            identity.noteAnchorLinkFailure?.();
             findings.push({
               code: "window-coverage",
               id: "anchor",
               detail: `anchor endMs ${anchor.claims.endMs} !== first checkpoint startMs ${first.claims.startMs}`,
             });
           }
-          const want = checkpointHash(anchor);
+          const want = identity.checkpointHash(anchor);
           if (first.claims.prevCheckpointHash !== want) {
             adjacent = false;
+            identity.noteAnchorLinkFailure?.();
             findings.push({
               code: "window-coverage",
               id: "anchor",
@@ -3972,7 +4137,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
           }
           if (adjacent) {
             expectedFirstPrevCheckpoint = want;
-            expectedRootPrev = anchor.claims.chainHeadHash;
+            expectedRootPrev = identity.expectedRootPrevFromAnchor(anchor);
           }
         }
       }
@@ -3984,7 +4149,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // settlement match order) sees the same issuer order.
   if (profile.id !== "decision") {
     const spend = attested.filter((r): r is SignedReceipt => !isDecisionRecord(r, pop));
-    const chained = orderByIssuerChain(spend, expectedRootPrev);
+    const chained = identity.orderByIssuerChain(spend, expectedRootPrev);
     attested = [...chained.ordered, ...chained.leftover];
   }
 
@@ -3993,7 +4158,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   const hiddenReceipts = new Set<PresentedRecord>();
   if (!timesWithheld) {
     for (const cp of receiptTime.withheld) {
-      const segment = receiptsOnAuthenticatedChain(
+      const segment = identity.receiptsOnAuthenticatedChain(
         diagnosticReceipts,
         cp,
         workingCheckpoints,
@@ -4132,7 +4297,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // not start where this one ends. Step 5 only authorises resolving against
   // the following window's extract.
   let nextOk = Boolean(
-    input.nextExtract && extractVerifiesAgainstPin(input.nextExtract, pop, input.trust?.publicKeyPem),
+    input.nextExtract && extractVerifiesAgainstPin(input.nextExtract, pop, input.trust?.publicKeyPem, identity),
   );
   if (nextOk && input.extract && input.nextExtract && !extractRejected) {
     const next = input.nextExtract;
@@ -4190,7 +4355,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     }
   }
   let prevOk = Boolean(
-    input.previousExtract && extractVerifiesAgainstPin(input.previousExtract, pop, input.trust?.publicKeyPem),
+    input.previousExtract && extractVerifiesAgainstPin(input.previousExtract, pop, input.trust?.publicKeyPem, identity),
   );
   if (prevOk && input.extract && input.previousExtract && !extractRejected) {
     const prev = input.previousExtract;
@@ -4339,10 +4504,10 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   const chainWalk = issuerPinUsable
     ? input.receipts.filter(
         (r) =>
-          recordAttestedByPins(r, issuerPins, pop) ||
+          identity.recordAttestedByPins(r, issuerPins, pop) ||
           (isDecisionRecord(r, pop)
-            ? issuerPins.some((pem) => carriedMatches(r.publicKeyPem, pem))
-            : receiptBelongsToPin(r, issuerPins)),
+            ? issuerPins.some((pem) => identity.carriedMatches(r.publicKeyPem, pem))
+            : identity.receiptBelongsToPin(r, issuerPins)),
       )
     : // With no issuer key stated, the walk also takes the receipts outside
       // the profile's encoding, which attestation left out, so it can name them.
@@ -4351,7 +4516,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       : input.receipts;
   if (profile.id === "decision") {
     const decisionWalk = chainWalk.filter((r): r is SignedDecisionRecord => isDecisionRecord(r, pop));
-    const brk = findDecisionRecordChainBreak(decisionWalk, issuerPinUsable ? issuerPins : undefined);
+    const brk = identity.findDecisionRecordChainBreak(decisionWalk, issuerPinUsable ? issuerPins : undefined);
     if (brk) {
       findings.push({
         code: "receipt-chain-break",
@@ -4361,7 +4526,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     }
   } else {
     const spendWalk = chainWalk.filter((r): r is SignedReceipt => !isDecisionRecord(r, pop));
-    const chain = findReceiptChainBreak(
+    const chain = identity.findReceiptChainBreak(
       spendWalk,
       issuerPinUsable ? issuerPins : undefined,
       expectedRootPrev,
@@ -4369,15 +4534,15 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
     if (chain) findings.push(chain);
   }
   const pinVerify = issuerPinUsable
-    ? (cp: SignedCheckpoint) => checkpointAttestedByPins(cp, issuerPins)
-    : (cp: SignedCheckpoint) => verifyCheckpoint(cp);
+    ? (cp: SignedCheckpoint) => identity.checkpointAttestedByPins(cp, issuerPins)
+    : (cp: SignedCheckpoint) => identity.verifyCheckpoint(cp);
   // Totals/count/head run against diagnostic receipts of the same set as the
   // checkpoints under inspection. Under an unreadable pin that is the pinless
   // arm, not the empty coverage set - otherwise an honest chain would raise
   // false count/head mismatches while settlement correctly stays uncovered.
   const segmentSkips: CheckNotRun[] = [];
   findings.push(
-    ...findCheckpointTotalMismatches(
+    ...findCheckpointTotalMismatchesForIdentity(
       diagnosticReceipts,
       namedCheckpoints,
       (recs) => profile.checkpointTotals(recs),
@@ -4389,10 +4554,11 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       timesWithheld,
       new Set(receiptTime.withheld),
       segmentSkips,
+      identity,
     ),
   );
   findings.push(
-    ...findWindowCoverage(
+    ...findWindowCoverageForIdentity(
       diagnosticReceipts,
       workingCheckpoints,
       pop,
@@ -4400,6 +4566,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
       expectedRootPrev,
       timesWithheld,
       hiddenReceipts,
+      identity,
     ),
   );
 
@@ -4410,14 +4577,14 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   // Configuration means at least one readable key: an empty or unreadable pin
   // list is the same as naming no log.
   const witnessPin = input.witnessTrust
-    ? pinnedKeys(input.witnessTrust.publicKeyPem)
+    ? identity.pinnedKeys(input.witnessTrust.publicKeyPem)
     : null;
   const witnessConfigured = Boolean(
     input.inclusionReceipts && witnessPin && witnessPin.usable.length > 0,
   );
   const witnessPem = witnessConfigured
-    ? pinPemsOf((input.witnessTrust as IssuerTrustPin).publicKeyPem).filter(
-        (pem) => toSpkiDer(pem) !== null,
+    ? identity.pinPemsOf((input.witnessTrust as IssuerTrustPin).publicKeyPem).filter(
+        (pem) => identity.toSpkiDer(pem) !== null,
       )
     : undefined;
   // MUST-T11-16: a witness body enters the epoch pool only under a usable
@@ -4431,7 +4598,11 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
           pinVerify,
         )
       : [];
-  const equiv = findEquivocationFinding([...coverageCheckpoints, ...witnessCheckpoints], pinVerify);
+  const equiv = findEquivocationFindingForIdentity(
+    [...coverageCheckpoints, ...witnessCheckpoints],
+    pinVerify,
+    identity,
+  );
   if (equiv) findings.push(equiv);
 
   if (input.inclusionReceipts) {
@@ -4619,7 +4790,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   const retentionCheckpoints = attestsForRetention
     ? input.checkpoints.filter((cp) => attestsForRetention(cp))
     : input.checkpoints;
-  applyRetentionAudience(input, retentionCheckpoints, findings, warnings);
+  applyRetentionAudience(input, retentionCheckpoints, findings, warnings, identity);
 
   const checkpointTimes = applyCheckpointTimeAnchor(input, findings, warnings);
   const extractTimes = applyExtractTimeAnchor(input, findings, warnings);
@@ -4646,7 +4817,7 @@ function auditDetailedBody(raw: AuditInput): AuditDetailed {
   const timeNotRun = timesWithheld
     ? checksNotRunFor(profile.id)
     : receiptTime.withheld.length > 0
-      ? receiptTime.withheld.flatMap((cp) => checksNotRunForCheckpoint(profile.id, cp))
+      ? receiptTime.withheld.flatMap((cp) => checksNotRunForCheckpoint(profile.id, cp, identity))
       : [];
   const checksNotRun = [...timeNotRun, ...segmentSkips];
   const timeReason = timesWithheld || receiptTime.withheld.length > 0 ? RECEIPT_TIME_REASON : undefined;
@@ -5036,11 +5207,15 @@ function checksNotRunFor(profileId: string): CheckNotRun[] {
   return names.map((check) => ({ check, reason: RECEIPT_TIME_REASON }));
 }
 
-function checksNotRunForCheckpoint(profileId: string, cp: SignedCheckpoint): CheckNotRun[] {
+function checksNotRunForCheckpoint(
+  profileId: string,
+  cp: SignedCheckpoint,
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
+): CheckNotRun[] {
   const names = profileId === "decision" ? DECISION_RECEIPT_TIME_CHECKS : SPEND_RECEIPT_TIME_CHECKS;
   let windowId = `epoch-${cp.claims.epoch}`;
   try {
-    windowId = `epoch-${cp.claims.epoch}:${checkpointHash(cp)}`;
+    windowId = `epoch-${cp.claims.epoch}:${identity.checkpointHash(cp)}`;
   } catch {
     // A checkpoint whose bytes cannot be hashed still names the epoch.
   }
@@ -5073,12 +5248,14 @@ function applyRetentionAudience(
   checkpoints: SignedCheckpoint[],
   findings: Finding[],
   warnings: Finding[],
+  identity: AuditIdentity = SHA256_AUDIT_IDENTITY,
 ): void {
   const pins = input.issuerTrust
-    ? pinPemsOf(input.issuerTrust.publicKeyPem).filter((pem) => toSpkiDer(pem) !== null)
+    ? identity.pinPemsOf(input.issuerTrust.publicKeyPem).filter((pem) => identity.toSpkiDer(pem) !== null)
     : [];
+  const attested = identity.attestsByMembership || pins.length > 0;
   for (const cp of checkpoints) {
-    const authentic = pins.length > 0 ? checkpointAttestedByPins(cp, pins) : verifyCheckpoint(cp);
+    const authentic = attested ? identity.checkpointAttestedByPins(cp, pins) : identity.verifyCheckpoint(cp);
     if (!authentic) continue;
     for (const note of reviewCheckpointRetention(cp.claims, {
       disputePeriodMs: input.disputePeriodMs,
@@ -5087,7 +5264,7 @@ function applyRetentionAudience(
       requireCountAudience: input.requireCountAudience,
       requireIdentifierScope: input.requireIdentifierScope,
     })) {
-      if (note.code === "timing-audience-exceeded" && pins.length === 0) continue;
+      if (note.code === "timing-audience-exceeded" && !attested) continue;
       const item: Finding = {
         code: note.code,
         id: `epoch-${cp.claims.epoch}`,

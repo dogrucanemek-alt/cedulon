@@ -1,0 +1,74 @@
+{
+  "window-gap": {
+    "order": "tppp",
+    "answers": "0c19d98f13493a6d4bc495a59e3b0573cb01f757370279232810a2316882635a"
+  },
+  "foreign-issuer": {
+    "order": "tppp",
+    "answers": "0c19d98f13493a6d4bc495a59e3b0573cb01f757370279232810a2316882635a"
+  },
+  "equivocation-changed-carried-key": {
+    "order": "tttpppp",
+    "answers": "4ba10bcf9be8f2a39e8c004ff799e7f55edfdfe5cde09bf6f039b03d361b3f05"
+  },
+  "equivocation-through-witness": {
+    "order": "tttpppp",
+    "answers": "12c177541d33ddaad5fc410de34569c2e0da5787cd96d7c75c8897d07bf62bd5"
+  },
+  "retention": {
+    "order": "tttpppp",
+    "answers": "b73d2aff116cdc02f257a6b3c7eab0f65237ca109ee9d4725211c30a656548ee"
+  },
+  "accepted-anchor": {
+    "order": "tttpppp",
+    "answers": "6e7acd32f112cf7c3b01992948f2afaa80148f262176230d061061fd2a7162a9"
+  },
+  "refused-anchor": {
+    "order": "tttpppp",
+    "answers": "b6b4f7b2fed6a4c6ec1307f369da96e49b9ab9ed7e577cbcb99d1fa269611919"
+  },
+  "anchor-carried-key-changed": {
+    "order": "tttpppp",
+    "answers": "fc42338fd81fce1441b853c5578e9ef8c8fb07f4be196b1c8ab4263202e1cd6a"
+  },
+  "mixed-visibility": {
+    "order": "tttpttpppp",
+    "answers": "7a7a9cd4510eebae9fe5ef7711761d211cd9f634c132443c20121a0a7052845a"
+  },
+  "unnamed-segment": {
+    "order": "tttpttpppp",
+    "answers": "717104bef0d44a70155f35d10fb18a4dad0082782c0ff1e7f21f789e1bfbb0bc"
+  },
+  "all-times-withheld": {
+    "order": "tttpttpppp",
+    "answers": "fbd75b7ee582ef7972f4d16090f3e636acb7eff0468c7d43266ca88212a76110"
+  },
+  "unreadable-issuer-pin": {
+    "order": "tttpppp",
+    "answers": "36cb1a2c3bdfc39eec1564a15def88b7fc36d73eae765b01cfced23beb4269d8"
+  },
+  "checkpoint-hash-grammar": {
+    "order": "tttpppp",
+    "answers": "d9fb83e962b83dec3fe60dc25a5fbbe5cd0820ecbae01dff631a665d3ccdfef1"
+  },
+  "anchor-hash-grammar": {
+    "order": "tttpppp",
+    "answers": "44e51ca5d341b02e49d8128ee8b1dc63fe0f42b8ae4799a5e3e61c688683b300"
+  },
+  "chain-head-hash-128": {
+    "order": "tttpppp",
+    "answers": "a6b1f5796a7ca4654eacc1e5f17fb78253fd18c26d4a6291824cad7c1da82253"
+  },
+  "decision-issuer": {
+    "order": "tttpppp",
+    "answers": "a3a61e7dd2e4908d042e93bf3b40595ad4a892658c9c6c687f93f3f6488a8ef5"
+  },
+  "decision-carried-key": {
+    "order": "tttpppp",
+    "answers": "79613aa9ea5181a49184177e3f7ca147ae003494848465d067b80bc6cfea8e5c"
+  },
+  "decision-mixed-visibility": {
+    "order": "tttpttpppp",
+    "answers": "8bf9635a3010bdd7885f115f7b67e26d59b4909d4731973839fae7bbe9107c3b"
+  }
+}
