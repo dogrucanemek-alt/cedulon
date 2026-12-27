@@ -561,6 +561,8 @@
 
   const motionBtn = $('#motion');
   if (reduce) motionBtn.hidden = true;
+  // Off the screen the film rests, and the button that stops it goes with it.
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; motionBtn.hidden = reduce || !visible; }).observe(stage);
   motionBtn.addEventListener('click', () => { paused = !paused; motionBtn.textContent = paused ? 'Resume the motion' : 'Stop the motion'; });
 
   document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
