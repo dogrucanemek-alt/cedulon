@@ -50,6 +50,8 @@ a{color:inherit}
 .nav{display:flex;align-items:center;gap:2px}
 .nav a{color:var(--dim);text-decoration:none;padding:10px 9px;min-height:44px;display:inline-flex;align-items:center;font-size:14.5px;transition:color .2s}
 .nav a:hover{color:var(--ink)}
+.nav a{white-space:nowrap}
+@media(max-width:374px){.nav a:not(.who){display:none}}
 .pill{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border:1px solid var(--ink);color:var(--ink);background:transparent;font:500 14.5px/1 var(--body);text-decoration:none;white-space:nowrap;cursor:pointer;transition:background .2s,color .2s,border-color .2s}
 .pill:hover{background:var(--ink);color:var(--void)}
 .pill.solid{background:var(--ink);color:var(--void)}
