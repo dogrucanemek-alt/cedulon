@@ -41,7 +41,10 @@
 - Dated comparison with Stripe Agent Toolkit, Coinbase AgentKit, x402, Google AP2, AWS AgentCore Payments
   and Vaara, read 12 September 2026; every cell separates the vendor's documents from code we found,
   and it lists where they are ahead: https://cedulon.com/compare.html
-- Home: https://cedulon.com
+- Payment library, the subject of this file: https://cedulon.com/payments.html
+- Start page: https://cedulon.com (Turkish: https://cedulon.com/tr/). It introduces the gate for AI agents that checks each
+  request against the owner's rules and writes a signed record; its program is published as `@verax-ai/body`
+  (source: https://github.com/verax-ai/verax).
 
 ## Scope — what this deliberately does not claim
 

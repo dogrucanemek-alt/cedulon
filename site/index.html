@@ -1,462 +1,178 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <link rel="icon" href="/favicon.ico" sizes="any">
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-    <title>Cedulon — Missing evidence is itself evidence</title>
-    <meta name="description" content="Cedulon is the open audit layer for agent-to-agent payments. Every spend carries a signed receipt, receipts chain to epoch checkpoints, and the chain is reconciled against the payment rail's own extract, so a spend that left no receipt becomes a finding.">
-    <meta property="og:type" content="website">
-    <meta property="og:site_name" content="Cedulon">
-    <meta property="og:title" content="Cedulon — the open audit layer for agent-to-agent payments">
-    <meta property="og:description" content="Every spend carries a signed receipt, and the receipt chain is reconciled against the payment rail's own extract, so a spend that left no receipt becomes a finding. Open source (Apache-2.0), specified in IETF Internet-Drafts.">
-    <meta property="og:url" content="https://cedulon.com/">
-    <meta property="og:image" content="https://cedulon.com/og.png">
-    <meta property="og:image:width" content="1200">
-    <meta property="og:image:height" content="630">
-    <meta name="twitter:card" content="summary_large_image">
-    <link rel="preload" href="fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="preload" href="fonts/ibm-plex-sans-latin-400.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="preload" href="fonts/ibm-plex-mono-latin-400.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="home.css">
-    <script type="application/ld+json">
-    {
-      "@context": "https://schema.org",
-      "@type": "SoftwareApplication",
-      "name": "Cedulon",
-      "description": "Cedulon is the open audit layer for agent-to-agent payments. Every spend carries a signed receipt, receipts chain to epoch checkpoints, and the chain is reconciled against the payment rail's own extract, so a spend that left no receipt becomes a finding.",
-      "applicationCategory": "SecurityApplication",
-      "operatingSystem": "Linux, macOS, Windows",
-      "url": "https://cedulon.com",
-      "codeRepository": "https://github.com/dogrucanemek-alt/cedulon",
-      "sameAs": [
-        "https://github.com/dogrucanemek-alt/cedulon",
-        "https://www.npmjs.com/package/@cedulon/mcp-server",
-        "https://glama.ai/mcp/servers/@dogrucanemek-alt/cedulon",
-        "https://registry.modelcontextprotocol.io/v0/servers?search=io.github.dogrucanemek-alt/cedulon",
-        "https://verax-ai.com"
-      ],
-      "license": "https://www.apache.org/licenses/LICENSE-2.0",
-      "publisher": {
-        "@type": "Organization",
-        "name": "VERAX Teknoloji Limited Şirketi",
-        "url": "https://verax-ai.com",
-        "sameAs": ["https://github.com/verax-ai", "https://github.com/dogrucanemek-alt"],
-        "founder": { "@type": "Person", "name": "Emek Can Doğru", "sameAs": ["https://orcid.org/0009-0005-4823-4468"] }
-      }
-    }
-    </script>
-    <script type="application/ld+json">
-    {
-      "@context": "https://schema.org",
-      "@type": "FAQPage",
-      "mainEntity": [
-        {
-          "@type": "Question",
-          "name": "What does Cedulon actually do?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Cedulon sits above payment rails such as x402 and AP2 as an audit layer. It writes a signed spend receipt, a chained epoch checkpoint, and a reconciliation of the rail extract. If a spend left no receipt, the gap is the finding. The design is specified in IETF Internet-Drafts and published as open source under Apache-2.0."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Can anyone verify a spend receipt?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "A signed spend record checks as valid or tampered. That is the easy half. A spend that never issued a receipt leaves no object to verify, and the books can still look clean. The companion audit compares the rail extract to the receipt chain so a missing receipt becomes a finding."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "Does Cedulon take custody of funds?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Cedulon does not take custody and does not operate escrow. An optional third-party escrow role may appear in the protocol as an interface. This repository uses mock keys and a mock rail. The published packages do not touch money: no real wallets and no network rails."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "How do I attach Cedulon to Claude or Cursor?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "The gated spend and extract audit are five MCP tools on stdio, published on npm as @cedulon/mcp-server. Point Claude Desktop, Claude Code, or Cursor at that package. There is nothing to clone or build. A five-minute path is in the repository Quickstart document."
-          }
-        },
-        {
-          "@type": "Question",
-          "name": "What does Cedulon not prove?",
-          "acceptedAnswer": {
-            "@type": "Answer",
-            "text": "Cedulon does not take custody and does not operate escrow. It does not judge delivery quality beyond a hash compare against the manifest acceptance criteria. Payment rails may succeed even if Cedulon is skipped. Production key storage is out of scope in this repository. Completeness checking does not replace prevention."
-          }
-        }
-      ]
-    }
-    </script>
-  <script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cedulon: what did your AI do, and who allowed it?</title>
+  <meta name="description" content="Cedulon checks the requests of AI agents against your rules and writes a signed record of each. Your auditor checks the record without us.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <link rel="canonical" href="https://cedulon.com/">
+  <link rel="alternate" hreflang="en" href="https://cedulon.com/">
+  <link rel="alternate" hreflang="tr" href="https://cedulon.com/tr/">
+  <link rel="alternate" hreflang="x-default" href="https://cedulon.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Cedulon">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="Cedulon: what did your AI do, and who allowed it?">
+  <meta property="og:description" content="Cedulon checks the requests of AI agents against your rules and writes a signed record of each. Your auditor checks the record without us.">
+  <meta property="og:url" content="https://cedulon.com/">
+  <meta property="og:image" content="https://cedulon.com/start/images/share-en.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Cedulon","description":"Cedulon checks the requests of AI agents against your rules and writes a signed record of each. Your auditor checks the record without us.","applicationCategory":"SecurityApplication","operatingSystem":"Linux, macOS, Windows","url":"https://cedulon.com/","inLanguage":"en","codeRepository":"https://github.com/verax-ai/verax","license":"https://www.apache.org/licenses/LICENSE-2.0","publisher":{"@type":"Organization","name":"VERAX Teknoloji Limited Şirketi","url":"https://verax-ai.com"}}</script>
+  <meta name="theme-color" content="#05060a">
+  <link rel="icon" href="start/images/mark.svg">
+  <link rel="stylesheet" href="start/start.css">
+  <script src="start/words.js" defer></script>
+  <script src="start/receipt.js" defer></script>
+  <script src="start/seal.js" defer></script>
+  <script src="start/galaxy.js" defer></script>
+  <script src="start/box.js" defer></script>
+  <script src="start/lock.js" defer></script>
+  <script src="start/story.js" defer></script>
   <script defer src="/_vercel/insights/script.js"></script>
-  </head>
-  <body>
-<header class="top">
-  <div class="wrap bar">
-    <a class="brand" href="./" aria-label="Cedulon home">
-      <svg viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11.2" fill="none" stroke="#e9f1f7" stroke-width="2.6" stroke-dasharray="1.05 1.4"/><circle cx="13" cy="13" r="7.4" fill="none" stroke="#5895ff" stroke-width="1.1"/><circle cx="13" cy="13" r="3.4" fill="none" stroke="#e9f1f7" stroke-width="1.1"/></svg>
-      Cedulon
-    </a>
-    <nav class="nav" aria-label="Main">
-      <a href="#open">How it works</a>
-      <a class="who" href="#checked">Who checked it</a>
-      <a class="opt" href="verify.html">Verify</a>
-      <a class="opt" href="spec.html">Spec</a>
-      <a class="opt" href="compare.html">Compare</a>
-      <a class="opt" href="panel/index.html">Panel</a>
-      <a class="pill ghost" href="https://github.com/dogrucanemek-alt/cedulon">GitHub</a>
-    </nav>
-  </div>
+  <script src="start/old-links.js"></script>
+</head>
+<body>
+<a class="skip" href="#for-institutions">Skip the story</a>
+<header>
+  <a class="brand" href="#top"><img src="start/images/mark.svg" width="34" height="34" alt="">Cedulon</a>
+  <nav aria-label="Main menu"><a href="#for-institutions">For your institution</a><a href="#for-auditors">For auditors</a><a href="#who-tried-it">Who tried it</a><a href="#limits">Limits</a><a href="payments.html">Payment library</a></nav>
+  <a class="lang" href="/tr/" hreflang="tr" lang="tr">Türkçe</a>
+  <a class="btn small" href="#pilot">Ask for a pilot</a>
 </header>
-
-<main>
-  <section class="film" id="film" aria-label="One payment through the Cedulon seal">
-    <div class="stage" id="stage">
-      <canvas id="film-canvas" aria-hidden="true"></canvas>
-      <ol class="chapters" id="chapters" aria-label="Chapters">
-        <li><button type="button" data-go="1">Open the seal</button></li>
-        <li><button type="button" data-go="2">Manifest</button></li>
-        <li><button type="button" data-go="3">Policy</button></li>
-        <li><button type="button" data-go="4">Rail</button></li>
-        <li><button type="button" data-go="5">Receipt</button></li>
-        <li><button type="button" data-go="6">Chain</button></li>
-        <li><button type="button" data-go="7">Bypass</button></li>
-        <li><button type="button" data-go="8">Audit</button></li>
-        <li><button type="button" data-go="9">Try it</button></li>
-      </ol>
+<main id="top">
+<div id="story">
+  <div class="stage">
+    <canvas id="seal" role="img" aria-label="Metal seal of the sample record. Its pattern is drawn from the record’s SHA-256 hash."></canvas>
+    <img id="still" src="start/images/seal.webp" alt="" hidden>
+    <div id="dial" aria-hidden="true"></div>
+    <div id="names" aria-hidden="true"><span>Conarium<small>Data</small></span><span>Tugra<small>Memory</small></span><span>Cedulon<small>Spending</small></span></div>
+    <i id="pick" aria-hidden="true" hidden></i>
+    <div id="light" class="tip" hidden></div>
+    <svg id="lead" aria-hidden="true"><path/><circle r="5"/></svg>
+    <div id="record" class="record" aria-live="polite">
+      <div class="record-head"><b data-t="action"></b><span>Sample record</span></div>
+      <p class="value" id="value" data-t="subject"></p>
+      <dl>
+        <div><dt data-t="receiverLabel"></dt><dd data-t="receiver"></dd></div>
+        <div><dt>Asked by</dt><dd data-t="agent"></dd></div>
+        <div data-from="2"><dt>Rule</dt><dd data-t="ruleText"></dd></div>
+        <div data-from="2"><dt>Decision</dt><dd id="decision"></dd></div>
+      </dl>
+      <p class="sig" id="sig" data-from="4"></p>
     </div>
-
-    <div class="beats">
-      <div class="beat hero-beat"><div class="wrap"><div class="panel">
-        <h1>Missing evidence is itself evidence.</h1>
-        <p class="lede">Cedulon is the open audit layer for agent payments. Every spend carries a signed receipt, and the receipts are reconciled against what the payment rail itself reports. A payment that left no receipt does not disappear from the books. It shows up as a finding.</p>
-        <div class="cmd"><code id="cmd-hero">npx -y @cedulon/mcp-server</code><button type="button" data-copy="cmd-hero">Copy</button></div>
-        <p class="cmd-note">Five MCP tools over stdio for Claude Desktop, Claude Code and Cursor. Nothing here moves money: the server settles on a mock rail and holds no wallet.</p>
-        <div class="cta">
-          <a class="pill solid" href="https://github.com/dogrucanemek-alt/cedulon/blob/master/docs/QUICKSTART.md">Start in five minutes</a>
-          <a class="pill ghost" href="spec.html">Read the drafts</a>
-        </div>
-        <p class="hint">Scroll to follow one payment through the seal.</p>
-      </div></div></div>
-
-      <div class="beat" id="open"><div class="wrap"><div class="panel">
-        <span class="step"><b>1</b>Open the seal</span>
-        <h2>One seal, four records</h2>
-        <p>Pull the seal apart and each layer is a record of its own: the policy that decides, the rail's own extract, the signed receipt and the chain of receipts. Follow one payment of 0.25 USDC through all of them.</p>
-      </div></div></div>
-
-      <div class="beat"><div class="wrap"><div class="panel">
-        <span class="step"><b>2</b>Manifest</span>
-        <h2>The seller signs the offer first</h2>
-        <p>Before any money moves, the seller signs a trade manifest: what is sold, for how much, and a hash of the acceptance criteria. The receipt will carry the manifest's hash.</p>
-<pre class="rec"><span class="k">description</span>            <span class="b">hourly forecast, 24 hours</span>
-<span class="k">amount</span>                 <span class="b">0.25</span>
-<span class="k">currency</span>               <span class="b">USDC</span>
-<span class="k">payee</span>                  <span class="b">api.weather.example</span>
-<span class="k">acceptanceCriteriaHash</span> <span class="b">c09d71e45b2f…</span>
-<span class="k">expiresAtMs</span>            <span class="b">1793466000000</span></pre>
-      </div></div></div>
-
-      <div class="beat"><div class="wrap"><div class="panel">
-        <span class="step"><b>3</b>Policy</span>
-        <h2>Default deny</h2>
-        <p>The policy decision point sees every request before the rail does. Over the limit, an unknown payee, a replayed nonce: refused, with the reason written down. If the policy engine is missing or throws, the answer is also no.</p>
-<pre class="rec"><span class="b">40.00 USDC</span>              <span class="no">limit-amount</span>
-<span class="b">to unknown.example</span>      <span class="no">scope-payee</span>
-<span class="b">engine unreachable</span>      <span class="no">engine-unavailable</span>
-<span class="b">0.25 USDC to api.weather.example</span>  <span class="ok">allow</span></pre>
-      </div></div></div>
-
-      <div class="beat"><div class="wrap"><div class="panel">
-        <span class="step"><b>4</b>Rail</span>
-        <h2>The rail settles</h2>
-        <p>The payment goes out on x402. Cedulon does not move the money. The settlement shows up in the rail's own extract, as one tick on the edge of the seal.</p>
-<pre class="rec"><span class="k">ref</span>          <span class="b">0x9a3e51c8:1</span>
-<span class="k">amount</span>       <span class="b">0.25 USDC</span>
-<span class="k">timestampMs</span>  <span class="b">1793462400000</span></pre>
-      </div></div></div>
-
-      <div class="beat"><div class="wrap"><div class="panel">
-        <span class="step"><b>5</b>Receipt</span>
-        <h2>The receipt is signed</h2>
-        <p>Payer, payee, amount, the policy hash, the manifest hash, the rail reference and the previous receipt's hash become one set of claims. They are encoded as deterministic CBOR and signed as COSE_Sign1. The pattern at the core is drawn from that receipt's SHA-256.</p>
-<pre class="rec"><span class="b">COSE_Sign1</span>
-<span class="k">protected</span>  <span class="b">alg -19 (Ed25519)</span>
-           <span class="b">application/cedulon-receipt+cbor</span>
-<span class="k">payload</span>    <span class="b">payer, payee, amount, currency,</span>
-           <span class="b">policyHash, manifestHash,</span>
-           <span class="b">x402PaymentRef, timestampMs, nonce,</span>
-           <span class="b">prevReceiptHash, outcome</span>
-<span class="k">signature</span>  <span class="b">Ed25519</span></pre>
-      </div></div></div>
-
-      <div class="beat"><div class="wrap"><div class="panel">
-        <span class="step"><b>6</b>Chain</span>
-        <h2>Each receipt holds the one before</h2>
-        <p>The new receipt carries the previous receipt's hash, so the chain shows when a receipt is changed or taken out. Every epoch closes with a checkpoint: how many receipts, their totals, the chain head and the previous checkpoint's hash.</p>
-<pre class="rec"><span class="k">prevReceiptHash</span>  <span class="b">9f3a0c17e2b6…</span>
-<span class="k">checkpoint</span>       <span class="b">epoch, receiptCount, totals,</span>
-                 <span class="b">chainHead, hash of the previous one</span></pre>
-      </div></div></div>
-
-      <div class="beat"><div class="wrap"><div class="panel">
-        <span class="step"><b>7</b>Bypass</span>
-        <h2>Someone skips Cedulon</h2>
-        <p>A second payment of 7 USD goes straight to the rail. No manifest, no policy decision, no receipt. The rail settles it anyway, and Cedulon cannot stop that. But the rail writes it down.</p>
-<pre class="rec"><span class="k">ref</span>      <span class="b">bypass-hidden</span>
-<span class="k">amount</span>   <span class="b">7 USD</span>
-<span class="k">receipt</span>  <span class="b">none</span></pre>
-      </div></div></div>
-
-      <div class="beat"><div class="wrap"><div class="panel">
-        <span class="step"><b>8</b>Audit</span>
-        <h2>The audit finds the empty place</h2>
-        <p>Reconciliation walks the rail's extract and pairs every settlement with a receipt. The settlement with nothing to pair with is the finding. These lines are the repository's own bypass demo.</p>
-<pre class="rec"><span class="k">code</span>    <span class="no">settlement-without-receipt</span>
-<span class="k">detail</span>  <span class="b">settlement bypass-hidden 7 USD</span>
-        <span class="b">has no spend receipt</span>
-<span class="no">audit: 1 settlement without receipt → FAIL</span></pre>
-        <p>The argument in full: <a href="https://doi.org/10.5281/zenodo.22071429">Two ledgers, one window</a>, CC BY 4.0.</p>
-      </div></div></div>
-
-      <div class="beat last" id="try"><div class="wrap"><div class="panel">
-        <span class="step"><b>9</b>Try it</span>
-        <h2>Now try it on the seal</h2>
-        <p>Change one byte of the receipt, or settle a payment that never asked Cedulon. The pattern is computed in your browser from the receipt's SHA-256.</p>
-        <div class="controls">
-          <button class="btn" type="button" id="do-tamper">Edit one byte</button>
-          <button class="btn" type="button" id="do-orphan">Settle one without a receipt</button>
-          <button class="btn plain" type="button" id="do-reset" disabled>Reset</button>
-        </div>
-        <dl class="status" aria-live="polite">
-          <dt>Signature</dt><dd id="st-sig">valid</dd>
-          <dt>Records</dt><dd id="st-chain" data-state="neutral">96 settlements, 96 receipts</dd>
-          <dt>Audit</dt><dd id="st-audit"><code>audit: balanced</code></dd>
-        </dl>
-      </div></div></div>
+    <div id="compare" class="compare">
+      <table>
+        <caption data-t="statementTitle"></caption>
+        <thead><tr><th data-t="statement"></th><th>Cedulon record</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
     </div>
-  </section>
-
-  <section class="strip" aria-label="Where Cedulon is specified and used">
-    <div class="wrap strip-grid">
-      <div data-downloads><b>Over 100,000 downloads</b><span>Of the Cedulon packages on npm, CI and mirrors included. Read daily from npm by verax-ai.com.</span></div>
-      <div><b>IETF Internet-Drafts</b><span>Core, checkpoint, threats, reattestation, streaming and a decision profile, posted on the Datatracker.</span></div>
-      <div><b>SCITT-anchorable</b><span>Receipts are COSE objects that a transparency service built on RFC 9943 can anchor.</span></div>
-      <div><b>18 authors</b><span>A joint interoperability report by SCITT working group participants includes runs of Cedulon by others.</span></div>
-    </div>
-  </section>
-
-  <!-- checked-by-others:start -->
-  <section class="band" id="checked">
-    <div class="wrap">
-      <h2 class="sec-title">Checked by others</h2>
-      <p class="sec-note">People outside VERAX ran our code, tested our published vectors, or checked our rules against their own records. None of this is a security audit.</p>
-      <div class="records records-two">
-        <article>
-          <h3>Run or checked by others</h3>
-          <p>Tiago Pinto ran our Appendix A test vectors in his own toolchain before reading the draft text. He confirmed the signatures, the key identifiers and the deterministic re-encoding byte for byte. He agreed to that being recorded as the first run of these vectors outside our codebase, not as an independent implementation.</p>
-          <p>b7n0de recomputed the test vectors in Section 6 and Appendix A of draft-dogru-cose-slh-dsa-256s-01 with two SLH-DSA implementations not named in that revision, fips205 0.4.1 (Rust) and slh-dsa 0.2.5 (Python). All 14 checks passed with each of them, seven for each algorithm: the public key root follows from the seeds, the signature verifies, deterministic signing gives the same bytes, and four altered inputs are rejected. The values are the same in revision -02. <a href="https://github.com/b7n0de/cose-slh-dsa-256s-vector-recheck/tree/55a3670470b2faaa02c86918e9be8a4c7dee323f">The recheck of b7n0de at commit 55a3670</a>.</p>
-          <p>The joint interoperability report listed below records that Nicholas Templeman of Council of AI (csoai.org), Iman Schrock (EMILIA Protocol) and Pablo Etcheverry (Rama) ran our own code and tests on their own machines, at the commits it names. That is the same code agreeing with itself in other places, not an independent implementation. Joel Hillier edited the report. Cedulon's author, Emek Can Doğru, is one of its eighteen authors.</p>
-          <p>On the USDC transfer record of draft-dogru-cedulon-core-09, a working copy in our repository that is not yet submitted to the IETF: Chainterval checked the pairing on its sealed records of USDC on Base and Polygon PoS for the UTC days 10 to 15 December 2026; it held for all 54,360 authorizations.</p>
-          <p>Chainterval ran logsToExtract of @cedulon/base-extract at commit e6cfd3f, with the TypeScript annotations removed and fetchUsdcExtract and its helpers left out, on its sealed records of USDC on Base. The sample is 16,254 transactions with at least one AuthorizationUsed log of USDC, drawn by Chainterval's own rule before the comparison, a part of each UTC day from 21 to 23 December 2026. Chainterval's own pairs come from the AuthorizationUsed logs of each whole day, read separately from the receipts. Of the 25,251 transfers checked, 16,497 had both fields, authorizer and authorizationNonce, equal to Chainterval's pair; 8,754 had neither, and Chainterval's record had none for them. No pair differed or stood on one side alone, and there were no errors.</p>
-        </article>
-        <article>
-          <h3>Some of the people who found our mistakes</h3>
-          <p>Tiago Pinto listed the places where an independent implementation could not be built from our draft text. Several parts of draft-dogru-cedulon-core-08, among them the key-resolution rule and the issuer order, follow that list.</p>
-          <p>Iman Schrock found that an audit could return balanced, with an unconditional guarantee, while a signed extract held a settlement made off the books. He also found that a signed object could be verified against a key it carried itself.</p>
-          <p>Pablo Etcheverry found that references that deduplicate were skipped. The audit still failed, but its output lost the 7 USD gap.</p>
-          <p>Vernon Wharff (Sigil Open Framework) and Iman Schrock found, independently, that the checkpoint had no profiled form and that no verification step read a transparency receipt.</p>
-          <p>The report records the findings of Iman Schrock, Pablo Etcheverry and Vernon Wharff with where each was found and what repaired it. The acknowledgments in our drafts name more people.</p>
-          <p>Cedulon is research code by a single implementer.</p>
-        </article>
-      </div>
-    </div>
-  </section>
-  <!-- checked-by-others:end -->
-
-  <section class="band" id="watch">
-    <div class="wrap">
-      <h2 class="sec-title">The same story in 37 seconds</h2>
-      <p class="sec-note">One payment through the seal, and the one that skipped it. No sound; the captions are in the picture.</p>
-      <div class="film-video">
-        <video src="media/cedulon-film.mp4" poster="media/cedulon-film.jpg" width="1280" height="720" controls preload="none" playsinline aria-label="A 37-second film: a payment of 0.25 USDC passes the Cedulon policy, settles on the rail and gets a signed receipt chained to the one before; a second payment of 7 USD skips Cedulon and settles on the rail, and the audit reports one settlement without receipt."></video>
-      </div>
-    </div>
-  </section>
-
-  <section class="band" id="decisions">
-    <div class="wrap">
-      <h2 class="sec-title">The same audit works for decisions</h2>
-      <p class="sec-note">A spend is one kind of effect. The decision profile applies the same reconciliation to a decision log: a signed allow, deny or defer on one side, and what the channel actually carried on the other.</p>
-      <div class="trio">
-        <article>
-          <h3>A refusal followed by the effect it refused</h3>
-          <p>A spend audit would call it a settlement without receipt. Here it is a finding with its own name.</p>
-          <code class="no">effect-against-refusal → FAIL</code>
-        </article>
-        <article>
-          <h3>The class of the effect is under the signature</h3>
-          <p>An allow names what it allowed and what kind of thing it is. A row that carries the allowed hash under another class is a mismatch.</p>
-          <code>effect-class-mismatch</code>
-        </article>
-        <article>
-          <h3>One fixture, two independent readers</h3>
-          <p>A frozen leaked-refusal fixture was read by this audit and by a second reader written elsewhere. Both refused it. The run and its limits are in the <a href="https://github.com/dogrucanemek-alt/cedulon/blob/master/docs/EXTERNAL_REVIEW.md">external review log</a>.</p>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <section class="band" id="record">
-    <div class="wrap">
-      <h2 class="sec-title">On the record</h2>
-      <p class="sec-note">Drafts, papers and releases you can check for yourself. The posted revision of each draft and its date are on its Datatracker page.</p>
-      <div class="records">
-        <article>
-          <h3>Internet-Drafts</h3>
-          <ul>
-            <li><a href="https://datatracker.ietf.org/doc/draft-dogru-cedulon-core/">draft-dogru-cedulon-core</a></li>
-            <li><a href="https://datatracker.ietf.org/doc/draft-dogru-cedulon-checkpoint/">draft-dogru-cedulon-checkpoint</a></li>
-            <li><a href="https://datatracker.ietf.org/doc/draft-dogru-cedulon-threats/">draft-dogru-cedulon-threats</a></li>
-            <li><a href="https://datatracker.ietf.org/doc/draft-dogru-cedulon-reattestation/">draft-dogru-cedulon-reattestation</a></li>
-            <li><a href="https://datatracker.ietf.org/doc/draft-dogru-cedulon-streaming/">draft-dogru-cedulon-streaming</a></li>
-            <li><a href="https://datatracker.ietf.org/doc/draft-dogru-cedulon-decision-profile/">draft-dogru-cedulon-decision-profile</a></li>
-          </ul>
-        </article>
-        <article>
-          <h3>Paper</h3>
-          <p>Two ledgers, one window: integrity of a mediator's record does not establish its completeness. CC BY 4.0.</p>
-          <p class="doi"><a href="https://doi.org/10.5281/zenodo.22071429">10.5281/zenodo.22071429</a></p>
-        </article>
-        <article>
-          <h3>Joint interoperability report</h3>
-          <p>Independent runs, findings and disagreements recorded by SCITT working group participants, 14 August to 26 September 2026. 18 authors, with runs of Cedulon by other contributors.</p>
-          <p class="doi"><a href="https://doi.org/10.5281/zenodo.23332158">10.5281/zenodo.23332158</a></p>
-        </article>
-        <article>
-          <h3>Releases</h3>
-          <p>Each release is tagged on <a href="https://github.com/dogrucanemek-alt/cedulon">GitHub</a> and published to npm with a provenance attestation, <a href="https://www.npmjs.com/package/@cedulon/mcp-server">@cedulon/mcp-server</a> among them. Listed in the <a href="https://registry.modelcontextprotocol.io/v0/servers?search=io.github.dogrucanemek-alt/cedulon">MCP Registry</a>.</p>
-        </article>
-        <article>
-          <h3>Archive</h3>
-          <p>The repository is deposited at Zenodo, all versions under <a href="https://doi.org/10.5281/zenodo.22099791">10.5281/zenodo.22099791</a>; the deposit for the posted -09 revision is <a href="https://doi.org/10.5281/zenodo.22548019">10.5281/zenodo.22548019</a>. The decision profile has a deposit of its own, <a href="https://doi.org/10.5281/zenodo.22337734">10.5281/zenodo.22337734</a>.</p>
-        </article>
-        <article>
-          <h3>Cooperation with EMILIA</h3>
-          <p>Announced 26 October 2026, in the wording both parties approved:</p>
-          <blockquote>
-            <p>When an agent makes a payment, approval and reconciliation answer different questions.</p>
-            <p>Before a covered payment is released, EMILIA Gate checks authority. EMILIA Protocol provides verifiable approval evidence.</p>
-            <p>Afterward, our planned integration will use Cedulon’s reconciliation tooling to compare available settlement records with those signed receipts and flag mismatches or missing evidence.</p>
-            <p>EMILIA and Cedulon have signed a cooperation framework to build this connection and publish shared adapters and tests using public or synthetic data.</p>
-          </blockquote>
-          <p><a href="https://www.linkedin.com/feed/update/urn:li:activity:7520417869554147328/">The announcement</a>.</p>
-        </article>
-      </div>
-      <div class="after">
-        <a href="compare.html">How Cedulon compares with x402, AP2, Stripe Agent Toolkit, Coinbase AgentKit, AWS AgentCore Payments and Vaara</a>
-        <span>Author: Emek Can Doğru, ORCID <a href="https://orcid.org/0009-0005-4823-4468">0009-0005-4823-4468</a></span>
-      </div>
-    </div>
-  </section>
-
-  <section class="band" id="run">
-    <div class="wrap">
-      <h2 class="sec-title">Run it on your machine</h2>
-      <p class="sec-note">Point Claude Desktop, Claude Code or Cursor at the npm package. There is nothing to clone and nothing to build. The server makes no network requests.</p>
-      <div class="run">
-        <div>
-          <div class="code-block">
-<pre class="rec" id="cfg"><span class="b">{
-  "mcpServers": {
-    "cedulon": {
-      "command": "npx",
-      "args": ["-y", "@cedulon/mcp-server"]
-    }
-  }
-}</span></pre>
-            <button class="copy-btn" type="button" data-copy="cfg">Copy</button>
-          </div>
-          <div class="code-block">
-<pre class="rec" id="cc"><span class="b">claude mcp add cedulon -- npx -y @cedulon/mcp-server</span></pre>
-            <button class="copy-btn" type="button" data-copy="cc">Copy</button>
-          </div>
-          <p class="env">Limits come from the environment, for example <code>CEDULON_MAX_AMOUNT</code> and <code>CEDULON_ALLOWED_PAYEES</code>. Set <code>CEDULON_STATE_PATH</code> to keep the receipt chain across restarts.</p>
-        </div>
-        <div class="tools-wrap">
-          <table class="tools">
-            <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
-            <tbody>
-              <tr><td><code>cedulon_spend</code></td><td>Checks the policy, then returns a signed receipt or a refusal with its reason.</td></tr>
-              <tr><td><code>cedulon_audit</code></td><td>Reconciles a rail extract against the receipt chain and returns findings and counts.</td></tr>
-              <tr><td><code>cedulon_verify_receipt</code></td><td>Checks a receipt's signature, and a countersignature when there is one.</td></tr>
-              <tr><td><code>cedulon_export_ledger</code></td><td>Exports receipts, checkpoint and extract as JSON.</td></tr>
-              <tr><td><code>cedulon_status</code></td><td>Version, active policy, receipt count and chain head.</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="band" id="faq">
-    <div class="wrap">
-      <h2 class="sec-title">Questions</h2>
-      <div class="faq">
-        <article>
-          <h3>What does Cedulon actually do?</h3>
-          <p>Cedulon sits above payment rails such as x402 and AP2 as an audit layer. It writes a signed spend receipt, a chained epoch checkpoint, and a reconciliation of the rail extract. If a spend left no receipt, the gap is the finding. The design is specified in IETF Internet-Drafts and published as open source under Apache-2.0.</p>
-        </article>
-        <article>
-          <h3>Can anyone verify a spend receipt?</h3>
-          <p>A signed spend record checks as valid or tampered. That is the easy half. A spend that never issued a receipt leaves no object to verify, and the books can still look clean. The companion audit compares the rail extract to the receipt chain so a missing receipt becomes a finding.</p>
-        </article>
-        <article>
-          <h3>Does Cedulon take custody of funds?</h3>
-          <p>Cedulon does not take custody and does not operate escrow. An optional third-party escrow role may appear in the protocol as an interface. This repository uses mock keys and a mock rail. The published packages do not touch money: no real wallets and no network rails.</p>
-        </article>
-        <article>
-          <h3>How do I attach Cedulon to Claude or Cursor?</h3>
-          <p>The gated spend and extract audit are five MCP tools on stdio, published on npm as @cedulon/mcp-server. Point Claude Desktop, Claude Code, or Cursor at that package. There is nothing to clone or build. A five-minute path is in the repository <a href="https://github.com/dogrucanemek-alt/cedulon/blob/master/docs/QUICKSTART.md">Quickstart</a> document.</p>
-        </article>
-        <article>
-          <h3>What does Cedulon not prove?</h3>
-          <p>Cedulon does not take custody and does not operate escrow. It does not judge delivery quality beyond a hash compare against the manifest acceptance criteria. Payment rails may succeed even if Cedulon is skipped. Production key storage is out of scope in this repository. Completeness checking does not replace prevention.</p>
-        </article>
-        <article>
-          <h3>Where can I read more?</h3>
-          <p><a href="agent-payment-audit.html">Auditing what an agent spent</a>, with the adjacent IETF drafts compared, and <a href="compare.html">how Cedulon compares</a> with Stripe Agent Toolkit, Coinbase AgentKit, x402, Google AP2, AWS AgentCore Payments and Vaara, including where they are ahead.</p>
-        </article>
-      </div>
-    </div>
-  </section>
-</main>
-
-<footer>
-  <div class="wrap foot">
-    <nav aria-label="Footer">
-      <a href="https://github.com/dogrucanemek-alt/cedulon">Source</a>
-      <a href="spec.html">Drafts</a>
-      <a href="verify.html">Run as a verifier</a>
-      <a href="compare.html">Compare</a>
-      <a href="https://github.com/dogrucanemek-alt/cedulon/blob/master/docs/QUICKSTART.md">Quickstart</a>
-      <a href="privacy.html">Privacy</a>
-    </nav>
-    <p>A <a href="https://verax-ai.com">VERAX</a> product. Apache-2.0. © 2026 Emek Can Doğru</p>
+    <button id="pause" type="button" aria-label="Stop the motion" title="Stop the motion"></button>
   </div>
-</footer>
+  <div class="scenes">
+    <section class="scene hero" data-scene="0">
+      <h1>What did your AI do, and who allowed it?</h1>
+      <p>Cedulon is the black box for your AI. It checks each request against your rules before it runs, and writes a signed record. Your auditor checks that record without us.</p>
+      <p class="actions"><button class="btn" id="open-box" type="button" hidden>Open the black box</button><a class="btn ghost" href="#night">Follow one night</a></p>
+      <ol class="steps" id="steps" aria-label="How the seal works"><li><button type="button">Request arrives</button></li><li><button type="button">Rule stops it</button></li><li><button type="button">Person approves</button></li><li><button type="button">Record is sealed</button></li></ol>
+      <div id="lock" class="lock" hidden>
+        <div class="when-locked">
+          <h2>Its code is the last record’s own seal.</h2>
+          <p class="fact"><span id="lock-what"></span><b>Its seal begins with <span id="lock-seal"></span>.</b></p>
+          <form id="lock-form"><label for="code">Type the three numbers, or turn the dial and let go</label>
+            <div><input id="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="-- -- --"><button class="btn" type="submit">Open</button></div></form>
+          <p class="result" id="lock-say" role="status"></p>
+          <p class="links"><button type="button" id="lock-auto">Enter it for me</button><button type="button" id="lock-tamper"></button><button type="button" data-close>Cancel</button></p>
+          <p class="note calm">The code is no secret. The box works it out again from the record. If the record has changed, the code no longer fits.</p>
+        </div>
+        <div class="when-open">
+          <h2 id="inside-head">The box is open.</h2>
+          <p id="inside-say" role="status"></p>
+          <p class="actions"><button class="btn" id="lock-change" type="button">Change a record</button><button class="btn ghost" type="button" data-close>Close the box</button></p>
+          <p class="note calm">The records are samples. Your browser really computes the chain.</p>
+        </div>
+      </div>
+    </section>
+    <section class="scene" data-scene="1" id="night">
+      <fieldset id="institution"><legend>Where should it happen?</legend>
+        <label><input type="radio" name="institution" value="bank" checked>Bank</label><label><input type="radio" name="institution" value="hospital">Hospital</label><label><input type="radio" name="institution" value="defence">Defence</label>
+      </fieldset>
+      <h2 data-t="s1"></h2><p data-t="p1"></p>
+    </section>
+    <section class="scene" data-scene="2"><h2 data-t="s2"></h2><p data-t="p2"></p></section>
+    <section class="scene" data-scene="3"><h2>A person decides.</h2><p data-t="p3"></p><p class="actions"><button class="btn" id="approve" type="button">Approve it yourself</button></p></section>
+    <section class="scene" data-scene="4"><h2>The record is sealed.</h2><p>The pattern on the seal is drawn from this record’s own hash. Change one letter and the pattern changes too.</p><p class="note calm">This page signs the sample with a test key. Your browser really does the check.</p></section>
+    <section class="scene" data-scene="5"><h2 data-t="s5"></h2><p>The signature no longer holds. The auditor sees that on their own computer, with no need to ask us or to trust us.</p><p class="actions"><button class="btn ghost" id="tamper" type="button"></button></p></section>
+    <section class="scene" data-scene="6"><h2>And an action with no record at all?</h2><p data-t="p6"></p></section>
+    <section class="scene" data-scene="7"><h2>A second seal, because of quantum computers.</h2><p>Today’s signatures could be forged one day. A Cedulon payment receipt can carry a second signature that is designed to withstand this. Every dot on the ring is one byte of a real second signature.</p><p class="actions"><button class="btn ghost" id="second" type="button">Check this signature now</button></p><p class="result" id="second-result" role="status"></p><p class="note">The gate’s own records carry a single signature today.</p></section>
+  </div>
+</div>
 
-<button class="motion" type="button" id="motion">Stop the motion</button>
-<script src="film.js"></script>
-<script src="downloads.js" defer></script>
-  </body>
+<section class="plain" id="for-institutions">
+  <h2>Four questions your board will ask</h2>
+  <dl class="answers">
+    <div><dt>Who allowed this?</dt><dd>Every decision is kept with its rule and its approval. An approval given in the panel is signed with a passkey.</dd></div>
+    <div><dt>Was the record altered?</dt><dd>Signatures chain the records together. Verification stops at the line that was changed.</dd></div>
+    <div><dt>Is anything missing?</dt><dd>The records are compared with the payment system’s own statement. A payment without a record is listed.</dd></div>
+    <div><dt>Where does our data go?</dt><dd>The ledger stays on your machine. The program is open source, and your team can read every line of it.</dd></div>
+  </dl>
+</section>
+
+<section class="panel">
+  <h2>The person on duty sees the whole night on one screen</h2>
+  <img src="start/images/panel-box-en.png" width="1360" height="880" loading="lazy" alt="The operator panel with the decisions on two agents during one night, and a payment waiting for approval.">
+  <p>Screenshot of the program’s own panel. The data in it is sample data.</p>
+</section>
+
+<section class="plain auditor" id="for-auditors">
+  <div class="auditor-text">
+    <h2>If you are an auditor, look for yourself</h2>
+    <h3>Check the ledger</h3>
+    <p>If the signatures or the chain do not hold, the command says so. It needs no internet.</p>
+    <code>verax verify ./verax-state</code>
+    <h3>Get a report for a period</h3>
+    <p>It counts only the records that verify. Amounts, payee names and the content of messages stay out of it. It can also write a single HTML file.</p>
+    <code>verax report ./verax-state <span>--from 2026-10-01</span> <span>--to 2026-12-31</span></code>
+  </div>
+  <div class="bench" id="bench">
+    <h3>Try a receipt here</h3>
+    <p>A public test receipt for <strong id="bench-amount">2 EUR</strong>. Your browser does the check, and nothing is sent.</p>
+    <p class="actions"><button class="btn" id="bench-run" type="button">Check the receipt</button><button class="btn ghost" id="bench-change" type="button">Make the amount 9 and check again</button></p>
+    <ol><li data-check="classic-decodes">Format of the first file</li><li data-check="pq-decodes">Format of the second file</li><li data-check="algorithms">Kinds of signature</li><li data-check="content-type">Kind of record: payment receipt</li><li data-check="unprotected-empty">Nothing left outside the signature</li><li data-check="key-ids">The keys are the expected ones</li><li data-check="same-payload">The same receipt in both files</li><li data-check="pair-binding">The second signature’s tie to the first</li><li data-check="ed25519">First signature, Ed25519</li><li data-check="ml-dsa-87">Second signature, ML-DSA-87</li></ol>
+    <p class="result" id="bench-result" role="status"></p>
+  </div>
+</section>
+
+<section class="plain" id="who-tried-it">
+  <h2>Do not take our word for it</h2>
+  <ul class="tries">
+    <li><strong>20 / 20</strong><p>Roberto Locatelli wrote independent checkers and ran 20 examples through them. Every verdict was the same.</p><a href="https://github.com/mirjak/audit-bof-preparation/issues/9#issuecomment-5988223988">Read the result</a></li>
+    <li><strong>54,360</strong><p>Chainterval checked the payment matching rule on six days of its own USDC records. It held in all of them.</p><a href="payments.html#checked">Read the comparison</a></li>
+    <li><strong>10 setups</strong><p>We installed and tried the latest release in ten different computer environments ourselves. The table of results is public.</p><a href="https://github.com/verax-ai/verax/blob/ba53539899d6763d311bf6848f6ed7a38091028c/docs/PLATFORMS.md">Open the table</a></li>
+  </ul>
+  <p class="wide">We also name those who found our mistakes: Pablo Etcheverry, Iman Schrock, Vernon Wharff and Tiago Pinto. None of these trials is a security audit.</p>
+</section>
+
+<section class="plain" id="limits">
+  <h2>What it does not do</h2>
+  <ul class="limits">
+    <li>If an agent reaches a tool without passing the gate, Cedulon cannot see it. Your institution has to close the other ways in.</li>
+    <li>In the default setup, the same system keeps the record and signs it. An outside witness is set up separately.</li>
+    <li>There has been no independent security audit yet. Nor has it run on the live traffic of a paying customer yet.</li>
+  </ul>
+</section>
+
+<section class="pilot" id="pilot">
+  <h2>60 days, one workflow, your own environment.</h2>
+  <p>We do the setup and write the rules together with your team. At the end, the records and the report for your auditor stay with you.</p>
+  <p class="actions"><a class="btn light" href="mailto:info@verax-ai.com">info@verax-ai.com</a></p>
+  <p class="try">Your technical team can try it today: <code>npx -y @verax-ai/body demo</code></p>
+</section>
+</main>
+<footer><p>Cedulon is a VERAX product. Istanbul. Apache-2.0 licence.</p><p><a href="https://github.com/verax-ai/verax">Source code</a> <a href="payments.html">Payment library</a> <a href="https://datatracker.ietf.org/doc/draft-dogru-cedulon-core/">IETF drafts</a> <a href="mailto:security@verax-ai.com">security@verax-ai.com</a></p></footer>
+</body>
 </html>

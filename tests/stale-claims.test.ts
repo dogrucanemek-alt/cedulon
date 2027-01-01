@@ -152,7 +152,7 @@ function driftStatusParagraph(status: string, phrase: string, version = workspac
 }
 
 /**
- * The records list on the front page names the deposit made for a posted
+ * The records list on the payment page names the deposit made for a posted
  * revision, and that line must name the newest posted one. Kept as a function
  * of the page text so the red fixtures below can hand it a drifted page.
  */
@@ -165,12 +165,12 @@ function assertDepositLineNamesPosted(page: string, newest: string): void {
   assert.equal(
     named.length,
     1,
-    "site/index.html no longer names the deposit of a posted revision; the page and this check describe the same line",
+    "site/payments.html no longer names the deposit of a posted revision; the page and this check describe the same line",
   );
   assert.equal(
     named[0],
     newest,
-    `site/index.html names the deposit for -${named[0]}; the newest posted revision in spec/ is -${newest}`,
+    `site/payments.html names the deposit for -${named[0]}; the newest posted revision in spec/ is -${newest}`,
   );
 }
 
@@ -783,7 +783,7 @@ describe("claims that describe something outside their own file", () => {
   });
 
   it("the site names the Zenodo deposit of the newest posted draft, not an older one", () => {
-    // The records list on the front page names the deposit made for a posted
+    // The records list on the payment page names the deposit made for a posted
     // revision. Each revision gets its own deposit, so the line naming the
     // previous one stays true and goes stale in the same moment. Compare the
     // revision the line names to the tree instead of trusting the hand that
@@ -791,7 +791,7 @@ describe("claims that describe something outside their own file", () => {
     // in spec/, not the newest source: a revision opened for the next posting
     // has no deposit yet, and this line is not about it. Keyed on the source,
     // this check went red the moment -08 was opened, with the line still true.
-    assertDepositLineNamesPosted(read("site/index.html"), latestPostedRevision(join(root, "spec")));
+    assertDepositLineNamesPosted(read("site/payments.html"), latestPostedRevision(join(root, "spec")));
   });
 
   it("RED: a deposit line left on the previous posted revision fails, and a page with no deposit line fails", () => {
@@ -800,7 +800,7 @@ describe("claims that describe something outside their own file", () => {
     // posted one, or the line is gone. Both are built from the live page so
     // the fixture drifts with it rather than pinning a revision number.
     const newest = latestPostedRevision(join(root, "spec"));
-    const page = read("site/index.html");
+    const page = read("site/payments.html");
     const previous = String(Number(newest) - 1).padStart(newest.length, "0");
     const stale = page.replace(`the deposit for the posted -${newest} revision`, `the deposit for the posted -${previous} revision`);
     assert.notEqual(stale, page, "fixture did not move the deposit line to the previous revision");

@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cedulon: yapay zekânız ne yaptı, kim izin verdi?</title>
+  <meta name="description" content="Cedulon, yapay zekâ ajanlarının her işini kuralınıza göre denetler ve imzalı kaydını yazar. Denetçiniz kaydı kendisi kontrol eder.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <link rel="canonical" href="https://cedulon.com/tr/">
+  <link rel="alternate" hreflang="en" href="https://cedulon.com/">
+  <link rel="alternate" hreflang="tr" href="https://cedulon.com/tr/">
+  <link rel="alternate" hreflang="x-default" href="https://cedulon.com/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Cedulon">
+  <meta property="og:locale" content="tr_TR">
+  <meta property="og:title" content="Cedulon: yapay zekânız ne yaptı, kim izin verdi?">
+  <meta property="og:description" content="Cedulon, yapay zekâ ajanlarının her işini kuralınıza göre denetler ve imzalı kaydını yazar. Denetçiniz kaydı kendisi kontrol eder.">
+  <meta property="og:url" content="https://cedulon.com/tr/">
+  <meta property="og:image" content="https://cedulon.com/start/images/share-tr.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Cedulon","description":"Cedulon, yapay zekâ ajanlarının her işini kuralınıza göre denetler ve imzalı kaydını yazar. Denetçiniz kaydı kendisi kontrol eder.","applicationCategory":"SecurityApplication","operatingSystem":"Linux, macOS, Windows","url":"https://cedulon.com/tr/","inLanguage":"tr","codeRepository":"https://github.com/verax-ai/verax","license":"https://www.apache.org/licenses/LICENSE-2.0","publisher":{"@type":"Organization","name":"VERAX Teknoloji Limited Şirketi","url":"https://verax-ai.com"}}</script>
+  <meta name="theme-color" content="#05060a">
+  <link rel="icon" href="../start/images/mark.svg">
+  <link rel="stylesheet" href="../start/start.css">
+  <script src="../start/words.js" defer></script>
+  <script src="../start/receipt.js" defer></script>
+  <script src="../start/seal.js" defer></script>
+  <script src="../start/galaxy.js" defer></script>
+  <script src="../start/box.js" defer></script>
+  <script src="../start/lock.js" defer></script>
+  <script src="../start/story.js" defer></script>
+  <script defer src="/_vercel/insights/script.js"></script>
+</head>
+<body>
+<a class="skip" href="#for-institutions">Hikâyeyi atla</a>
+<header>
+  <a class="brand" href="#top"><img src="../start/images/mark.svg" width="34" height="34" alt="">Cedulon</a>
+  <nav aria-label="Ana menü"><a href="#for-institutions">Kurumunuz için</a><a href="#for-auditors">Denetçiler için</a><a href="#who-tried-it">Kim denedi</a><a href="#limits">Sınırlar</a><a href="../payments.html">Ödeme kütüphanesi</a></nav>
+  <a class="lang" href="/" hreflang="en" lang="en">English</a>
+  <a class="btn small" href="#pilot">Pilot isteyin</a>
+</header>
+<main id="top">
+<div id="story">
+  <div class="stage">
+    <canvas id="seal" role="img" aria-label="Örnek kaydın metal mührü. Deseni kaydın SHA-256 özetinden çizilir."></canvas>
+    <img id="still" src="../start/images/seal.webp" alt="" hidden>
+    <div id="dial" aria-hidden="true"></div>
+    <div id="names" aria-hidden="true"><span>Conarium<small>Veri</small></span><span>Tugra<small>Hafıza</small></span><span>Cedulon<small>Harcama</small></span></div>
+    <i id="pick" aria-hidden="true" hidden></i>
+    <div id="light" class="tip" hidden></div>
+    <svg id="lead" aria-hidden="true"><path/><circle r="5"/></svg>
+    <div id="record" class="record" aria-live="polite">
+      <div class="record-head"><b data-t="action"></b><span>Örnek kayıt</span></div>
+      <p class="value" id="value" data-t="subject"></p>
+      <dl>
+        <div><dt data-t="receiverLabel"></dt><dd data-t="receiver"></dd></div>
+        <div><dt>İsteyen</dt><dd data-t="agent"></dd></div>
+        <div data-from="2"><dt>Kural</dt><dd data-t="ruleText"></dd></div>
+        <div data-from="2"><dt>Karar</dt><dd id="decision"></dd></div>
+      </dl>
+      <p class="sig" id="sig" data-from="4"></p>
+    </div>
+    <div id="compare" class="compare">
+      <table>
+        <caption data-t="statementTitle"></caption>
+        <thead><tr><th data-t="statement"></th><th>Cedulon kaydı</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <button id="pause" type="button" aria-label="Hareketi durdur" title="Hareketi durdur"></button>
+  </div>
+  <div class="scenes">
+    <section class="scene hero" data-scene="0">
+      <h1>Yapay zekânız ne yaptı, kim izin verdi?</h1>
+      <p>Cedulon, yapay zekânızın kara kutusudur. Her işi çalışmadan önce kuralınıza sorar, imzalı kaydını yazar. Denetçiniz kaydı kendisi kontrol eder.</p>
+      <p class="actions"><button class="btn" id="open-box" type="button" hidden>Kara kutuyu açın</button><a class="btn ghost" href="#night">Bir gecelik olayı izleyin</a></p>
+      <ol class="steps" id="steps" aria-label="Mühür nasıl çalışır"><li><button type="button">İstek gelir</button></li><li><button type="button">Kural durdurur</button></li><li><button type="button">İnsan onaylar</button></li><li><button type="button">Kayıt mühürlenir</button></li></ol>
+      <div id="lock" class="lock" hidden>
+        <div class="when-locked">
+          <h2>Şifresi, son kaydın kendi mührü.</h2>
+          <p class="fact"><span id="lock-what"></span><b>Mührü <span id="lock-seal"></span> ile başlıyor.</b></p>
+          <form id="lock-form"><label for="code">Üç sayıyı yazın ya da kadranı çevirip bırakın</label>
+            <div><input id="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="-- -- --"><button class="btn" type="submit">Aç</button></div></form>
+          <p class="result" id="lock-say" role="status"></p>
+          <p class="links"><button type="button" id="lock-auto">Benim için girin</button><button type="button" id="lock-tamper"></button><button type="button" data-close>Vazgeçin</button></p>
+          <p class="note calm">Şifre gizli değildir. Kutu onu kayıttan yeniden hesaplar. Kayıt değiştiyse şifre tutmaz.</p>
+        </div>
+        <div class="when-open">
+          <h2 id="inside-head">Kutu açıldı.</h2>
+          <p id="inside-say" role="status"></p>
+          <p class="actions"><button class="btn" id="lock-change" type="button">Bir kaydı değiştirin</button><button class="btn ghost" type="button" data-close>Kutuyu kapatın</button></p>
+          <p class="note calm">Kayıtlar örnektir. Zinciri tarayıcınız gerçekten hesaplar.</p>
+        </div>
+      </div>
+    </section>
+    <section class="scene" data-scene="1" id="night">
+      <fieldset id="institution"><legend>Olay nerede geçsin?</legend>
+        <label><input type="radio" name="institution" value="bank" checked>Banka</label><label><input type="radio" name="institution" value="hospital">Hastane</label><label><input type="radio" name="institution" value="defence">Savunma</label>
+      </fieldset>
+      <h2 data-t="s1"></h2><p data-t="p1"></p>
+    </section>
+    <section class="scene" data-scene="2"><h2 data-t="s2"></h2><p data-t="p2"></p></section>
+    <section class="scene" data-scene="3"><h2>Kararı bir insan verir.</h2><p data-t="p3"></p><p class="actions"><button class="btn" id="approve" type="button">Siz onaylayın</button></p></section>
+    <section class="scene" data-scene="4"><h2>Kayıt mühürlenir.</h2><p>Mühürdeki desen bu kaydın kendi özetinden çizilir. Kayıtta bir harf değişse desen de değişir.</p><p class="note calm">Bu sayfa örneği bir deneme anahtarıyla imzalar. Denetimi tarayıcınız gerçekten yapar.</p></section>
+    <section class="scene" data-scene="5"><h2 data-t="s5"></h2><p>İmza artık tutmaz. Denetçi bunu kendi bilgisayarında görür. Bize sorması ya da güvenmesi gerekmez.</p><p class="actions"><button class="btn ghost" id="tamper" type="button"></button></p></section>
+    <section class="scene" data-scene="6"><h2>Peki kaydı hiç olmayan iş?</h2><p data-t="p6"></p></section>
+    <section class="scene" data-scene="7"><h2>İkinci mühür, kuantum bilgisayarlar için.</h2><p>Bugünün imzaları ileride taklit edilebilir. Cedulon ödeme makbuzu, buna karşı tasarlanmış ikinci bir imza taşıyabiliyor. Halkadaki her nokta, gerçek bir ikinci imzanın bir baytı.</p><p class="actions"><button class="btn ghost" id="second" type="button">Bu imzayı şimdi denetle</button></p><p class="result" id="second-result" role="status"></p><p class="note">Kapının kendi kayıtları bugün tek imzalı.</p></section>
+  </div>
+</div>
+
+<section class="plain" id="for-institutions">
+  <h2>Kurulda sorulacak dört soru</h2>
+  <dl class="answers">
+    <div><dt>Buna kim izin verdi?</dt><dd>Her kararın yanında kuralı ve onayı durur. Panelden verilen onay passkey ile imzalanır.</dd></div>
+    <div><dt>Kayıtla oynandı mı?</dt><dd>Kayıtlar imzayla birbirine zincirlenir. Değişen satırda doğrulama durur.</dd></div>
+    <div><dt>Eksik bir iş var mı?</dt><dd>Kayıtlar ödeme sisteminin kendi dökümüyle karşılaştırılır. Kaydı olmayan ödeme listeye çıkar.</dd></div>
+    <div><dt>Verimiz nereye gidiyor?</dt><dd>Defter sizin makinenizde kalır. Program açık kaynaktır, ekibiniz satır satır okuyabilir.</dd></div>
+  </dl>
+</section>
+
+<section class="panel">
+  <h2>Görevli bütün geceyi tek ekranda görür</h2>
+  <img src="../start/images/panel-box-tr.png" width="1360" height="880" loading="lazy" alt="Operatör panelinde iki ajanın gece boyunca aldığı kararlar ve onay bekleyen bir ödeme.">
+  <p>Programın kendi panelinden ekran görüntüsü. İçindeki veriler örnektir.</p>
+</section>
+
+<section class="plain auditor" id="for-auditors">
+  <div class="auditor-text">
+    <h2>Denetçiyseniz kendiniz bakın</h2>
+    <h3>Defteri denetleyin</h3>
+    <p>İmzalar ya da zincir tutmuyorsa komut bunu söyler. İnternet gerekmez.</p>
+    <code>verax verify ./verax-state</code>
+    <h3>Dönem raporu alın</h3>
+    <p>Yalnız doğrulanan kayıtları sayar. Tutar, alıcı adı ve mesaj içeriği rapora girmez. Dilerseniz tek bir HTML dosyası yazar.</p>
+    <code>verax report ./verax-state <span>--from 2026-10-01</span> <span>--to 2026-12-31</span></code>
+  </div>
+  <div class="bench" id="bench">
+    <h3>Bir makbuzu burada deneyin</h3>
+    <p>Herkese açık bir test makbuzu. Tutarı <strong id="bench-amount">2 EUR</strong>. Denetimi tarayıcınız yapar, hiçbir şey gönderilmez.</p>
+    <p class="actions"><button class="btn" id="bench-run" type="button">Makbuzu denetle</button><button class="btn ghost" id="bench-change" type="button">Tutarı 9 yap, yeniden denetle</button></p>
+    <ol><li data-check="classic-decodes">Birinci dosyanın biçimi</li><li data-check="pq-decodes">İkinci dosyanın biçimi</li><li data-check="algorithms">İmza türleri</li><li data-check="content-type">Kayıt türü: ödeme makbuzu</li><li data-check="unprotected-empty">İmza dışında bilgi kalmaması</li><li data-check="key-ids">Anahtarların beklenen anahtarlar olması</li><li data-check="same-payload">İki dosyada aynı makbuz</li><li data-check="pair-binding">İkinci imzanın birinciye bağı</li><li data-check="ed25519">Birinci imza, Ed25519</li><li data-check="ml-dsa-87">İkinci imza, ML-DSA-87</li></ol>
+    <p class="result" id="bench-result" role="status"></p>
+  </div>
+</section>
+
+<section class="plain" id="who-tried-it">
+  <h2>Bize değil, denemiş olanlara bakın</h2>
+  <ul class="tries">
+    <li><strong>20 / 20</strong><p>Roberto Locatelli kendi yazdığı denetleyicilerle 20 örneği koşturdu, bütün kararlar aynı çıktı.</p><a href="https://github.com/mirjak/audit-bof-preparation/issues/9#issuecomment-5988223988">Sonucu okuyun</a></li>
+    <li><strong>54.360</strong><p>Chainterval ödeme eşleştirme kuralını altı günlük kendi USDC kayıtlarında kontrol etti, hepsinde tuttu.</p><a href="../payments.html#checked">Karşılaştırmayı okuyun</a></li>
+    <li><strong>10 ortam</strong><p>Son sürümü on farklı bilgisayar ortamına biz kurup denedik. Sonuç tablosu herkese açık.</p><a href="https://github.com/verax-ai/verax/blob/ba53539899d6763d311bf6848f6ed7a38091028c/docs/PLATFORMS.md">Tabloyu açın</a></li>
+  </ul>
+  <p class="wide">Hatalarımızı bulanları da yazıyoruz: Pablo Etcheverry, Iman Schrock, Vernon Wharff ve Tiago Pinto. Bu denemelerin hiçbiri güvenlik denetimi değildir.</p>
+</section>
+
+<section class="plain" id="limits">
+  <h2>Neyi yapmaz</h2>
+  <ul class="limits">
+    <li>Ajan kapının dışından bir araca ulaşırsa Cedulon onu göremez. Diğer yolları kurumunuzun kapatması gerekir.</li>
+    <li>Varsayılan kurulumda kaydı tutan ve imzalayan aynı sistemdir. Dış tanık ayrıca kurulur.</li>
+    <li>Bağımsız bir güvenlik denetimi henüz yapılmadı. Ödeme yapan bir müşterinin canlı trafiğinde de henüz çalışmadı.</li>
+  </ul>
+</section>
+
+<section class="pilot" id="pilot">
+  <h2>60 gün, tek bir iş akışı, kendi ortamınız.</h2>
+  <p>Kurulumu biz yaparız, kuralları ekibinizle birlikte yazarız. Sonunda kayıtlar ve denetçinize vereceğiniz rapor sizde kalır.</p>
+  <p class="actions"><a class="btn light" href="mailto:info@verax-ai.com">info@verax-ai.com</a></p>
+  <p class="try">Teknik ekibiniz bugün deneyebilir: <code>npx -y @verax-ai/body demo</code></p>
+</section>
+</main>
+<footer><p>Cedulon bir VERAX ürünüdür. İstanbul. Apache-2.0 lisansı.</p><p><a href="https://github.com/verax-ai/verax">Kaynak kodu</a> <a href="../payments.html">Ödeme kütüphanesi</a> <a href="https://datatracker.ietf.org/doc/draft-dogru-cedulon-core/">IETF taslakları</a> <a href="mailto:security@verax-ai.com">security@verax-ai.com</a></p></footer>
+</body>
+</html>

@@ -81,6 +81,8 @@ describe("release manifest", () => {
     const surfaces = [
       "../README.md",
       "../site/index.html",
+      "../site/tr/index.html",
+      "../site/payments.html",
       "../site/verify.html",
       "../site/spec.html",
       "../site/privacy.html",
